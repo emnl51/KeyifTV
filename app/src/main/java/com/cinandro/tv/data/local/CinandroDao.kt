@@ -1,0 +1,134 @@
+package com.cinandro.tv.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface CinandroDao {
+
+    @Transaction
+    @Query("SELECT * FROM media_items ORDER BY popularity DESC")
+    fun observeAllMediaWithCredits(): Flow<List<MediaWithCreditsRelation>>
+
+    @Transaction
+    @Query("SELECT * FROM media_items WHERE mediaKey = :mediaKey LIMIT 1")
+    fun observeMediaWithCredits(mediaKey: String): Flow<MediaWithCreditsRelation?>
+
+    @Query("SELECT * FROM people ORDER BY name ASC")
+    fun observeAllPeople(): Flow<List<PersonEntity>>
+
+    @Query("SELECT * FROM people WHERE id = :personId LIMIT 1")
+    fun observePersonById(personId: Int): Flow<PersonEntity?>
+
+    @Query("SELECT * FROM user_interactions ORDER BY updatedAtMs DESC")
+    fun observeAllInteractions(): Flow<List<UserInteractionEntity>>
+
+    @Query("SELECT * FROM user_interactions WHERE mediaKey = :mediaKey LIMIT 1")
+    suspend fun getInteraction(mediaKey: String): UserInteractionEntity?
+
+    @Query("SELECT * FROM favorite_people ORDER BY addedAtMs DESC")
+    fun observeFavoritePeople(): Flow<List<FavoritePersonEntity>>
+
+    @Query("SELECT * FROM recommendation_feedback")
+    fun observeAllFeedback(): Flow<List<FeedbackEntity>>
+
+    @Query("SELECT COUNT(*) FROM media_items")
+    suspend fun getMediaCount(): Int
+
+    @Query("SELECT COUNT(*) FROM people")
+    suspend fun getPeopleCount(): Int
+
+    @Query("SELECT COUNT(*) FROM episode_histories")
+    suspend fun getEpisodeHistoryCount(): Int
+
+    @Query("SELECT COUNT(*) FROM favorite_people")
+    suspend fun getFavoritesCount(): Int
+
+    @Query("SELECT COUNT(*) FROM user_interactions WHERE isWatched = 1")
+    suspend fun getWatchedCount(): Int
+
+    @Query("SELECT COUNT(*) FROM user_interactions WHERE inWatchlist = 1")
+    suspend fun getWatchlistCount(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMediaItems(items: List<MediaEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPeople(people: List<PersonEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCredits(credits: List<MediaPersonCreditEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertInteraction(interaction: UserInteractionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertInteractions(interactions: List<UserInteractionEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFavoritePerson(person: FavoritePersonEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFavoritePeople(people: List<FavoritePersonEntity>)
+
+    @Query("DELETE FROM favorite_people WHERE personId = :personId")
+    suspend fun deleteFavoritePerson(personId: Int)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFeedback(feedback: FeedbackEntity)
+
+    @Query("DELETE FROM recommendation_feedback WHERE mediaKey = :mediaKey")
+    suspend fun deleteFeedback(mediaKey: String)
+
+    @Query("DELETE FROM user_interactions")
+    suspend fun clearAllInteractions()
+
+    @Query("DELETE FROM favorite_people")
+    suspend fun clearAllFavorites()
+
+    @Query("DELETE FROM recommendation_feedback")
+    suspend fun clearAllFeedback()
+
+    @Query(
+        """
+        SELECT * FROM media_items
+        WHERE title LIKE '%' || :query || '%'
+           OR originalTitle LIKE '%' || :query || '%'
+        ORDER BY popularity DESC
+        LIMIT 30
+        """
+    )
+    suspend fun searchMedia(query: String): List<MediaEntity>
+
+    @Query(
+        """
+        SELECT * FROM people
+        WHERE name LIKE '%' || :query || '%'
+        ORDER BY name ASC
+        LIMIT 30
+        """
+    )
+    suspend fun searchPeople(query: String): List<PersonEntity>
+
+    @Query("SELECT * FROM episode_histories ORDER BY updatedAtMs DESC")
+    fun observeAllEpisodeHistories(): Flow<List<EpisodeHistoryEntity>>
+
+    @Query("SELECT * FROM episode_histories WHERE mediaKey = :mediaKey ORDER BY seasonNumber ASC, episodeNumber ASC")
+    fun observeEpisodeHistoriesForMedia(mediaKey: String): Flow<List<EpisodeHistoryEntity>>
+
+    @Query("SELECT * FROM episode_histories WHERE mediaKey = :mediaKey AND seasonNumber = :season AND episodeNumber = :episode LIMIT 1")
+    suspend fun getEpisodeHistory(mediaKey: String, season: Int, episode: Int): EpisodeHistoryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEpisodeHistory(entry: EpisodeHistoryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEpisodeHistories(entries: List<EpisodeHistoryEntity>)
+
+    @Query("DELETE FROM episode_histories")
+    suspend fun clearAllEpisodeHistories()
+}
