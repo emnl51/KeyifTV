@@ -211,7 +211,6 @@ data class UserInteractionEntity(
     val isWatched: Boolean,
     val inWatchlist: Boolean,
     val userRating: Float?,
-    val userReview: String? = null,
     val progressPositionMs: Long,
     val progressDurationMs: Long,
     val updatedAtMs: Long
@@ -222,7 +221,6 @@ data class UserInteractionEntity(
         isWatched = isWatched,
         inWatchlist = inWatchlist,
         userRating = userRating,
-        userReview = userReview,
         progressPositionMs = progressPositionMs,
         progressDurationMs = progressDurationMs,
         updatedAtMs = updatedAtMs
@@ -237,7 +235,6 @@ data class UserInteractionEntity(
                 isWatched = interaction.isWatched,
                 inWatchlist = interaction.inWatchlist,
                 userRating = interaction.userRating,
-                userReview = interaction.userReview,
                 progressPositionMs = interaction.progressPositionMs,
                 progressDurationMs = interaction.progressDurationMs,
                 updatedAtMs = interaction.updatedAtMs
@@ -340,4 +337,99 @@ data class EpisodeHistoryEntity(
             )
     }
 }
+
+@Entity(tableName = "source_repositories")
+data class SourceRepositoryEntity(
+    @PrimaryKey val repoId: String,
+    val inputOrShortcode: String,
+    val resolvedRepoUrl: String,
+    val name: String,
+    val description: String,
+    val lastSyncedAtMs: Long,
+    val lastError: String? = null
+) {
+    fun toDomain(): com.cinandro.tv.domain.model.SourceRepository =
+        com.cinandro.tv.domain.model.SourceRepository(
+            repoId = repoId,
+            inputOrShortcode = inputOrShortcode,
+            resolvedRepoUrl = resolvedRepoUrl,
+            name = name,
+            description = description,
+            lastSyncedAtMs = lastSyncedAtMs,
+            lastError = lastError
+        )
+
+    companion object {
+        fun fromDomain(repo: com.cinandro.tv.domain.model.SourceRepository): SourceRepositoryEntity =
+            SourceRepositoryEntity(
+                repoId = repo.repoId,
+                inputOrShortcode = repo.inputOrShortcode,
+                resolvedRepoUrl = repo.resolvedRepoUrl,
+                name = repo.name,
+                description = repo.description,
+                lastSyncedAtMs = repo.lastSyncedAtMs,
+                lastError = repo.lastError
+            )
+    }
+}
+
+@Entity(
+    tableName = "repo_sources",
+    indices = [Index("repoId"), Index("sortOrder")]
+)
+data class RepoSourceEntity(
+    @PrimaryKey val sourceId: String,
+    val repoId: String,
+    val repoName: String,
+    val name: String,
+    val description: String,
+    val iconUrl: String?,
+    val languagesLabel: String,
+    val tvTypesCsv: String,
+    val pluginUrl: String,
+    val derivedSiteUrl: String?,
+    val customUrlTemplate: String,
+    val statusCode: Int,
+    val isEnabled: Boolean,
+    val sortOrder: Int
+) {
+    fun toDomain(): com.cinandro.tv.domain.model.RepoSourceItem =
+        com.cinandro.tv.domain.model.RepoSourceItem(
+            sourceId = sourceId,
+            repoId = repoId,
+            repoName = repoName,
+            name = name,
+            description = description,
+            iconUrl = iconUrl,
+            languagesLabel = languagesLabel,
+            tvTypesCsv = tvTypesCsv,
+            pluginUrl = pluginUrl,
+            derivedSiteUrl = derivedSiteUrl,
+            customUrlTemplate = customUrlTemplate,
+            statusCode = statusCode,
+            isEnabled = isEnabled,
+            sortOrder = sortOrder
+        )
+
+    companion object {
+        fun fromDomain(item: com.cinandro.tv.domain.model.RepoSourceItem): RepoSourceEntity =
+            RepoSourceEntity(
+                sourceId = item.sourceId,
+                repoId = item.repoId,
+                repoName = item.repoName,
+                name = item.name,
+                description = item.description,
+                iconUrl = item.iconUrl,
+                languagesLabel = item.languagesLabel,
+                tvTypesCsv = item.tvTypesCsv,
+                pluginUrl = item.pluginUrl,
+                derivedSiteUrl = item.derivedSiteUrl,
+                customUrlTemplate = item.customUrlTemplate,
+                statusCode = item.statusCode,
+                isEnabled = item.isEnabled,
+                sortOrder = item.sortOrder
+            )
+    }
+}
+
 

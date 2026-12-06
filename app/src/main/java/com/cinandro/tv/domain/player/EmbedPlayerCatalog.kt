@@ -1,13 +1,138 @@
 package com.cinandro.tv.domain.player
 
 import com.cinandro.tv.domain.model.EmbedPlayerSource
+import com.cinandro.tv.domain.model.MediaType
+import com.cinandro.tv.domain.model.RepoSourceItem
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 
 /**
  * Generates the full 16-source web embed player catalog for any TMDB Movie ID
- * or TV Show (id, season, episode), mirroring Cinandro's web player matrix,
- * plus official YouTube trailer embed URLs from TMDB /videos.
+ * or TV Show (id, season, episode), merges active CloudStream repository sources
+ * ordered by user priority, and provides official YouTube trailer embed URLs.
  */
 object EmbedPlayerCatalog {
+
+    fun getAllMoviePlayers(
+        id: Int,
+        mediaTitle: String,
+        repoSources: List<RepoSourceItem>,
+        startAtSec: Int = 0
+    ): List<EmbedPlayerSource> {
+        val custom = buildRepoPlayerSources(
+            repoSources = repoSources,
+            id = id,
+            mediaType = MediaType.MOVIE,
+            title = mediaTitle,
+            season = 0,
+            episode = 0
+        )
+        return custom + getMoviePlayers(id = id, startAtSec = startAtSec)
+    }
+
+    fun getAllTvShowPlayers(
+        id: Int,
+        mediaTitle: String,
+        season: Int,
+        episode: Int,
+        repoSources: List<RepoSourceItem>,
+        startAtSec: Int = 0
+    ): List<EmbedPlayerSource> {
+        val custom = buildRepoPlayerSources(
+            repoSources = repoSources,
+            id = id,
+            mediaType = MediaType.TV,
+            title = mediaTitle,
+            season = season,
+            episode = episode
+        )
+        return custom + getTvShowPlayers(
+            id = id,
+            season = season,
+            episode = episode,
+            startAtSec = startAtSec
+        )
+    }
+
+    fun buildRepoPlayerSources(
+        repoSources: List<RepoSourceItem>,
+        id: Int,
+        mediaType: MediaType,
+        title: String,
+        season: Int,
+        episode: Int
+    ): List<EmbedPlayerSource> {
+        return repoSources
+            .asSequence()
+            .filter { it.isEnabled }
+            .sortedWith(compareBy<RepoSourceItem> { it.sortOrder }.thenBy { it.name })
+            .map { item ->
+                val template = item.effectiveTemplate
+                val resolvedUrl = if (template.isNotBlank()) {
+                    resolveTemplateUrl(
+                        template = template,
+                        id = id,
+                        mediaType = mediaType,
+                        title = title,
+                        season = season,
+                        episode = episode
+                    )
+                } else {
+                    ""
+                }
+                val directStream = isDirectStreamUrl(resolvedUrl)
+                EmbedPlayerSource(
+                    id = "repo_${item.sourceId}",
+                    title = item.name,
+                    sourceUrl = resolvedUrl,
+                    recommended = item.hasExplicitTemplate,
+                    fast = directStream,
+                    ads = false,
+                    resumable = directStream,
+                    isFromRepo = true,
+                    repoName = item.repoName,
+                    languagesLabel = item.languagesLabel,
+                    isDirectStream = directStream,
+                    requiresTemplateSetup = resolvedUrl.isBlank(),
+                    isSearchFallback = item.isSearchFallbackTemplate
+                )
+            }
+            .toList()
+    }
+
+    fun resolveTemplateUrl(
+        template: String,
+        id: Int,
+        mediaType: MediaType,
+        title: String,
+        season: Int,
+        episode: Int
+    ): String {
+        val safeSeason = season.coerceAtLeast(1)
+        val safeEpisode = episode.coerceAtLeast(1)
+        val encodedTitle = URLEncoder.encode(
+            title.trim().ifBlank { "$id" },
+            StandardCharsets.UTF_8.name()
+        ).replace("+", "%20")
+        return template.trim()
+            .replace("{id}", id.toString())
+            .replace("{type}", mediaType.apiValue)
+            .replace("{title}", encodedTitle)
+            .replace("{query}", encodedTitle)
+            .replace("{season}", safeSeason.toString())
+            .replace("{episode}", safeEpisode.toString())
+            .replace("{s}", safeSeason.toString())
+            .replace("{e}", safeEpisode.toString())
+    }
+
+    fun isDirectStreamUrl(url: String): Boolean {
+        val clean = url.trim().lowercase().substringBefore('?').substringBefore('#')
+        return clean.endsWith(".m3u8") ||
+            clean.endsWith(".mp4") ||
+            clean.endsWith(".mkv") ||
+            clean.endsWith(".webm") ||
+            clean.endsWith(".mpd")
+    }
 
     fun getMoviePlayers(id: Int, startAtSec: Int = 0): List<EmbedPlayerSource> {
         val safeStart = if (startAtSec > 0) startAtSec.toString() else ""

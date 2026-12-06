@@ -5,7 +5,6 @@
 
 package com.cinandro.tv.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,13 +40,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.OutlinedButton
-import androidx.tv.material3.OutlinedButtonDefaults
 import androidx.tv.material3.Text
 import coil3.compose.SubcomposeAsyncImage
 import com.cinandro.tv.data.repository.CinandroEngineSnapshot
@@ -56,6 +50,8 @@ import com.cinandro.tv.domain.model.MediaItem
 import com.cinandro.tv.domain.model.MediaType
 import com.cinandro.tv.domain.model.PersonFullDetail
 import com.cinandro.tv.domain.model.PersonRole
+import com.cinandro.tv.ui.components.CinandroButton
+import com.cinandro.tv.ui.components.CinandroOutlinedButton
 import com.cinandro.tv.ui.components.TvHorizontalShelf
 import com.cinandro.tv.ui.components.TvPosterCard
 import com.cinandro.tv.ui.components.tmdbImageUrl
@@ -115,7 +111,7 @@ fun PersonDetailScreen(
                     style = MaterialTheme.typography.headlineMedium,
                     color = CinandroColors.TextPrimary
                 )
-                Button(onClick = onBack) {
+                CinandroButton(onClick = onBack) {
                     Text("Geri Dön")
                 }
             }
@@ -293,12 +289,10 @@ fun PersonDetailScreen(
                     modifier = Modifier.focusRestorer(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    OutlinedButton(
+                    CinandroOutlinedButton(
                         onClick = onBack,
-                        border = OutlinedButtonDefaults.border(
-                            border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                            focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                        )
+                        borderColor = CinandroColors.HairlineBorder,
+                        focusedBorderColor = CinandroColors.PrimaryAmber
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -308,18 +302,16 @@ fun PersonDetailScreen(
                         Text("Geri", modifier = Modifier.padding(start = 6.dp))
                     }
 
-                    Button(
+                    CinandroButton(
                         onClick = {
                             scope.launch {
                                 repository.toggleFavoritePerson(person, primaryRole.labelTr)
                             }
                         },
-                        colors = ButtonDefaults.colors(
-                            containerColor = if (isFavorite) CinandroColors.CrimsonAlert else CinandroColors.PrimaryAmber,
-                            contentColor = if (isFavorite) Color.White else Color(0xFF0B0E14),
-                            focusedContainerColor = if (isFavorite) Color(0xFFF87171) else Color(0xFFFBBF24),
-                            focusedContentColor = Color(0xFF0B0E14)
-                        )
+                        containerColor = if (isFavorite) CinandroColors.CrimsonAlert else CinandroColors.PrimaryAmber,
+                        contentColor = if (isFavorite) Color.White else Color(0xFF0B0E14),
+                        focusedContainerColor = if (isFavorite) Color(0xFFF87171) else Color(0xFFFBBF24),
+                        focusedContentColor = Color(0xFF0B0E14)
                     ) {
                         Icon(
                             imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
@@ -332,12 +324,10 @@ fun PersonDetailScreen(
                         )
                     }
 
-                    OutlinedButton(
+                    CinandroOutlinedButton(
                         onClick = { onFilterInDiscover(person.id) },
-                        border = OutlinedButtonDefaults.border(
-                            border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                            focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                        )
+                        borderColor = CinandroColors.HairlineBorder,
+                        focusedBorderColor = CinandroColors.PrimaryAmber
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Explore,

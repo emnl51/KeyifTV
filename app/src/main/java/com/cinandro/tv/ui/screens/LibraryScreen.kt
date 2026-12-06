@@ -5,7 +5,6 @@
 
 package com.cinandro.tv.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,20 +28,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRestorer
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
-import androidx.tv.material3.FilterChip
-import androidx.tv.material3.FilterChipDefaults
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.OutlinedButton
-import androidx.tv.material3.OutlinedButtonDefaults
 import androidx.tv.material3.Text
 import com.cinandro.tv.data.repository.CinandroEngineSnapshot
 import com.cinandro.tv.data.repository.CinandroRepository
 import com.cinandro.tv.domain.model.MediaType
+import com.cinandro.tv.ui.components.CinandroButton
+import com.cinandro.tv.ui.components.CinandroFilterChip
+import com.cinandro.tv.ui.components.CinandroOutlinedButton
 import com.cinandro.tv.ui.components.TvPosterCard
 import com.cinandro.tv.ui.theme.CinandroColors
 import com.cinandro.tv.ui.theme.TvOverscan
@@ -145,12 +139,8 @@ fun LibraryScreen(
                         style = MaterialTheme.typography.bodyLarge,
                         color = CinandroColors.TextSecondary
                     )
-                    Button(
-                        onClick = onOpenDiscover,
-                        colors = ButtonDefaults.colors(
-                            containerColor = CinandroColors.PrimaryAmber,
-                            contentColor = Color(0xFF0B0E14)
-                        )
+                    CinandroButton(
+                        onClick = onOpenDiscover
                     ) {
                         Text("Keşfet'e Git")
                     }
@@ -180,31 +170,25 @@ fun LibraryScreen(
                             cardWidth = 185.dp
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
+                            CinandroOutlinedButton(
                                 onClick = {
                                     scope.launch {
                                         repository.toggleWatched(media.id, media.mediaType)
                                     }
                                 },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                border = OutlinedButtonDefaults.border(
-                                    border = Border(BorderStroke(1.dp, CinandroColors.EmeraldWatched)),
-                                    focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                                )
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                borderColor = CinandroColors.EmeraldWatched
                             ) {
                                 Text("İzledim", style = MaterialTheme.typography.labelMedium)
                             }
-                            OutlinedButton(
+                            CinandroOutlinedButton(
                                 onClick = {
                                     scope.launch {
                                         repository.toggleWatchlist(media.id, media.mediaType)
                                     }
                                 },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                border = OutlinedButtonDefaults.border(
-                                    border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                                    focusedBorder = Border(BorderStroke(2.dp, CinandroColors.CrimsonAlert))
-                                )
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                focusedBorderColor = CinandroColors.CrimsonAlert
                             ) {
                                 Text("Çıkar", style = MaterialTheme.typography.labelMedium)
                             }
@@ -222,24 +206,9 @@ private fun LibraryFilterChip(
     selected: Boolean,
     onClick: () -> Unit
 ) {
-    FilterChip(
+    CinandroFilterChip(
         selected = selected,
-        onClick = onClick,
-        border = FilterChipDefaults.border(
-            border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-            focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber)),
-            selectedBorder = Border(BorderStroke(1.5.dp, CinandroColors.PrimaryAmber))
-        ),
-        colors = FilterChipDefaults.colors(
-            containerColor = CinandroColors.Surface,
-            contentColor = CinandroColors.TextSecondary,
-            focusedContainerColor = CinandroColors.SurfaceFocused,
-            focusedContentColor = CinandroColors.TextPrimary,
-            selectedContainerColor = CinandroColors.PrimaryAmber,
-            selectedContentColor = Color(0xFF0B0E14),
-            focusedSelectedContainerColor = Color(0xFFFBBF24),
-            focusedSelectedContentColor = Color(0xFF0B0E14)
-        )
+        onClick = onClick
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium)
     }

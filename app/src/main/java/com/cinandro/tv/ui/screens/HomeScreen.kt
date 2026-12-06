@@ -1,6 +1,7 @@
 @file:OptIn(
     androidx.tv.material3.ExperimentalTvMaterial3Api::class,
-    androidx.compose.animation.ExperimentalAnimationApi::class
+    androidx.compose.animation.ExperimentalAnimationApi::class,
+    androidx.compose.ui.ExperimentalComposeUiApi::class
 )
 
 package com.cinandro.tv.ui.screens
@@ -9,7 +10,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,12 +27,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,27 +45,26 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.Carousel
 import androidx.tv.material3.CarouselDefaults
-import androidx.tv.material3.FilterChip
-import androidx.tv.material3.FilterChipDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.OutlinedButton
-import androidx.tv.material3.OutlinedButtonDefaults
 import androidx.tv.material3.Text
 import androidx.tv.material3.rememberCarouselState
 import coil3.compose.AsyncImage
 import com.cinandro.tv.data.repository.CinandroEngineSnapshot
 import com.cinandro.tv.data.repository.CinandroRepository
 import com.cinandro.tv.domain.model.AffinityRecommendation
+import com.cinandro.tv.domain.model.CalendarBucket
 import com.cinandro.tv.domain.model.GenreCatalog
 import com.cinandro.tv.domain.model.HomeRailsBundle
 import com.cinandro.tv.domain.model.MediaItem
 import com.cinandro.tv.domain.model.MediaType
+import com.cinandro.tv.domain.model.MovieCalendarEntry
+import com.cinandro.tv.domain.model.TvCalendarEntry
+import com.cinandro.tv.ui.components.CinandroButton
+import com.cinandro.tv.ui.components.CinandroFilterChip
+import com.cinandro.tv.ui.components.CinandroOutlinedButton
 import com.cinandro.tv.ui.components.TvHorizontalShelf
 import com.cinandro.tv.ui.components.TvPersonCard
 import com.cinandro.tv.ui.components.TvPosterCard
@@ -72,6 +72,7 @@ import com.cinandro.tv.ui.components.tmdbImageUrl
 import com.cinandro.tv.ui.theme.CinandroColors
 import com.cinandro.tv.ui.theme.TvOverscan
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -86,8 +87,35 @@ fun HomeScreen(
     val recommendations = snapshot.recommendations
     val continueWatching = snapshot.continueWatching
 
+    val scope = rememberCoroutineScope()
     var selectedHomeType by rememberSaveable { mutableStateOf(MediaType.MOVIE) }
     var homeRails by remember { mutableStateOf<HomeRailsBundle?>(null) }
+
+    var tvCalendarEntries by remember { mutableStateOf<List<TvCalendarEntry>>(emptyList()) }
+    var movieCalendarEntries by remember { mutableStateOf<List<MovieCalendarEntry>>(emptyList()) }
+    var isCalendarLoading by remember { mutableStateOf(false) }
+    var activeCalendarBucket by rememberSaveable { mutableIntStateOf(0) }
+    val hasTmdbKey = snapshot.preferences.tmdbApiKey.isNotBlank()
+
+    LaunchedEffect(
+        snapshot.isReady,
+        snapshot.preferences.tmdbApiKey,
+        snapshot.interactions,
+        snapshot.episodeHistories
+    ) {
+        if (!snapshot.isReady) return@LaunchedEffect
+        if (!hasTmdbKey) {
+            tvCalendarEntries = emptyList()
+            movieCalendarEntries = emptyList()
+            isCalendarLoading = false
+            return@LaunchedEffect
+        }
+        isCalendarLoading = true
+        val (tv, mv) = repository.loadCalendarEntries(snapshot)
+        tvCalendarEntries = tv
+        movieCalendarEntries = mv
+        isCalendarLoading = false
+    }
 
     LaunchedEffect(
         selectedHomeType,
@@ -98,6 +126,22 @@ fun HomeScreen(
     ) {
         if (!snapshot.isReady) return@LaunchedEffect
         homeRails = repository.loadHomeRails(selectedHomeType, snapshot)
+    }
+
+    val filteredCalendarTv = remember(tvCalendarEntries, activeCalendarBucket) {
+        when (activeCalendarBucket) {
+            1 -> tvCalendarEntries.filter { it.bucket == CalendarBucket.TODAY || it.bucket == CalendarBucket.UPCOMING }
+            2 -> tvCalendarEntries.filter { it.bucket == CalendarBucket.AIRED_OR_RECENT }
+            else -> tvCalendarEntries
+        }
+    }
+
+    val filteredCalendarMovies = remember(movieCalendarEntries, activeCalendarBucket) {
+        when (activeCalendarBucket) {
+            1 -> movieCalendarEntries.filter { it.bucket == CalendarBucket.TODAY || it.bucket == CalendarBucket.UPCOMING }
+            2 -> movieCalendarEntries.filter { it.bucket == CalendarBucket.AIRED_OR_RECENT }
+            else -> movieCalendarEntries
+        }
     }
 
     val heroItems = remember(recommendations, snapshot.catalog) {
@@ -154,6 +198,28 @@ fun HomeScreen(
         contentPadding = PaddingValues(bottom = TvOverscan.Vertical * 2),
         verticalArrangement = Arrangement.spacedBy(TvOverscan.SectionGap)
     ) {
+        homeCalendarItems(
+            hasTmdbKey = hasTmdbKey,
+            isLoading = isCalendarLoading,
+            activeBucket = activeCalendarBucket,
+            onSelectBucket = { activeCalendarBucket = it },
+            filteredTv = filteredCalendarTv,
+            filteredMovies = filteredCalendarMovies,
+            totalTvCount = tvCalendarEntries.size,
+            totalMovieCount = movieCalendarEntries.size,
+            onRefresh = {
+                scope.launch {
+                    isCalendarLoading = true
+                    val (tv, mv) = repository.loadCalendarEntries(snapshot)
+                    tvCalendarEntries = tv
+                    movieCalendarEntries = mv
+                    isCalendarLoading = false
+                }
+            },
+            onOpenMedia = onOpenMedia,
+            onOpenSettings = onOpenSettings
+        )
+
         if (heroItems.isNotEmpty()) {
             item(key = "hero_carousel") {
                 TvHeroCarousel(
@@ -164,56 +230,11 @@ fun HomeScreen(
             }
         }
 
-        if (snapshot.preferences.tmdbApiKey.isBlank()) {
-            item(key = "tmdb_setup_hint") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = TvOverscan.Horizontal)
-                        .background(CinandroColors.Surface, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 22.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = "Canlı TMDB Kataloğu & Bölüm Verileri İçin Anahtar Ekleyin",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = CinandroColors.TextPrimary
-                        )
-                        Text(
-                            text = "Şu an yerel örnek kataloğu görüntülüyorsunuz. Gerçek TMDB arama, sezon/bölüm, fragman ve takvim verileri için Ayarlar'dan API anahtarı girin.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = CinandroColors.TextSecondary
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = onOpenSettings,
-                        border = OutlinedButtonDefaults.border(
-                            border = Border(BorderStroke(1.dp, CinandroColors.PrimaryAmber)),
-                            focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                        )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Settings,
-                            contentDescription = null,
-                            tint = CinandroColors.PrimaryAmber,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text("Ayarları Aç", modifier = Modifier.padding(start = 6.dp))
-                    }
-                }
-            }
-        }
-
         if (continueWatching.isNotEmpty()) {
             item(key = "continue_watching") {
                 TvHorizontalShelf(
                     title = "Kaldığın Yerden Devam Et",
-                    subtitle = "İzleme geçmişin yerel ve bulut hesabınla senkronize edilir"
+                    subtitle = "İzleme geçmişin yerel veritabanında ve bağlı TMDB hesabında korunur"
                 ) {
                     items(
                         continueWatching,
@@ -323,24 +344,9 @@ fun HomeScreen(
                         MediaType.TV to "Diziler"
                     ).forEach { (type, label) ->
                         val selected = selectedHomeType == type
-                        FilterChip(
+                        CinandroFilterChip(
                             selected = selected,
-                            onClick = { selectedHomeType = type },
-                            border = FilterChipDefaults.border(
-                                border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                                focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber)),
-                                selectedBorder = Border(BorderStroke(1.5.dp, CinandroColors.PrimaryAmber))
-                            ),
-                            colors = FilterChipDefaults.colors(
-                                containerColor = CinandroColors.Surface,
-                                contentColor = CinandroColors.TextSecondary,
-                                focusedContainerColor = CinandroColors.SurfaceFocused,
-                                focusedContentColor = CinandroColors.TextPrimary,
-                                selectedContainerColor = CinandroColors.PrimaryAmber,
-                                selectedContentColor = Color(0xFF0B0E14),
-                                focusedSelectedContainerColor = Color(0xFFFBBF24),
-                                focusedSelectedContentColor = Color(0xFF0B0E14)
-                            )
+                            onClick = { selectedHomeType = type }
                         ) {
                             Text(label, style = MaterialTheme.typography.titleMedium)
                         }
@@ -401,6 +407,45 @@ fun HomeScreen(
                     }
                 }
             }
+        } else if (snapshot.catalog.isEmpty() && recommendations.isEmpty()) {
+            item(key = "home_empty_catalog") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = TvOverscan.Horizontal)
+                        .background(CinandroColors.Surface, RoundedCornerShape(16.dp))
+                        .padding(28.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = if (hasTmdbKey) {
+                            "TMDB kataloğu yükleniyor..."
+                        } else {
+                            "Yerel kütüphane temiz durumda"
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = CinandroColors.TextPrimary
+                    )
+                    Text(
+                        text = if (hasTmdbKey) {
+                            "Canlı TMDB akışı ve bağlı TMDB hesabınızdaki veriler getiriliyor."
+                        } else {
+                            "Örnek başlangıç verisi yüklü değildir. Canlı film/dizi akışını görmek ve izledikleriniz ile puanlarınızı otomatik eşitlemek için Ayarlar ekranından TMDB API anahtarınızı ve TMDB hesabınızı bağlayın."
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = CinandroColors.TextSecondary
+                    )
+                    if (!hasTmdbKey) {
+                        CinandroButton(
+                            onClick = onOpenSettings,
+                            containerColor = CinandroColors.PrimaryAmber,
+                            contentColor = Color(0xFF0B0E14)
+                        ) {
+                            Text("Ayarlar'a Git ve TMDB Bağla")
+                        }
+                    }
+                }
+            }
         }
 
         if (serendipityPicks.isNotEmpty()) {
@@ -455,11 +500,7 @@ private fun TvHeroCarousel(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(
-                start = TvOverscan.Horizontal,
-                end = TvOverscan.Horizontal,
-                top = TvOverscan.Vertical
-            )
+            .padding(horizontal = TvOverscan.Horizontal)
     ) {
         Carousel(
             itemCount = items.size,
@@ -557,14 +598,8 @@ private fun TvHeroCarousel(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Button(
-                            onClick = { onPlayMedia(media.id, media.mediaType) },
-                            colors = ButtonDefaults.colors(
-                                containerColor = CinandroColors.PrimaryAmber,
-                                contentColor = Color(0xFF0B0E14),
-                                focusedContainerColor = Color(0xFFFBBF24),
-                                focusedContentColor = Color(0xFF0B0E14)
-                            )
+                        CinandroButton(
+                            onClick = { onPlayMedia(media.id, media.mediaType) }
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.PlayArrow,
@@ -578,12 +613,8 @@ private fun TvHeroCarousel(
                             )
                         }
 
-                        OutlinedButton(
-                            onClick = { onOpenMedia(media.id, media.mediaType) },
-                            border = OutlinedButtonDefaults.border(
-                                border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                                focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                            )
+                        CinandroOutlinedButton(
+                            onClick = { onOpenMedia(media.id, media.mediaType) }
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Info,

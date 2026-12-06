@@ -5,8 +5,8 @@
 
 package com.cinandro.tv.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,12 +19,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,19 +40,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
-import androidx.tv.material3.Card
-import androidx.tv.material3.CardDefaults
-import androidx.tv.material3.FilterChip
-import androidx.tv.material3.FilterChipDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.OutlinedButton
-import androidx.tv.material3.OutlinedButtonDefaults
 import androidx.tv.material3.Text
 import coil3.compose.SubcomposeAsyncImage
 import com.cinandro.tv.data.repository.CinandroEngineSnapshot
@@ -60,12 +53,272 @@ import com.cinandro.tv.domain.model.CalendarBucket
 import com.cinandro.tv.domain.model.MediaType
 import com.cinandro.tv.domain.model.MovieCalendarEntry
 import com.cinandro.tv.domain.model.TvCalendarEntry
-import com.cinandro.tv.ui.components.ProvideTvPivotScroll
+import com.cinandro.tv.ui.components.CinandroButton
+import com.cinandro.tv.ui.components.CinandroCard
+import com.cinandro.tv.ui.components.CinandroFilterChip
+import com.cinandro.tv.ui.components.CinandroOutlinedButton
+import com.cinandro.tv.ui.components.TvHoverScrollableRow
 import com.cinandro.tv.ui.components.TvSectionHeader
 import com.cinandro.tv.ui.components.tmdbImageUrl
 import com.cinandro.tv.ui.theme.CinandroColors
 import com.cinandro.tv.ui.theme.TvOverscan
 import kotlinx.coroutines.launch
+
+fun LazyListScope.homeCalendarItems(
+    hasTmdbKey: Boolean,
+    isLoading: Boolean,
+    activeBucket: Int,
+    onSelectBucket: (Int) -> Unit,
+    filteredTv: List<TvCalendarEntry>,
+    filteredMovies: List<MovieCalendarEntry>,
+    totalTvCount: Int,
+    totalMovieCount: Int,
+    onRefresh: () -> Unit,
+    onOpenMedia: (Int, MediaType) -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    item(key = "home_calendar_header") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = TvOverscan.Horizontal,
+                    end = TvOverscan.Horizontal,
+                    top = TvOverscan.Vertical
+                ),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Dizi & Film Takvimi",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = CinandroColors.TextPrimary
+                )
+                Text(
+                    text = "İzlediğiniz ve listenizdeki dizilerin bölüm tarihleri ile filmlerin vizyon takvimi",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = CinandroColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                modifier = Modifier.focusRestorer(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CalendarBucketChip(
+                    label = "Tümü",
+                    selected = activeBucket == 0,
+                    modifier = Modifier.testTag("home_calendar_filter_all"),
+                    onClick = { onSelectBucket(0) }
+                )
+                CalendarBucketChip(
+                    label = "Bugün & Yaklaşan",
+                    selected = activeBucket == 1,
+                    modifier = Modifier.testTag("home_calendar_filter_upcoming"),
+                    onClick = { onSelectBucket(1) }
+                )
+                CalendarBucketChip(
+                    label = "Yayınlandı",
+                    selected = activeBucket == 2,
+                    modifier = Modifier.testTag("home_calendar_filter_aired"),
+                    onClick = { onSelectBucket(2) }
+                )
+
+                if (hasTmdbKey) {
+                    CinandroOutlinedButton(
+                        enabled = !isLoading,
+                        onClick = onRefresh,
+                        borderColor = CinandroColors.PrimaryAmber,
+                        focusedBorderColor = CinandroColors.PrimaryAmber,
+                        modifier = Modifier.testTag("home_calendar_refresh")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Takvimi yenile",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (isLoading) "Yükleniyor..." else "Yenile",
+                            modifier = Modifier.padding(start = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (!hasTmdbKey) {
+        item(key = "home_calendar_no_key") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = TvOverscan.Horizontal)
+                    .background(CinandroColors.Surface, RoundedCornerShape(14.dp))
+                    .border(1.dp, CinandroColors.HairlineBorder, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 22.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CalendarMonth,
+                        contentDescription = null,
+                        tint = CinandroColors.PrimaryAmber,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Canlı Takvim ve TMDB Katalog Verileri İçin API Anahtarı Ekleyin",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = CinandroColors.TextPrimary
+                        )
+                        Text(
+                            text = "İzlediğiniz ve listenizdeki yapımların yayın/vizyon tarihlerini görmek için Ayarlar'dan TMDB anahtarınızı girin.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = CinandroColors.TextSecondary
+                        )
+                    }
+                }
+                CinandroOutlinedButton(
+                    onClick = onOpenSettings,
+                    borderColor = CinandroColors.PrimaryAmber,
+                    focusedBorderColor = CinandroColors.PrimaryAmber,
+                    modifier = Modifier.testTag("home_calendar_open_settings")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Settings,
+                        contentDescription = null,
+                        tint = CinandroColors.PrimaryAmber,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text("Ayarları Aç", modifier = Modifier.padding(start = 6.dp))
+                }
+            }
+        }
+    } else if (isLoading && totalTvCount == 0 && totalMovieCount == 0) {
+        item(key = "home_calendar_loading") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = TvOverscan.Horizontal)
+                    .background(CinandroColors.Surface, RoundedCornerShape(14.dp))
+                    .border(1.dp, CinandroColors.HairlineBorder, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 22.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CalendarMonth,
+                    contentDescription = null,
+                    tint = CinandroColors.PrimaryAmber,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = "İzlediğiniz ve listenizdeki dizi/filmlerin takvimi TMDB'den çekiliyor...",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = CinandroColors.TextSecondary
+                )
+            }
+        }
+    } else if (filteredTv.isEmpty() && filteredMovies.isEmpty()) {
+        item(key = "home_calendar_empty") {
+            val emptyMessage = if (totalTvCount == 0 && totalMovieCount == 0) {
+                "İzlediğiniz veya izleme listenizdeki dizi ve filmlerin güncel yayın/vizyon tarihleri burada görünecektir."
+            } else {
+                "Seçili takvim filtresinde görüntülenecek dizi bölümü veya film vizyonu bulunamadı."
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = TvOverscan.Horizontal)
+                    .background(CinandroColors.Surface, RoundedCornerShape(14.dp))
+                    .border(1.dp, CinandroColors.HairlineBorder, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 22.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CalendarMonth,
+                    contentDescription = null,
+                    tint = CinandroColors.PrimaryAmber,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = emptyMessage,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = CinandroColors.TextSecondary
+                )
+            }
+        }
+    } else {
+        if (filteredTv.isNotEmpty()) {
+            item(key = "home_tv_calendar_shelf") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvSectionHeader(
+                        title = "Dizi Bölümleri (${filteredTv.size})",
+                        subtitle = "İzlediğiniz ve listenizdeki dizilerin son/gelecek bölüm yayınları"
+                    )
+                    TvHoverScrollableRow(
+                        contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        items(
+                            items = filteredTv,
+                            key = { "home_tv_${it.showId}_${it.seasonNumber}_${it.episodeNumber}_${it.airDate}" }
+                        ) { entry ->
+                            TvCalendarCard(
+                                entry = entry,
+                                onClick = { onOpenMedia(entry.showId, MediaType.TV) },
+                                modifier = Modifier.testTag("calendar_tv_card_${entry.showId}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (filteredMovies.isNotEmpty()) {
+            item(key = "home_movie_calendar_shelf") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvSectionHeader(
+                        title = "Film Vizyon Takvimi (${filteredMovies.size})",
+                        subtitle = "İzlediğiniz ve listenizdeki filmlerin vizyon tarihleri"
+                    )
+                    TvHoverScrollableRow(
+                        contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        items(
+                            items = filteredMovies,
+                            key = { "home_movie_${it.movieId}" }
+                        ) { movie ->
+                            MovieCalendarCard(
+                                entry = movie,
+                                onClick = { onOpenMedia(movie.movieId, MediaType.MOVIE) },
+                                modifier = Modifier.testTag("calendar_movie_card_${movie.movieId}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun CalendarScreen(
@@ -145,7 +398,7 @@ fun CalendarScreen(
                     CalendarBucketChip("Yayınlandı", activeBucket == 2) { activeBucket = 2 }
 
                     if (hasTmdbKey) {
-                        OutlinedButton(
+                        CinandroOutlinedButton(
                             enabled = !isLoading,
                             onClick = {
                                 scope.launch {
@@ -156,10 +409,8 @@ fun CalendarScreen(
                                     isLoading = false
                                 }
                             },
-                            border = OutlinedButtonDefaults.border(
-                                border = Border(BorderStroke(1.dp, CinandroColors.PrimaryAmber)),
-                                focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                            )
+                            borderColor = CinandroColors.PrimaryAmber,
+                            focusedBorderColor = CinandroColors.PrimaryAmber
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Refresh,
@@ -201,12 +452,10 @@ fun CalendarScreen(
                             style = MaterialTheme.typography.titleLarge,
                             color = CinandroColors.TextPrimary
                         )
-                        Button(
+                        CinandroButton(
                             onClick = onOpenSettings,
-                            colors = ButtonDefaults.colors(
-                                containerColor = CinandroColors.PrimaryAmber,
-                                contentColor = Color(0xFF0B0E14)
-                            )
+                            containerColor = CinandroColors.PrimaryAmber,
+                            contentColor = Color(0xFF0B0E14)
                         ) {
                             Text("Ayarlar'dan TMDB Anahtarı Ekle")
                         }
@@ -228,20 +477,15 @@ fun CalendarScreen(
                             modifier = Modifier.padding(horizontal = TvOverscan.Horizontal)
                         )
                     } else {
-                        ProvideTvPivotScroll {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRestorer()
-                            ) {
-                                items(filteredTv, key = { "${it.showId}_${it.seasonNumber}_${it.episodeNumber}_${it.airDate}" }) { entry ->
-                                    TvCalendarCard(
-                                        entry = entry,
-                                        onClick = { onOpenMedia(entry.showId, MediaType.TV) }
-                                    )
-                                }
+                        TvHoverScrollableRow(
+                            contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            items(filteredTv, key = { "${it.showId}_${it.seasonNumber}_${it.episodeNumber}_${it.airDate}" }) { entry ->
+                                TvCalendarCard(
+                                    entry = entry,
+                                    onClick = { onOpenMedia(entry.showId, MediaType.TV) }
+                                )
                             }
                         }
                     }
@@ -262,20 +506,15 @@ fun CalendarScreen(
                             modifier = Modifier.padding(horizontal = TvOverscan.Horizontal)
                         )
                     } else {
-                        ProvideTvPivotScroll {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRestorer()
-                            ) {
-                                items(filteredMovies, key = { it.movieId }) { movie ->
-                                    MovieCalendarCard(
-                                        entry = movie,
-                                        onClick = { onOpenMedia(movie.movieId, MediaType.MOVIE) }
-                                    )
-                                }
+                        TvHoverScrollableRow(
+                            contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            items(filteredMovies, key = { it.movieId }) { movie ->
+                                MovieCalendarCard(
+                                    entry = movie,
+                                    onClick = { onOpenMedia(movie.movieId, MediaType.MOVIE) }
+                                )
                             }
                         }
                     }
@@ -286,9 +525,10 @@ fun CalendarScreen(
 }
 
 @Composable
-private fun TvCalendarCard(
+internal fun TvCalendarCard(
     entry: TvCalendarEntry,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(14.dp)
     val badgeColor = when (entry.bucket) {
@@ -302,19 +542,11 @@ private fun TvCalendarCard(
         CalendarBucket.AIRED_OR_RECENT -> "YAYINLANDI"
     }
 
-    Card(
+    CinandroCard(
         onClick = onClick,
-        shape = CardDefaults.shape(shape = shape),
-        scale = CardDefaults.scale(focusedScale = 1.04f),
-        border = CardDefaults.border(
-            border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder), shape),
-            focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber), shape)
-        ),
-        colors = CardDefaults.colors(
-            containerColor = CinandroColors.Surface,
-            focusedContainerColor = CinandroColors.SurfaceFocused
-        ),
-        modifier = Modifier.width(275.dp)
+        shape = shape,
+        focusedScale = 1.04f,
+        modifier = modifier.width(275.dp)
     ) {
         Column {
             Box(
@@ -361,9 +593,10 @@ private fun TvCalendarCard(
 }
 
 @Composable
-private fun MovieCalendarCard(
+internal fun MovieCalendarCard(
     entry: MovieCalendarEntry,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(14.dp)
     val badgeColor = when (entry.bucket) {
@@ -371,19 +604,11 @@ private fun MovieCalendarCard(
         CalendarBucket.UPCOMING -> Color(0xFF38BDF8)
         CalendarBucket.AIRED_OR_RECENT -> CinandroColors.EmeraldWatched
     }
-    Card(
+    CinandroCard(
         onClick = onClick,
-        shape = CardDefaults.shape(shape = shape),
-        scale = CardDefaults.scale(focusedScale = 1.04f),
-        border = CardDefaults.border(
-            border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder), shape),
-            focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber), shape)
-        ),
-        colors = CardDefaults.colors(
-            containerColor = CinandroColors.Surface,
-            focusedContainerColor = CinandroColors.SurfaceFocused
-        ),
-        modifier = Modifier.width(245.dp)
+        shape = shape,
+        focusedScale = 1.04f,
+        modifier = modifier.width(245.dp)
     ) {
         Column {
             Box(
@@ -431,29 +656,16 @@ private fun MovieCalendarCard(
 }
 
 @Composable
-private fun CalendarBucketChip(
+internal fun CalendarBucketChip(
     label: String,
     selected: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    FilterChip(
+    CinandroFilterChip(
         selected = selected,
         onClick = onClick,
-        border = FilterChipDefaults.border(
-            border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-            focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber)),
-            selectedBorder = Border(BorderStroke(1.5.dp, CinandroColors.PrimaryAmber))
-        ),
-        colors = FilterChipDefaults.colors(
-            containerColor = CinandroColors.Surface,
-            contentColor = CinandroColors.TextSecondary,
-            focusedContainerColor = CinandroColors.SurfaceFocused,
-            focusedContentColor = CinandroColors.TextPrimary,
-            selectedContainerColor = CinandroColors.PrimaryAmber,
-            selectedContentColor = Color(0xFF0B0E14),
-            focusedSelectedContainerColor = Color(0xFFFBBF24),
-            focusedSelectedContentColor = Color(0xFF0B0E14)
-        )
+        modifier = modifier
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium)
     }

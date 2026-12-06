@@ -6,9 +6,7 @@
 package com.cinandro.tv.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +24,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -36,13 +33,11 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -58,7 +53,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -67,17 +61,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
-import androidx.tv.material3.Card
-import androidx.tv.material3.CardDefaults
-import androidx.tv.material3.FilterChip
-import androidx.tv.material3.FilterChipDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.OutlinedButton
-import androidx.tv.material3.OutlinedButtonDefaults
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import coil3.compose.SubcomposeAsyncImage
@@ -87,7 +72,6 @@ import com.cinandro.tv.domain.model.AiReviewSummary
 import com.cinandro.tv.domain.model.EpisodeWatchHistory
 import com.cinandro.tv.domain.model.FeedbackAction
 import com.cinandro.tv.domain.model.GenreCatalog
-import com.cinandro.tv.domain.model.MediaComment
 import com.cinandro.tv.domain.model.MediaCredit
 import com.cinandro.tv.domain.model.MediaFullDetail
 import com.cinandro.tv.domain.model.MediaItem
@@ -96,8 +80,12 @@ import com.cinandro.tv.domain.model.MediaVideoItem
 import com.cinandro.tv.domain.model.PersonRole
 import com.cinandro.tv.domain.model.RottenTomatoesScores
 import com.cinandro.tv.domain.model.TvEpisodeItem
-import com.cinandro.tv.ui.components.ProvideTvPivotScroll
+import com.cinandro.tv.ui.components.CinandroButton
+import com.cinandro.tv.ui.components.CinandroCard
+import com.cinandro.tv.ui.components.CinandroFilterChip
+import com.cinandro.tv.ui.components.CinandroOutlinedButton
 import com.cinandro.tv.ui.components.TvHorizontalShelf
+import com.cinandro.tv.ui.components.TvHoverScrollableRow
 import com.cinandro.tv.ui.components.TvPersonCard
 import com.cinandro.tv.ui.components.TvPosterCard
 import com.cinandro.tv.ui.components.TvSectionHeader
@@ -116,8 +104,7 @@ fun MediaDetailScreen(
     onBack: () -> Unit,
     onPlayMedia: (Int, MediaType, Int, Int, String) -> Unit,
     onOpenPerson: (Int) -> Unit,
-    onOpenMedia: (Int, MediaType) -> Unit,
-    onOpenAuth: () -> Unit = {}
+    onOpenMedia: (Int, MediaType) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val mediaKey = "${mediaType.apiValue}_$mediaId"
@@ -151,7 +138,7 @@ fun MediaDetailScreen(
                     style = MaterialTheme.typography.headlineMedium,
                     color = CinandroColors.TextPrimary
                 )
-                Button(onClick = onBack) {
+                CinandroButton(onClick = onBack) {
                     Text("Geri Dön")
                 }
             }
@@ -200,30 +187,6 @@ fun MediaDetailScreen(
     var aiLoading by remember(mediaKey) { mutableStateOf(false) }
     var aiError by remember(mediaKey) { mutableStateOf<String?>(null) }
 
-    // Community Comments State
-    var comments by remember(mediaKey) { mutableStateOf<List<MediaComment>>(emptyList()) }
-    var commentsLoading by remember(mediaKey) { mutableStateOf(false) }
-    var commentsError by remember(mediaKey) { mutableStateOf<String?>(null) }
-    var commentDraft by remember(mediaKey) { mutableStateOf("") }
-    var isSpoilerDraft by remember(mediaKey) { mutableStateOf(false) }
-    var isPostingComment by remember(mediaKey) { mutableStateOf(false) }
-    var revealedSpoilers by remember(mediaKey) { mutableStateOf<Set<String>>(emptySet()) }
-
-    LaunchedEffect(mediaId, mediaType, snapshot.preferences.supabaseUrl) {
-        if (snapshot.preferences.supabaseUrl.isNotBlank() && snapshot.preferences.supabaseAnonKey.isNotBlank()) {
-            commentsLoading = true
-            repository.loadComments(mediaId, mediaType)
-                .onSuccess {
-                    comments = it
-                    commentsError = null
-                }
-                .onFailure {
-                    commentsError = it.message
-                }
-            commentsLoading = false
-        }
-    }
-
     val interaction = snapshot.interactionsByKey[mediaKey]
     val feedback = snapshot.feedbackMap[mediaKey]
     val recommendation = remember(snapshot.recommendations, mediaKey) {
@@ -233,22 +196,11 @@ fun MediaDetailScreen(
         snapshot.profile?.allPeopleScores?.associateBy { it.id }.orEmpty()
     }
 
-    // Written personal review draft synced with user's rating
-    var reviewNoteDraft by remember(mediaKey) { mutableStateOf(interaction?.userReview.orEmpty()) }
-    var reviewSavedFeedback by remember(mediaKey) { mutableStateOf(false) }
-    LaunchedEffect(interaction?.userReview) {
-        if (reviewNoteDraft.isBlank() && !interaction?.userReview.isNullOrBlank()) {
-            reviewNoteDraft = interaction?.userReview.orEmpty()
-        }
-    }
-
-    // Rotten Tomatoes scores state
+    // Rotten Tomatoes scores state (fetched directly without external server)
     var rtScores by remember(mediaKey) { mutableStateOf<RottenTomatoesScores?>(null) }
-    LaunchedEffect(media.id, media.mediaType, snapshot.preferences.cinandroApiBaseUrl) {
-        if (snapshot.preferences.cinandroApiBaseUrl.isNotBlank()) {
-            repository.loadRottenTomatoes(media).onSuccess { scores ->
-                if (scores.found) rtScores = scores
-            }
+    LaunchedEffect(media.id, media.mediaType) {
+        repository.loadRottenTomatoes(media).onSuccess { scores ->
+            if (scores.found) rtScores = scores
         }
     }
 
@@ -395,12 +347,10 @@ fun MediaDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        OutlinedButton(
+                        CinandroOutlinedButton(
                             onClick = onBack,
-                            border = OutlinedButtonDefaults.border(
-                                border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                                focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                            )
+                            borderColor = CinandroColors.HairlineBorder,
+                            focusedBorderColor = CinandroColors.PrimaryAmber
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -472,7 +422,7 @@ fun MediaDetailScreen(
                             else -> "Hemen Oynat"
                         }
 
-                        Button(
+                        CinandroButton(
                             onClick = {
                                 onPlayMedia(
                                     media.id,
@@ -482,12 +432,10 @@ fun MediaDetailScreen(
                                     ""
                                 )
                             },
-                            colors = ButtonDefaults.colors(
-                                containerColor = CinandroColors.PrimaryAmber,
-                                contentColor = Color(0xFF0B0E14),
-                                focusedContainerColor = Color(0xFFFBBF24),
-                                focusedContentColor = Color(0xFF0B0E14)
-                            )
+                            containerColor = CinandroColors.PrimaryAmber,
+                            contentColor = Color(0xFF0B0E14),
+                            focusedContainerColor = Color(0xFFFBBF24),
+                            focusedContentColor = Color(0xFF0B0E14)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.PlayArrow,
@@ -502,14 +450,12 @@ fun MediaDetailScreen(
                         }
 
                         if (primaryTrailerKey.isNotBlank()) {
-                            OutlinedButton(
+                            CinandroOutlinedButton(
                                 onClick = {
                                     onPlayMedia(media.id, media.mediaType, 0, 0, primaryTrailerKey)
                                 },
-                                border = OutlinedButtonDefaults.border(
-                                    border = Border(BorderStroke(1.dp, CinandroColors.PrimaryAmber)),
-                                    focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                                )
+                                borderColor = CinandroColors.PrimaryAmber,
+                                focusedBorderColor = CinandroColors.PrimaryAmber
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Movie,
@@ -522,19 +468,12 @@ fun MediaDetailScreen(
                         }
 
                         val isWatched = interaction?.isWatched == true
-                        OutlinedButton(
+                        CinandroOutlinedButton(
                             onClick = {
                                 scope.launch { repository.toggleWatched(media.id, media.mediaType) }
                             },
-                            border = OutlinedButtonDefaults.border(
-                                border = Border(
-                                    BorderStroke(
-                                        1.dp,
-                                        if (isWatched) CinandroColors.EmeraldWatched else CinandroColors.HairlineBorder
-                                    )
-                                ),
-                                focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                            )
+                            borderColor = if (isWatched) CinandroColors.EmeraldWatched else CinandroColors.HairlineBorder,
+                            focusedBorderColor = CinandroColors.PrimaryAmber
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.CheckCircle,
@@ -549,19 +488,12 @@ fun MediaDetailScreen(
                         }
 
                         val inWatchlist = interaction?.inWatchlist == true
-                        OutlinedButton(
+                        CinandroOutlinedButton(
                             onClick = {
                                 scope.launch { repository.toggleWatchlist(media.id, media.mediaType) }
                             },
-                            border = OutlinedButtonDefaults.border(
-                                border = Border(
-                                    BorderStroke(
-                                        1.dp,
-                                        if (inWatchlist) CinandroColors.PrimaryAmber else CinandroColors.HairlineBorder
-                                    )
-                                ),
-                                focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                            )
+                            borderColor = if (inWatchlist) CinandroColors.PrimaryAmber else CinandroColors.HairlineBorder,
+                            focusedBorderColor = CinandroColors.PrimaryAmber
                         ) {
                             Icon(
                                 imageVector = if (inWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
@@ -576,7 +508,7 @@ fun MediaDetailScreen(
                         }
 
                         val isBoosted = feedback == FeedbackAction.BOOST
-                        OutlinedButton(
+                        CinandroOutlinedButton(
                             onClick = {
                                 scope.launch {
                                     repository.setFeedback(
@@ -585,10 +517,8 @@ fun MediaDetailScreen(
                                     )
                                 }
                             },
-                            border = OutlinedButtonDefaults.border(
-                                border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                                focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                            )
+                            borderColor = CinandroColors.HairlineBorder,
+                            focusedBorderColor = CinandroColors.PrimaryAmber
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.ThumbUp,
@@ -603,7 +533,7 @@ fun MediaDetailScreen(
                         }
 
                         val isDismissed = feedback == FeedbackAction.DISMISS
-                        OutlinedButton(
+                        CinandroOutlinedButton(
                             onClick = {
                                 scope.launch {
                                     repository.setFeedback(
@@ -612,10 +542,8 @@ fun MediaDetailScreen(
                                     )
                                 }
                             },
-                            border = OutlinedButtonDefaults.border(
-                                border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                                focusedBorder = Border(BorderStroke(2.dp, CinandroColors.CrimsonAlert))
-                            )
+                            borderColor = CinandroColors.HairlineBorder,
+                            focusedBorderColor = CinandroColors.CrimsonAlert
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.ThumbDown,
@@ -643,23 +571,20 @@ fun MediaDetailScreen(
                         val currentRating = interaction?.userRating?.toInt()
                         listOf(5, 6, 7, 8, 9, 10).forEach { score ->
                             val selected = currentRating == score
-                            Button(
+                            CinandroButton(
                                 onClick = {
                                     scope.launch {
                                         repository.setRating(
                                             mediaId = media.id,
                                             mediaType = media.mediaType,
-                                            rating = score.toFloat(),
-                                            review = reviewNoteDraft.takeIf { it.isNotBlank() }
+                                            rating = score.toFloat()
                                         )
                                     }
                                 },
-                                colors = ButtonDefaults.colors(
-                                    containerColor = if (selected) CinandroColors.PrimaryAmber else CinandroColors.SurfaceFocused,
-                                    contentColor = if (selected) Color(0xFF0B0E14) else CinandroColors.TextPrimary,
-                                    focusedContainerColor = Color(0xFFFBBF24),
-                                    focusedContentColor = Color(0xFF0B0E14)
-                                ),
+                                containerColor = if (selected) CinandroColors.PrimaryAmber else CinandroColors.SurfaceFocused,
+                                contentColor = if (selected) Color(0xFF0B0E14) else CinandroColors.TextPrimary,
+                                focusedContainerColor = Color(0xFFFBBF24),
+                                focusedContentColor = Color(0xFF0B0E14),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                             ) {
                                 Text(
@@ -681,55 +606,6 @@ fun MediaDetailScreen(
                                     color = CinandroColors.EmeraldWatched
                                 )
                             }
-                        }
-                    }
-
-                    // Written Review Note Bar
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .background(CinandroColors.Background.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
-                                .border(1.dp, CinandroColors.HairlineBorder, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 14.dp, vertical = 9.dp)
-                        ) {
-                            if (reviewNoteDraft.isEmpty()) {
-                                Text(
-                                    text = "Kişisel inceleme notu ekle (isteğe bağlı)...",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = CinandroColors.TextMuted
-                                )
-                            }
-                            BasicTextField(
-                                value = reviewNoteDraft,
-                                onValueChange = {
-                                    reviewNoteDraft = it
-                                    reviewSavedFeedback = false
-                                },
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = CinandroColors.TextPrimary),
-                                cursorBrush = SolidColor(CinandroColors.PrimaryAmber),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    val ratingToSave = interaction?.userRating ?: 8f
-                                    repository.setRating(media.id, media.mediaType, ratingToSave, reviewNoteDraft)
-                                    reviewSavedFeedback = true
-                                }
-                            },
-                            border = OutlinedButtonDefaults.border(
-                                border = Border(BorderStroke(1.dp, CinandroColors.PrimaryAmber)),
-                                focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                            )
-                        ) {
-                            Text(if (reviewSavedFeedback) "Not Kaydedildi ✓" else "Notu Kaydet")
                         }
                     }
 
@@ -763,24 +639,9 @@ fun MediaDetailScreen(
                         ) {
                             items(availableSeasons, key = { it.id }) { season ->
                                 val selected = season.seasonNumber == selectedSeasonNumber
-                                FilterChip(
+                                CinandroFilterChip(
                                     selected = selected,
-                                    onClick = { selectedSeasonNumber = season.seasonNumber },
-                                    border = FilterChipDefaults.border(
-                                        border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                                        focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber)),
-                                        selectedBorder = Border(BorderStroke(1.5.dp, CinandroColors.PrimaryAmber))
-                                    ),
-                                    colors = FilterChipDefaults.colors(
-                                        containerColor = CinandroColors.Surface,
-                                        contentColor = CinandroColors.TextSecondary,
-                                        focusedContainerColor = CinandroColors.SurfaceFocused,
-                                        focusedContentColor = CinandroColors.TextPrimary,
-                                        selectedContainerColor = CinandroColors.PrimaryAmber,
-                                        selectedContentColor = Color(0xFF0B0E14),
-                                        focusedSelectedContainerColor = Color(0xFFFBBF24),
-                                        focusedSelectedContentColor = Color(0xFF0B0E14)
-                                    )
+                                    onClick = { selectedSeasonNumber = season.seasonNumber }
                                 ) {
                                     val label = if (season.seasonNumber == 0) {
                                         "Özel Bölümler (${season.episodeCount})"
@@ -808,40 +669,35 @@ fun MediaDetailScreen(
                             modifier = Modifier.padding(horizontal = TvOverscan.Horizontal)
                         )
                     } else {
-                        ProvideTvPivotScroll {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRestorer()
-                            ) {
-                                items(episodes, key = { "${it.seasonNumber}_${it.episodeNumber}" }) { ep ->
-                                    val epHistory = episodeHistoryMap["${ep.seasonNumber}_${ep.episodeNumber}"]
-                                    TvEpisodeCard(
-                                        episode = ep,
-                                        history = epHistory,
-                                        onPlay = {
-                                            onPlayMedia(
-                                                media.id,
-                                                MediaType.TV,
-                                                ep.seasonNumber,
-                                                ep.episodeNumber,
-                                                ""
+                        TvHoverScrollableRow(
+                            contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            items(episodes, key = { "${it.seasonNumber}_${it.episodeNumber}" }) { ep ->
+                                val epHistory = episodeHistoryMap["${ep.seasonNumber}_${ep.episodeNumber}"]
+                                TvEpisodeCard(
+                                    episode = ep,
+                                    history = epHistory,
+                                    onPlay = {
+                                        onPlayMedia(
+                                            media.id,
+                                            MediaType.TV,
+                                            ep.seasonNumber,
+                                            ep.episodeNumber,
+                                            ""
+                                        )
+                                    },
+                                    onToggleWatched = {
+                                        scope.launch {
+                                            repository.markEpisodeCompleted(
+                                                mediaId = media.id,
+                                                seasonNumber = ep.seasonNumber,
+                                                episodeNumber = ep.episodeNumber,
+                                                completed = !(epHistory?.completed == true)
                                             )
-                                        },
-                                        onToggleWatched = {
-                                            scope.launch {
-                                                repository.markEpisodeCompleted(
-                                                    mediaId = media.id,
-                                                    seasonNumber = ep.seasonNumber,
-                                                    episodeNumber = ep.episodeNumber,
-                                                    completed = !(epHistory?.completed == true)
-                                                )
-                                            }
                                         }
-                                    )
-                                }
+                                    }
+                                )
                             }
                         }
                     }
@@ -857,22 +713,17 @@ fun MediaDetailScreen(
                         title = "Resmi Fragmanlar & Klipler",
                         subtitle = "TMDB üzerinden gelen resmi YouTube video kaynakları"
                     )
-                    ProvideTvPivotScroll {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRestorer()
-                        ) {
-                            items(trailers.take(10), key = { it.id }) { vid ->
-                                TvVideoCard(
-                                    video = vid,
-                                    onClick = {
-                                        onPlayMedia(media.id, media.mediaType, 0, 0, vid.key)
-                                    }
-                                )
-                            }
+                    TvHoverScrollableRow(
+                        contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        items(trailers.take(10), key = { it.id }) { vid ->
+                            TvVideoCard(
+                                video = vid,
+                                onClick = {
+                                    onPlayMedia(media.id, media.mediaType, 0, 0, vid.key)
+                                }
+                            )
                         }
                     }
                 }
@@ -928,30 +779,32 @@ fun MediaDetailScreen(
                             color = CinandroColors.TextPrimary
                         )
                         Text(
-                            text = "Cinandro sunucusu üzerinden TMDB incelemelerinin Türkçe özeti",
+                            text = "Firebase Gemini AI ile TMDB incelemelerinin Türkçe özeti",
                             style = MaterialTheme.typography.bodyMedium,
                             color = CinandroColors.TextSecondary
                         )
                     }
 
-                    Button(
+                    CinandroButton(
                         enabled = !aiLoading,
                         onClick = {
                             scope.launch {
                                 aiLoading = true
                                 aiError = null
-                                repository.loadAiReviewSummary(media)
+                                repository.loadAiReviewSummary(
+                                    media = media,
+                                    credits = mergedCredits,
+                                    forceRefresh = aiSummary != null
+                                )
                                     .onSuccess { aiSummary = it }
                                     .onFailure { aiError = it.message ?: "AI özeti alınamadı." }
                                 aiLoading = false
                             }
                         },
-                        colors = ButtonDefaults.colors(
-                            containerColor = CinandroColors.PrimaryAmber,
-                            contentColor = Color(0xFF0B0E14),
-                            focusedContainerColor = Color(0xFFFBBF24),
-                            focusedContentColor = Color(0xFF0B0E14)
-                        )
+                        containerColor = CinandroColors.PrimaryAmber,
+                        contentColor = Color(0xFF0B0E14),
+                        focusedContainerColor = Color(0xFFFBBF24),
+                        focusedContentColor = Color(0xFF0B0E14)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.AutoAwesome,
@@ -1050,223 +903,7 @@ fun MediaDetailScreen(
             }
         }
 
-        // 6. Community Comments (Supabase)
-        item(key = "community_comments") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = TvOverscan.Horizontal)
-                    .background(CinandroColors.Surface, RoundedCornerShape(16.dp))
-                    .padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Text(
-                    text = "Topluluk Yorumları (${comments.size})",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = CinandroColors.TextPrimary
-                )
-
-                val supabaseConfigured = snapshot.preferences.supabaseUrl.isNotBlank() &&
-                    snapshot.preferences.supabaseAnonKey.isNotBlank()
-
-                if (!supabaseConfigured) {
-                    Text(
-                        text = "Topluluk yorumlarını görmek ve paylaşmak için Ayarlar'dan Supabase URL ve Anon Key bilgilerinizi girin.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = CinandroColors.TextSecondary
-                    )
-                } else {
-                    if (snapshot.session == null) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Yorum yazmak için hesabınıza giriş yapın.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = CinandroColors.TextSecondary,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Button(
-                                onClick = onOpenAuth,
-                                colors = ButtonDefaults.colors(
-                                    containerColor = CinandroColors.PrimaryAmber,
-                                    contentColor = Color(0xFF0B0E14)
-                                )
-                            ) {
-                                Text("Giriş Yap")
-                            }
-                        }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(CinandroColors.Background, RoundedCornerShape(10.dp))
-                                    .border(1.dp, CinandroColors.HairlineBorder, RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 14.dp, vertical = 12.dp)
-                            ) {
-                                if (commentDraft.isEmpty()) {
-                                    Text(
-                                        text = "${snapshot.session.username} olarak yorum yazın...",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = CinandroColors.TextMuted
-                                    )
-                                }
-                                BasicTextField(
-                                    value = commentDraft,
-                                    onValueChange = { commentDraft = it },
-                                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                        color = CinandroColors.TextPrimary
-                                    ),
-                                    cursorBrush = SolidColor(CinandroColors.PrimaryAmber),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.focusRestorer(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                FilterChip(
-                                    selected = isSpoilerDraft,
-                                    onClick = { isSpoilerDraft = !isSpoilerDraft },
-                                    border = FilterChipDefaults.border(
-                                        border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                                        focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber)),
-                                        selectedBorder = Border(BorderStroke(1.5.dp, CinandroColors.CrimsonAlert))
-                                    )
-                                ) {
-                                    Text(if (isSpoilerDraft) "Spoiler İşaretli" else "Spoiler İçeriyor")
-                                }
-
-                                Button(
-                                    enabled = !isPostingComment && commentDraft.isNotBlank(),
-                                    onClick = {
-                                        scope.launch {
-                                            isPostingComment = true
-                                            repository.postComment(
-                                                mediaId = media.id,
-                                                mediaType = media.mediaType,
-                                                body = commentDraft,
-                                                isSpoiler = isSpoilerDraft
-                                            ).onSuccess { posted ->
-                                                comments = listOf(posted) + comments
-                                                commentDraft = ""
-                                                isSpoilerDraft = false
-                                                commentsError = null
-                                            }.onFailure {
-                                                commentsError = it.message
-                                            }
-                                            isPostingComment = false
-                                        }
-                                    },
-                                    colors = ButtonDefaults.colors(
-                                        containerColor = CinandroColors.PrimaryAmber,
-                                        contentColor = Color(0xFF0B0E14)
-                                    )
-                                ) {
-                                    Text(if (isPostingComment) "Gönderiliyor..." else "Yorumu Paylaş")
-                                }
-                            }
-                        }
-                    }
-
-                    if (!commentsError.isNullOrBlank()) {
-                        Text(
-                            text = commentsError!!,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = CinandroColors.CrimsonAlert
-                        )
-                    }
-
-                    if (commentsLoading) {
-                        Text(
-                            text = "Yorumlar yükleniyor...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = CinandroColors.TextSecondary
-                        )
-                    } else if (comments.isEmpty()) {
-                        Text(
-                            text = "Bu yapım için henüz yorum yapılmamış.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = CinandroColors.TextMuted
-                        )
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            comments.forEach { comment ->
-                                val isOwn = snapshot.session?.userId == comment.userId
-                                val isSpoilerRevealed = comment.id in revealedSpoilers
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(CinandroColors.Background, RoundedCornerShape(12.dp))
-                                        .padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "${comment.authorName} · ${comment.createdAtIso.take(10)}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = CinandroColors.PrimaryAmber
-                                        )
-                                        if (isOwn) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    scope.launch {
-                                                        repository.deleteComment(comment.id).onSuccess {
-                                                            comments = comments.filterNot { it.id == comment.id }
-                                                        }
-                                                    }
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Delete,
-                                                    contentDescription = "Sil",
-                                                    tint = CinandroColors.CrimsonAlert,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Text("Sil", modifier = Modifier.padding(start = 4.dp))
-                                            }
-                                        }
-                                    }
-
-                                    if (comment.isSpoiler && !isSpoilerRevealed) {
-                                        OutlinedButton(
-                                            onClick = { revealedSpoilers = revealedSpoilers + comment.id }
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Visibility,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Text(
-                                                text = "Spoiler İçerir — Görmek İçin Seçin",
-                                                modifier = Modifier.padding(start = 6.dp)
-                                            )
-                                        }
-                                    } else {
-                                        Text(
-                                            text = comment.body,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = CinandroColors.TextPrimary
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 7. Photos & Backdrops Gallery
+        // 6. Photos & Backdrops Gallery
         if (galleryImages.isNotEmpty()) {
             item(key = "photos_gallery") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1274,56 +911,43 @@ fun MediaDetailScreen(
                         title = "Görseller & Sahneler (${galleryImages.size})",
                         subtitle = "Tam ekran incelemek ve yön tuşlarıyla gezinmek için bir kare seçin"
                     )
-                    ProvideTvPivotScroll {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRestorer()
-                        ) {
-                            itemsIndexed(galleryImages, key = { idx, path -> "${idx}_$path" }) { idx, path ->
-                                val shape = RoundedCornerShape(12.dp)
-                                Card(
-                                    onClick = { lightboxIndex = idx },
-                                    shape = CardDefaults.shape(shape = shape),
-                                    scale = CardDefaults.scale(focusedScale = 1.05f),
-                                    border = CardDefaults.border(
-                                        border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder), shape = shape),
-                                        focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber), shape = shape)
-                                    ),
-                                    colors = CardDefaults.colors(
-                                        containerColor = CinandroColors.Surface,
-                                        focusedContainerColor = CinandroColors.SurfaceFocused
-                                    ),
-                                    modifier = Modifier
-                                        .width(260.dp)
-                                        .aspectRatio(16f / 9f)
-                                ) {
-                                    Box(modifier = Modifier.fillMaxSize()) {
-                                        AsyncImage(
-                                            model = tmdbImageUrl(path, "w780"),
-                                            contentDescription = "Sahne ${idx + 1}",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Filled.PhotoLibrary,
-                                            contentDescription = null,
-                                            tint = Color.White.copy(alpha = 0.85f),
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .padding(10.dp)
-                                                .size(18.dp)
-                                        )
-                                    }
+                    TvHoverScrollableRow(
+                        contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        itemsIndexed(galleryImages, key = { idx, path -> "${idx}_$path" }) { idx, path ->
+                            val shape = RoundedCornerShape(12.dp)
+                            CinandroCard(
+                                onClick = { lightboxIndex = idx },
+                                shape = shape,
+                                focusedScale = 1.05f,
+                                modifier = Modifier
+                                    .width(260.dp)
+                                    .aspectRatio(16f / 9f)
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    AsyncImage(
+                                        model = tmdbImageUrl(path, "w780"),
+                                        contentDescription = "Sahne ${idx + 1}",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Filled.PhotoLibrary,
+                                        contentDescription = null,
+                                        tint = Color.White.copy(alpha = 0.85f),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(10.dp)
+                                            .size(18.dp)
+                                    )
                                 }
                             }
+                        }
                         }
                     }
                 }
             }
-        }
 
         // 8. Crew-Seeded Recommendations
         if (crewSeededRecs.isNotEmpty()) {
@@ -1413,7 +1037,7 @@ fun MediaDetailScreen(
                     style = MaterialTheme.typography.titleLarge,
                     color = CinandroColors.TextPrimary
                 )
-                OutlinedButton(onClick = { lightboxIndex = null }) {
+                CinandroOutlinedButton(onClick = { lightboxIndex = null }) {
                     Icon(Icons.Filled.Close, contentDescription = "Kapat", modifier = Modifier.size(18.dp))
                     Text("Kapat", modifier = Modifier.padding(start = 6.dp))
                 }
@@ -1425,7 +1049,7 @@ fun MediaDetailScreen(
                     .padding(bottom = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                OutlinedButton(
+                CinandroOutlinedButton(
                     onClick = {
                         lightboxIndex = if (safeIdx > 0) safeIdx - 1 else galleryImages.lastIndex
                     }
@@ -1433,7 +1057,7 @@ fun MediaDetailScreen(
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Önceki")
                     Text("Önceki")
                 }
-                OutlinedButton(
+                CinandroOutlinedButton(
                     onClick = {
                         lightboxIndex = (safeIdx + 1) % galleryImages.size
                     }
@@ -1462,18 +1086,10 @@ private fun TvEpisodeCard(
         modifier = Modifier.width(268.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Card(
+        CinandroCard(
             onClick = onPlay,
-            shape = CardDefaults.shape(shape = shape),
-            scale = CardDefaults.scale(focusedScale = 1.04f),
-            border = CardDefaults.border(
-                border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder), shape = shape),
-                focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber), shape = shape)
-            ),
-            colors = CardDefaults.colors(
-                containerColor = CinandroColors.Surface,
-                focusedContainerColor = CinandroColors.SurfaceFocused
-            ),
+            shape = shape,
+            focusedScale = 1.04f,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
@@ -1597,18 +1213,11 @@ private fun TvEpisodeCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            OutlinedButton(
+            CinandroOutlinedButton(
                 onClick = onToggleWatched,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                border = OutlinedButtonDefaults.border(
-                    border = Border(
-                        BorderStroke(
-                            1.dp,
-                            if (isCompleted) CinandroColors.EmeraldWatched else CinandroColors.HairlineBorder
-                        )
-                    ),
-                    focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                ),
+                borderColor = if (isCompleted) CinandroColors.EmeraldWatched else CinandroColors.HairlineBorder,
+                focusedBorderColor = CinandroColors.PrimaryAmber,
                 modifier = Modifier.padding(top = 4.dp)
             ) {
                 Text(
@@ -1627,18 +1236,10 @@ private fun TvVideoCard(
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(12.dp)
-    Card(
+    CinandroCard(
         onClick = onClick,
-        shape = CardDefaults.shape(shape = shape),
-        scale = CardDefaults.scale(focusedScale = 1.05f),
-        border = CardDefaults.border(
-            border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder), shape = shape),
-            focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber), shape = shape)
-        ),
-        colors = CardDefaults.colors(
-            containerColor = CinandroColors.Surface,
-            focusedContainerColor = CinandroColors.SurfaceFocused
-        ),
+        shape = shape,
+        focusedScale = 1.05f,
         modifier = Modifier.width(240.dp)
     ) {
         Column {

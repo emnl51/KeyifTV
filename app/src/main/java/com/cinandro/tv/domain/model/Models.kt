@@ -149,7 +149,6 @@ data class UserMediaInteraction(
     val isWatched: Boolean,
     val inWatchlist: Boolean,
     val userRating: Float?,
-    val userReview: String? = null,
     val progressPositionMs: Long,
     val progressDurationMs: Long,
     val updatedAtMs: Long
@@ -193,9 +192,6 @@ data class UserPreferences(
     val showAnime: Boolean = true,
     val hiddenGenreIds: Set<Int> = emptySet(),
     val tmdbApiKey: String = "",
-    val supabaseUrl: String = "",
-    val supabaseAnonKey: String = "",
-    val cinandroApiBaseUrl: String = "",
     val tmdbSessionId: String = "",
     val tmdbAccountId: Int = 0,
     val tmdbUsername: String = "",
@@ -372,8 +368,81 @@ data class EmbedPlayerSource(
     val recommended: Boolean = false,
     val fast: Boolean = false,
     val ads: Boolean = false,
-    val resumable: Boolean = false
+    val resumable: Boolean = false,
+    val isFromRepo: Boolean = false,
+    val repoName: String = "",
+    val languagesLabel: String = "",
+    val isDirectStream: Boolean = false,
+    val requiresTemplateSetup: Boolean = false,
+    val isSearchFallback: Boolean = false
 )
+
+data class SourceRepository(
+    val repoId: String,
+    val inputOrShortcode: String,
+    val resolvedRepoUrl: String,
+    val name: String,
+    val description: String,
+    val lastSyncedAtMs: Long,
+    val lastError: String? = null
+)
+
+data class RepoSourceItem(
+    val sourceId: String,
+    val repoId: String,
+    val repoName: String,
+    val name: String,
+    val description: String,
+    val iconUrl: String?,
+    val languagesLabel: String,
+    val tvTypesCsv: String,
+    val pluginUrl: String,
+    val derivedSiteUrl: String?,
+    val customUrlTemplate: String,
+    val statusCode: Int,
+    val isEnabled: Boolean,
+    val sortOrder: Int
+) {
+    val effectiveTemplate: String
+        get() {
+            val custom = customUrlTemplate.trim()
+            if (custom.isNotBlank()) return custom
+            val derived = derivedSiteUrl?.trim()?.trimEnd('/').orEmpty()
+            return when {
+                derived.isBlank() -> ""
+                derived.contains("{id}") ||
+                    derived.contains("{title}") ||
+                    derived.contains("{query}") ||
+                    derived.contains("{season}") ||
+                    derived.contains("{episode}") -> derived
+                derived.endsWith(".m3u8", ignoreCase = true) ||
+                    derived.endsWith(".mp4", ignoreCase = true) ||
+                    derived.endsWith(".mkv", ignoreCase = true) ||
+                    derived.endsWith(".webm", ignoreCase = true) -> derived
+                else -> "$derived/?s={title}"
+            }
+        }
+
+    val hasExplicitTemplate: Boolean
+        get() {
+            val custom = customUrlTemplate.trim()
+            if (custom.isNotBlank()) return true
+            val derived = derivedSiteUrl?.trim().orEmpty()
+            return derived.contains("{id}") ||
+                derived.contains("{title}") ||
+                derived.contains("{query}") ||
+                derived.contains("{season}") ||
+                derived.contains("{episode}") ||
+                derived.endsWith(".m3u8", ignoreCase = true) ||
+                derived.endsWith(".mp4", ignoreCase = true)
+        }
+
+    val isSearchFallbackTemplate: Boolean
+        get() = !hasExplicitTemplate && !derivedSiteUrl.isNullOrBlank()
+
+    val isPlayableNow: Boolean
+        get() = effectiveTemplate.isNotBlank()
+}
 
 data class MediaVideoItem(
     val id: String,
@@ -451,18 +520,6 @@ data class EpisodeWatchHistory(
         }
 }
 
-data class MediaComment(
-    val id: String,
-    val userId: String,
-    val authorName: String,
-    val mediaId: Int,
-    val mediaType: MediaType,
-    val body: String,
-    val isSpoiler: Boolean,
-    val createdAtIso: String,
-    val updatedAtIso: String
-)
-
 data class AiReviewSummary(
     val overallSummary: String,
     val sentimentLabel: String,
@@ -499,15 +556,6 @@ data class MovieCalendarEntry(
     val releaseDate: String,
     val genresLabel: String,
     val bucket: CalendarBucket
-)
-
-data class SupabaseSession(
-    val userId: String,
-    val email: String,
-    val username: String,
-    val accessToken: String,
-    val refreshToken: String,
-    val expiresAtEpochSec: Long
 )
 
 data class HomeRailsBundle(

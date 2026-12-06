@@ -6,7 +6,6 @@
 package com.cinandro.tv.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -27,7 +26,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PersonSearch
@@ -45,18 +43,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
-import androidx.tv.material3.FilterChip
-import androidx.tv.material3.FilterChipDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.OutlinedButton
-import androidx.tv.material3.OutlinedButtonDefaults
 import androidx.tv.material3.Text
 import com.cinandro.tv.data.repository.CinandroEngineSnapshot
 import com.cinandro.tv.data.repository.CinandroRepository
@@ -67,7 +58,11 @@ import com.cinandro.tv.domain.model.GenreCatalog
 import com.cinandro.tv.domain.model.MediaType
 import com.cinandro.tv.domain.model.PeopleFilterMode
 import com.cinandro.tv.domain.model.PersonItem
+import com.cinandro.tv.ui.components.CinandroButton
+import com.cinandro.tv.ui.components.CinandroFilterChip
+import com.cinandro.tv.ui.components.CinandroOutlinedButton
 import com.cinandro.tv.ui.components.TvPosterCard
+import com.cinandro.tv.ui.components.TvTextInputBox
 import com.cinandro.tv.ui.theme.CinandroColors
 import com.cinandro.tv.ui.theme.TvOverscan
 import kotlinx.coroutines.delay
@@ -228,17 +223,10 @@ fun DiscoverScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedButton(
+                    CinandroOutlinedButton(
                         onClick = { showExtendedFilters = !showExtendedFilters },
-                        border = OutlinedButtonDefaults.border(
-                            border = Border(
-                                BorderStroke(
-                                    1.dp,
-                                    if (showExtendedFilters || activeExtraFilterCount > 0) CinandroColors.PrimaryAmber else CinandroColors.HairlineBorder
-                                )
-                            ),
-                            focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                        )
+                        borderColor = if (showExtendedFilters || activeExtraFilterCount > 0) CinandroColors.PrimaryAmber else CinandroColors.HairlineBorder,
+                        focusedBorderColor = CinandroColors.PrimaryAmber
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Tune,
@@ -253,7 +241,7 @@ fun DiscoverScreen(
                     }
 
                     if (hasTmdbKey) {
-                        OutlinedButton(
+                        CinandroOutlinedButton(
                             enabled = !isFetchingLive,
                             onClick = {
                                 scope.launch {
@@ -264,10 +252,8 @@ fun DiscoverScreen(
                                     isFetchingLive = false
                                 }
                             },
-                            border = OutlinedButtonDefaults.border(
-                                border = Border(BorderStroke(1.dp, CinandroColors.PrimaryAmber)),
-                                focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                            )
+                            borderColor = CinandroColors.PrimaryAmber,
+                            focusedBorderColor = CinandroColors.PrimaryAmber
                         ) {
                             Text(
                                 if (isFetchingLive) "Yükleniyor..." else "Daha Fazla (S.${currentPage + 1})"
@@ -275,14 +261,12 @@ fun DiscoverScreen(
                         }
                     }
 
-                    Button(
+                    CinandroButton(
                         onClick = onOpenSettings,
-                        colors = ButtonDefaults.colors(
-                            containerColor = CinandroColors.Surface,
-                            contentColor = CinandroColors.TextPrimary,
-                            focusedContainerColor = CinandroColors.PrimaryAmber,
-                            focusedContentColor = Color(0xFF0B0E14)
-                        )
+                        containerColor = CinandroColors.Surface,
+                        contentColor = CinandroColors.TextPrimary,
+                        focusedContainerColor = CinandroColors.PrimaryAmber,
+                        focusedContentColor = Color(0xFF0B0E14)
                     ) {
                         Text("Eşik (%$minAffinity)")
                     }
@@ -461,12 +445,10 @@ fun DiscoverScreen(
                 modifier = Modifier.focusRestorer()
             ) {
                 item {
-                    OutlinedButton(
+                    CinandroOutlinedButton(
                         onClick = { showPersonPickerModal = true },
-                        border = OutlinedButtonDefaults.border(
-                            border = Border(BorderStroke(1.dp, CinandroColors.PrimaryAmber)),
-                            focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                        )
+                        borderColor = CinandroColors.PrimaryAmber,
+                        focusedBorderColor = CinandroColors.PrimaryAmber
                     ) {
                         Icon(
                             imageVector = Icons.Filled.PersonSearch,
@@ -524,6 +506,7 @@ fun DiscoverScreen(
 
             // Results Grid or Empty State
             if (evaluation.items.isEmpty()) {
+                val isColdEmpty = !hasTmdbKey && snapshot.catalog.isEmpty()
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -538,15 +521,17 @@ fun DiscoverScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         Text(
-                            text = if (minAffinity > 0) {
-                                "%$minAffinity+ uyum eşiğine uygun yapım bulunamadı"
-                            } else {
-                                "Seçili filtrelere uygun yapım bulunamadı"
+                            text = when {
+                                isColdEmpty -> "Yerel katalog boş · TMDB bağlantısı bekleniyor"
+                                minAffinity > 0 -> "%$minAffinity+ uyum eşiğine uygun yapım bulunamadı"
+                                else -> "Seçili filtrelere uygun yapım bulunamadı"
                             },
                             style = MaterialTheme.typography.titleLarge,
                             color = CinandroColors.TextPrimary
                         )
                         val detailText = when {
+                            isColdEmpty ->
+                                "Örnek başlangıç verisi bulunmuyor. Canlı film, dizi ve kişi keşfi için Ayarlar ekranından TMDB API anahtarınızı ekleyin."
                             evaluation.belowThresholdCount > 0 ->
                                 "${evaluation.belowThresholdCount} aday yapım %$minAffinity eşiğinin altında kaldığı için gizlendi (en yüksek uyum: %${evaluation.peakBelowThresholdPercent})."
                             selectedPeople.size > 1 && peopleMode == PeopleFilterMode.AND ->
@@ -560,30 +545,38 @@ fun DiscoverScreen(
                             color = CinandroColors.TextSecondary
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (selectedPeople.size > 1 && peopleMode == PeopleFilterMode.AND) {
-                                Button(
-                                    onClick = { peopleMode = PeopleFilterMode.OR },
-                                    colors = ButtonDefaults.colors(
+                            if (isColdEmpty) {
+                                CinandroButton(
+                                    onClick = onOpenSettings,
+                                    containerColor = CinandroColors.PrimaryAmber,
+                                    contentColor = Color(0xFF0B0E14)
+                                ) {
+                                    Text("Ayarlar'a Git")
+                                }
+                            } else {
+                                if (selectedPeople.size > 1 && peopleMode == PeopleFilterMode.AND) {
+                                    CinandroButton(
+                                        onClick = { peopleMode = PeopleFilterMode.OR },
                                         containerColor = CinandroColors.PrimaryAmber,
                                         contentColor = Color(0xFF0B0E14)
-                                    )
+                                    ) {
+                                        Text("Herhangi Biri (VEYA) Moduna Geç")
+                                    }
+                                }
+                                CinandroButton(
+                                    onClick = {
+                                        selectedType = null
+                                        selectedGenreId = null
+                                        selectedPeople = emptySet()
+                                        customSelectedPeople = emptyMap()
+                                        eraOption = DiscoverEraOption.ALL
+                                        minRating = 0f
+                                        minVotes = 0
+                                        languageCode = null
+                                    }
                                 ) {
-                                    Text("Herhangi Biri (VEYA) Moduna Geç")
+                                    Text("Tüm Filtreleri Sıfırla")
                                 }
-                            }
-                            Button(
-                                onClick = {
-                                    selectedType = null
-                                    selectedGenreId = null
-                                    selectedPeople = emptySet()
-                                    customSelectedPeople = emptyMap()
-                                    eraOption = DiscoverEraOption.ALL
-                                    minRating = 0f
-                                    minVotes = 0
-                                    languageCode = null
-                                }
-                            ) {
-                                Text("Tüm Filtreleri Sıfırla")
                             }
                         }
                     }
@@ -654,7 +647,7 @@ fun DiscoverScreen(
                                 color = CinandroColors.TextSecondary
                             )
                         }
-                        OutlinedButton(onClick = { showPersonPickerModal = false }) {
+                        CinandroOutlinedButton(onClick = { showPersonPickerModal = false }) {
                             Icon(
                                 imageVector = Icons.Filled.Close,
                                 contentDescription = "Kapat",
@@ -664,29 +657,22 @@ fun DiscoverScreen(
                         }
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(CinandroColors.Background, RoundedCornerShape(12.dp))
-                            .border(1.dp, CinandroColors.HairlineBorder, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                    ) {
-                        if (personQuery.isEmpty()) {
-                            Text(
-                                text = "Örn: Denis Villeneuve, Nuri Bilge Ceylan, Cillian Murphy...",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = CinandroColors.TextMuted
-                            )
+                    TvTextInputBox(
+                        value = personQuery,
+                        onValueChange = { personQuery = it },
+                        placeholder = "Örn: Denis Villeneuve, Nuri Bilge Ceylan, Cillian Murphy...",
+                        imeAction = ImeAction.Search,
+                        onSubmit = {
+                            val q = personQuery.trim()
+                            if (q.length >= 2) {
+                                scope.launch {
+                                    isSearchingPeople = true
+                                    personResults = repository.searchPeopleLive(q)
+                                    isSearchingPeople = false
+                                }
+                            }
                         }
-                        BasicTextField(
-                            value = personQuery,
-                            onValueChange = { personQuery = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = CinandroColors.TextPrimary),
-                            cursorBrush = SolidColor(CinandroColors.PrimaryAmber),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
+                    )
 
                     if (isSearchingPeople) {
                         Text(
@@ -726,7 +712,7 @@ fun DiscoverScreen(
                                         color = CinandroColors.TextSecondary
                                     )
                                 }
-                                Button(
+                                CinandroButton(
                                     onClick = {
                                         if (isSelected) {
                                             selectedPeople = selectedPeople - person.id
@@ -736,10 +722,8 @@ fun DiscoverScreen(
                                             selectedPeople = (selectedPeople + person.id).take(4).toSet()
                                         }
                                     },
-                                    colors = ButtonDefaults.colors(
-                                        containerColor = if (isSelected) CinandroColors.PrimaryAmber else CinandroColors.SurfaceFocused,
-                                        contentColor = if (isSelected) Color(0xFF0B0E14) else CinandroColors.TextPrimary
-                                    )
+                                    containerColor = if (isSelected) CinandroColors.PrimaryAmber else CinandroColors.SurfaceFocused,
+                                    contentColor = if (isSelected) Color(0xFF0B0E14) else CinandroColors.TextPrimary
                                 ) {
                                     Text(if (isSelected) "Seçili ✓" else "Filtreye Ekle")
                                 }
@@ -758,24 +742,9 @@ private fun TvFilterChipButton(
     selected: Boolean,
     onClick: () -> Unit
 ) {
-    FilterChip(
+    CinandroFilterChip(
         selected = selected,
-        onClick = onClick,
-        border = FilterChipDefaults.border(
-            border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-            focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber)),
-            selectedBorder = Border(BorderStroke(1.5.dp, CinandroColors.PrimaryAmber))
-        ),
-        colors = FilterChipDefaults.colors(
-            containerColor = CinandroColors.Surface,
-            contentColor = CinandroColors.TextSecondary,
-            focusedContainerColor = CinandroColors.SurfaceFocused,
-            focusedContentColor = CinandroColors.TextPrimary,
-            selectedContainerColor = CinandroColors.PrimaryAmber,
-            selectedContentColor = Color(0xFF0B0E14),
-            focusedSelectedContainerColor = Color(0xFFFBBF24),
-            focusedSelectedContentColor = Color(0xFF0B0E14)
-        )
+        onClick = onClick
     ) {
         Text(
             text = label,

@@ -5,11 +5,8 @@
 
 package com.cinandro.tv.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,8 +14,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,16 +27,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
-import androidx.tv.material3.FilterChip
-import androidx.tv.material3.FilterChipDefaults
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.OutlinedButton
-import androidx.tv.material3.OutlinedButtonDefaults
 import androidx.tv.material3.Text
 import com.cinandro.tv.data.repository.CinandroEngineSnapshot
 import com.cinandro.tv.data.repository.CinandroRepository
@@ -49,6 +39,10 @@ import com.cinandro.tv.domain.model.LocalDatabaseStats
 import com.cinandro.tv.domain.model.PreferredEra
 import com.cinandro.tv.domain.model.RecommendationPreset
 import com.cinandro.tv.domain.model.UserPreferences
+import com.cinandro.tv.ui.components.CinandroButton
+import com.cinandro.tv.ui.components.CinandroFilterChip
+import com.cinandro.tv.ui.components.CinandroOutlinedButton
+import com.cinandro.tv.ui.components.TvTextInputBox
 import com.cinandro.tv.ui.theme.CinandroColors
 import com.cinandro.tv.ui.theme.TvOverscan
 import kotlinx.coroutines.launch
@@ -63,40 +57,31 @@ fun SettingsScreen(
 ) {
     val prefs = snapshot.preferences
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val tmdbAccountState = rememberTmdbAccountSettingsState()
     var apiKeyDraft by remember(prefs.tmdbApiKey) { mutableStateOf(prefs.tmdbApiKey) }
-    var supabaseUrlDraft by remember(prefs.supabaseUrl) { mutableStateOf(prefs.supabaseUrl) }
-    var supabaseAnonKeyDraft by remember(prefs.supabaseAnonKey) { mutableStateOf(prefs.supabaseAnonKey) }
-    var cinandroApiUrlDraft by remember(prefs.cinandroApiBaseUrl) { mutableStateOf(prefs.cinandroApiBaseUrl) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isSyncing by remember { mutableStateOf(false) }
     var dbStats by remember { mutableStateOf<LocalDatabaseStats?>(null) }
+    var repoInputDraft by remember { mutableStateOf("") }
+    var isAddingRepo by remember { mutableStateOf(false) }
+    var refreshingRepoId by remember { mutableStateOf<String?>(null) }
+    var selectedRepoFilterId by remember { mutableStateOf<String?>(null) }
+    var sourceSearchQuery by remember { mutableStateOf("") }
+    var editingTemplateSourceId by remember { mutableStateOf<String?>(null) }
+    var repoStatusMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(
         snapshot.catalog.size,
         snapshot.interactions.size,
         snapshot.favorites.size,
-        snapshot.episodeHistory.size
+        snapshot.episodeHistories.size
     ) {
         dbStats = repository.getLocalDatabaseStats()
     }
 
-    val chipBorder = FilterChipDefaults.border(
-        border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-        focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber)),
-        selectedBorder = Border(BorderStroke(1.5.dp, CinandroColors.PrimaryAmber))
-    )
-    val chipColors = FilterChipDefaults.colors(
-        containerColor = CinandroColors.Background,
-        contentColor = CinandroColors.TextSecondary,
-        focusedContainerColor = CinandroColors.SurfaceFocused,
-        focusedContentColor = CinandroColors.TextPrimary,
-        selectedContainerColor = CinandroColors.PrimaryAmber,
-        selectedContentColor = Color(0xFF0B0E14),
-        focusedSelectedContainerColor = Color(0xFFFBBF24),
-        focusedSelectedContentColor = Color(0xFF0B0E14)
-    )
-
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(CinandroColors.Background),
@@ -109,17 +94,30 @@ fun SettingsScreen(
         item(key = "settings_header") {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Öneri Motoru & TV Ayarları",
+                    text = "Ayarlar",
                     style = MaterialTheme.typography.headlineMedium,
                     color = CinandroColors.TextPrimary
                 )
                 Text(
-                    text = "Öneri ön ayarlarını, kalite ve içerik filtrelerini, TMDB API ile Supabase/AI bağlantılarını düzenleyin",
+                    text = "TMDB hesap senkronizasyonu, öneri ön ayarları, kalite filtreleri, CloudStream kaynak repoları ve yerel veritabanı yönetimini düzenleyin",
                     style = MaterialTheme.typography.bodyLarge,
                     color = CinandroColors.TextSecondary
                 )
             }
         }
+
+        tmdbAccountSettingsItems(
+            snapshot = snapshot,
+            repository = repository,
+            scope = scope,
+            state = tmdbAccountState,
+            onOpenConnectionSettings = {
+                scope.launch {
+                    val lastIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                    listState.animateScrollToItem(lastIndex)
+                }
+            }
+        )
 
         // Recommendation Presets
         item(key = "recommendation_presets") {
@@ -154,16 +152,15 @@ fun SettingsScreen(
                             RecommendationPreset.HIDDEN_GEMS -> prefs.discoveryMode == DiscoveryMode.ADVENTUROUS && prefs.minVoteCount <= 50
                             RecommendationPreset.ACCLAIMED -> prefs.minVoteAverage >= 7.4f && prefs.minVoteCount >= 400
                         }
-                        FilterChip(
+                        CinandroFilterChip(
                             selected = isMatching,
+                            containerColor = CinandroColors.Background,
                             onClick = {
                                 scope.launch {
                                     repository.applyRecommendationPreset(preset)
                                     statusMessage = "\"${preset.labelTr}\" ön ayarı uygulandı: ${preset.descriptionTr}"
                                 }
-                            },
-                            border = chipBorder,
-                            colors = chipColors
+                            }
                         ) {
                             Text(preset.labelTr, style = MaterialTheme.typography.bodyMedium)
                         }
@@ -380,15 +377,14 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         PreferredEra.entries.forEach { era ->
-                            FilterChip(
+                            CinandroFilterChip(
                                 selected = prefs.preferredEra == era,
+                                containerColor = CinandroColors.Background,
                                 onClick = {
                                     scope.launch {
                                         repository.updatePreferences { it.copy(preferredEra = era) }
                                     }
-                                },
-                                border = chipBorder,
-                                colors = chipColors
+                                }
                             ) {
                                 Text(era.labelTr, style = MaterialTheme.typography.bodyMedium)
                             }
@@ -406,23 +402,21 @@ fun SettingsScreen(
                         modifier = Modifier.focusRestorer(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        FilterChip(
+                        CinandroFilterChip(
                             selected = prefs.showAnime,
+                            containerColor = CinandroColors.Background,
                             onClick = {
                                 scope.launch { repository.updatePreferences { it.copy(showAnime = true) } }
-                            },
-                            border = chipBorder,
-                            colors = chipColors
+                            }
                         ) {
                             Text("Anime İçerikleri Göster", style = MaterialTheme.typography.bodyMedium)
                         }
-                        FilterChip(
+                        CinandroFilterChip(
                             selected = !prefs.showAnime,
+                            containerColor = CinandroColors.Background,
                             onClick = {
                                 scope.launch { repository.updatePreferences { it.copy(showAnime = false) } }
-                            },
-                            border = chipBorder,
-                            colors = chipColors
+                            }
                         ) {
                             Text("Anime İçerikleri Gizle", style = MaterialTheme.typography.bodyMedium)
                         }
@@ -448,8 +442,14 @@ fun SettingsScreen(
                             ) {
                                 rowGenres.forEach { (genreId, genreLabel) ->
                                     val isHidden = genreId in prefs.hiddenGenreIds
-                                    FilterChip(
+                                    CinandroFilterChip(
                                         selected = isHidden,
+                                        containerColor = CinandroColors.Background,
+                                        selectedContainerColor = CinandroColors.CrimsonAlert.copy(alpha = 0.25f),
+                                        selectedContentColor = CinandroColors.CrimsonAlert,
+                                        focusedSelectedContainerColor = CinandroColors.CrimsonAlert,
+                                        focusedSelectedContentColor = Color.White,
+                                        selectedBorderColor = CinandroColors.CrimsonAlert,
                                         onClick = {
                                             scope.launch {
                                                 repository.updatePreferences { current ->
@@ -461,18 +461,7 @@ fun SettingsScreen(
                                                     current.copy(hiddenGenreIds = next)
                                                 }
                                             }
-                                        },
-                                        border = chipBorder,
-                                        colors = FilterChipDefaults.colors(
-                                            containerColor = CinandroColors.Background,
-                                            contentColor = CinandroColors.TextSecondary,
-                                            focusedContainerColor = CinandroColors.SurfaceFocused,
-                                            focusedContentColor = CinandroColors.TextPrimary,
-                                            selectedContainerColor = CinandroColors.CrimsonAlert.copy(alpha = 0.25f),
-                                            selectedContentColor = CinandroColors.CrimsonAlert,
-                                            focusedSelectedContainerColor = CinandroColors.CrimsonAlert,
-                                            focusedSelectedContentColor = Color.White
-                                        )
+                                        }
                                     ) {
                                         Text(
                                             text = if (isHidden) "Gizli: $genreLabel" else genreLabel,
@@ -506,15 +495,14 @@ fun SettingsScreen(
                 ) {
                     DiscoveryMode.entries.forEach { mode ->
                         val selected = prefs.discoveryMode == mode
-                        FilterChip(
+                        CinandroFilterChip(
                             selected = selected,
+                            containerColor = CinandroColors.Background,
                             onClick = {
                                 scope.launch {
                                     repository.updatePreferences { it.copy(discoveryMode = mode) }
                                 }
-                            },
-                            border = chipBorder,
-                            colors = chipColors
+                            }
                         ) {
                             Text(mode.labelTr, style = MaterialTheme.typography.bodyMedium)
                         }
@@ -547,7 +535,7 @@ fun SettingsScreen(
                 val statItems = listOf(
                     "Katalog Yapımları" to (stats?.mediaCount ?: snapshot.catalog.size),
                     "Kayıtlı Kişiler" to (stats?.peopleCount ?: 0),
-                    "Bölüm Geçmişi" to (stats?.episodeHistoryCount ?: snapshot.episodeHistory.size),
+                    "Bölüm Geçmişi" to (stats?.episodeHistoryCount ?: snapshot.episodeHistories.size),
                     "Favori Kişiler" to (stats?.favoritePeopleCount ?: snapshot.favorites.size),
                     "İzlenen Yapımlar" to (stats?.watchedCount ?: snapshot.interactions.count { it.isWatched }),
                     "İzleme Listesi" to (stats?.watchlistCount ?: snapshot.interactions.count { it.inWatchlist })
@@ -585,7 +573,27 @@ fun SettingsScreen(
             }
         }
 
-        item(key = "tmdb_supabase_ai_sync") {
+        cloudStreamRepoSettingsItems(
+            snapshot = snapshot,
+            repository = repository,
+            scope = scope,
+            repoInputDraft = repoInputDraft,
+            onRepoInputChange = { repoInputDraft = it },
+            isAddingRepo = isAddingRepo,
+            onSetAddingRepo = { isAddingRepo = it },
+            refreshingRepoId = refreshingRepoId,
+            onSetRefreshingRepoId = { refreshingRepoId = it },
+            selectedRepoFilterId = selectedRepoFilterId,
+            onSelectRepoFilterId = { selectedRepoFilterId = it },
+            sourceSearchQuery = sourceSearchQuery,
+            onSourceSearchQueryChange = { sourceSearchQuery = it },
+            editingTemplateSourceId = editingTemplateSourceId,
+            onSetEditingTemplateSourceId = { editingTemplateSourceId = it },
+            repoStatusMessage = repoStatusMessage,
+            onSetRepoStatusMessage = { repoStatusMessage = it }
+        )
+
+        item(key = "tmdb_ai_connection_settings") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -594,42 +602,57 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text(
-                    text = "TMDB, Supabase & AI Sunucu Bağlantıları",
+                    text = "TMDB Bağlantı Ayarları",
                     style = MaterialTheme.typography.titleLarge,
                     color = CinandroColors.TextPrimary
                 )
                 Text(
-                    text = "Gerçek TMDB verileri (arama, keşfet, sezon/bölümler, takvim, kişi filmografisi), Supabase bulut senkronizasyonu, Rotten Tomatoes ve Cinandro AI özeti için bağlantı ayarlarınızı kaydedin.",
+                    text = "Gerçek TMDB verileri (arama, keşfet, sezon/bölümler, takvim, kişi filmografisi ve inceleme kaynakları) için TMDB API anahtarınızı kaydedin.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = CinandroColors.TextSecondary
                 )
+
+                val saveAndSyncConnections: () -> Unit = {
+                    if (!isSyncing) {
+                        scope.launch {
+                            repository.updatePreferences {
+                                it.copy(
+                                    tmdbApiKey = apiKeyDraft.trim()
+                                )
+                            }
+                            if (apiKeyDraft.isNotBlank()) {
+                                isSyncing = true
+                                val res = repository.syncWithTmdbIfConfigured()
+                                val accountSummary = repository.syncTmdbAccountData().getOrNull()
+                                if (accountSummary != null) {
+                                    tmdbAccountState.lastSyncSummary = accountSummary
+                                }
+                                isSyncing = false
+                                dbStats = repository.getLocalDatabaseStats()
+                                statusMessage = res.fold(
+                                    onSuccess = { count ->
+                                        if (accountSummary != null) {
+                                            "Ayarlar kaydedildi, $count yapım önbelleğe alındı ve TMDB hesabınız eşitlendi."
+                                        } else {
+                                            "Ayarlar kaydedildi ve $count yapım TMDB'den önbelleğe alındı."
+                                        }
+                                    },
+                                    onFailure = { err -> "Ayarlar kaydedildi; TMDB uyarısı: ${err.message}" }
+                                )
+                            } else {
+                                statusMessage = "Bağlantı ayarları kaydedildi."
+                            }
+                        }
+                    }
+                }
 
                 SettingsInputField(
                     label = "TMDB v3 API Anahtarı",
                     value = apiKeyDraft,
                     onValueChange = { apiKeyDraft = it },
-                    placeholder = "TMDB v3 API Key..."
-                )
-
-                SettingsInputField(
-                    label = "Supabase Proje URL",
-                    value = supabaseUrlDraft,
-                    onValueChange = { supabaseUrlDraft = it },
-                    placeholder = "https://xxxxx.supabase.co"
-                )
-
-                SettingsInputField(
-                    label = "Supabase Anon Key",
-                    value = supabaseAnonKeyDraft,
-                    onValueChange = { supabaseAnonKeyDraft = it },
-                    placeholder = "eyJ..."
-                )
-
-                SettingsInputField(
-                    label = "Cinandro Sunucu URL (AI Özet, Sinefil DNA & Rotten Tomatoes İçin)",
-                    value = cinandroApiUrlDraft,
-                    onValueChange = { cinandroApiUrlDraft = it },
-                    placeholder = "https://cinandro-sunucu-adresiniz.com"
+                    placeholder = "TMDB v3 API Key...",
+                    imeAction = ImeAction.Done,
+                    onSubmit = saveAndSyncConnections
                 )
 
                 Row(
@@ -637,51 +660,19 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Button(
+                    CinandroButton(
                         enabled = !isSyncing,
-                        onClick = {
-                            scope.launch {
-                                repository.updatePreferences {
-                                    it.copy(
-                                        tmdbApiKey = apiKeyDraft.trim(),
-                                        supabaseUrl = supabaseUrlDraft.trim().trimEnd('/'),
-                                        supabaseAnonKey = supabaseAnonKeyDraft.trim(),
-                                        cinandroApiBaseUrl = cinandroApiUrlDraft.trim().trimEnd('/')
-                                    )
-                                }
-                                if (apiKeyDraft.isNotBlank()) {
-                                    isSyncing = true
-                                    val res = repository.syncWithTmdbIfConfigured()
-                                    isSyncing = false
-                                    dbStats = repository.getLocalDatabaseStats()
-                                    statusMessage = res.fold(
-                                        onSuccess = { count -> "Ayarlar kaydedildi ve $count yapım TMDB'den önbelleğe alındı." },
-                                        onFailure = { err -> "Ayarlar kaydedildi; TMDB uyarısı: ${err.message}" }
-                                    )
-                                } else {
-                                    statusMessage = "Bağlantı ayarları kaydedildi."
-                                }
-                            }
-                        },
-                        colors = ButtonDefaults.colors(
-                            containerColor = CinandroColors.PrimaryAmber,
-                            contentColor = Color(0xFF0B0E14),
-                            focusedContainerColor = Color(0xFFFBBF24),
-                            focusedContentColor = Color(0xFF0B0E14)
-                        )
+                        onClick = saveAndSyncConnections
                     ) {
                         Text(if (isSyncing) "Senkronize Ediliyor..." else "Ayarları Kaydet ve Senkronize Et")
                     }
 
-                    OutlinedButton(
+                    CinandroOutlinedButton(
                         onClick = {
                             scope.launch {
                                 repository.updatePreferences { current ->
                                     UserPreferences(
                                         tmdbApiKey = apiKeyDraft.trim(),
-                                        supabaseUrl = supabaseUrlDraft.trim().trimEnd('/'),
-                                        supabaseAnonKey = supabaseAnonKeyDraft.trim(),
-                                        cinandroApiBaseUrl = cinandroApiUrlDraft.trim().trimEnd('/'),
                                         tmdbSessionId = current.tmdbSessionId,
                                         tmdbAccountId = current.tmdbAccountId,
                                         tmdbUsername = current.tmdbUsername,
@@ -690,27 +681,21 @@ fun SettingsScreen(
                                 }
                                 statusMessage = "Ağırlıklar, kalite eşikleri ve içerik filtreleri varsayılana döndürüldü."
                             }
-                        },
-                        border = OutlinedButtonDefaults.border(
-                            border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                            focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                        )
+                        }
                     ) {
                         Text("Varsayılan Ayarlar")
                     }
 
-                    OutlinedButton(
+                    CinandroOutlinedButton(
                         onClick = {
                             scope.launch {
-                                repository.resetAndReseedDatabase()
+                                repository.resetLocalDatabase()
                                 dbStats = repository.getLocalDatabaseStats()
-                                statusMessage = "Yerel izleme geçmişi, favoriler ve başlangıç kataloğu yenilendi."
+                                statusMessage = "Yerel izleme geçmişi, favoriler ve etkileşimler temizlendi."
                             }
                         },
-                        border = OutlinedButtonDefaults.border(
-                            border = Border(BorderStroke(1.dp, CinandroColors.CrimsonAlert.copy(alpha = 0.6f))),
-                            focusedBorder = Border(BorderStroke(2.dp, CinandroColors.CrimsonAlert))
-                        )
+                        borderColor = CinandroColors.CrimsonAlert.copy(alpha = 0.6f),
+                        focusedBorderColor = CinandroColors.CrimsonAlert
                     ) {
                         Text("Yerel Verileri Sıfırla")
                     }
@@ -733,7 +718,9 @@ private fun SettingsInputField(
     label: String,
     value: String,
     onValueChange: (String) -> Unit,
-    placeholder: String
+    placeholder: String,
+    imeAction: ImeAction = ImeAction.Next,
+    onSubmit: (() -> Unit)? = null
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
@@ -741,31 +728,13 @@ private fun SettingsInputField(
             style = MaterialTheme.typography.labelMedium,
             color = CinandroColors.TextSecondary
         )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(CinandroColors.Background, RoundedCornerShape(10.dp))
-                .border(1.dp, CinandroColors.HairlineBorder, RoundedCornerShape(10.dp))
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-        ) {
-            if (value.isEmpty()) {
-                Text(
-                    text = placeholder,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = CinandroColors.TextMuted
-                )
-            }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(
-                    color = CinandroColors.TextPrimary
-                ),
-                cursorBrush = SolidColor(CinandroColors.PrimaryAmber),
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
+        TvTextInputBox(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = placeholder,
+            imeAction = imeAction,
+            onSubmit = onSubmit
+        )
     }
 }
 
@@ -807,12 +776,8 @@ private fun TvStepperSettingRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedButton(
+            CinandroOutlinedButton(
                 onClick = onDecrement,
-                border = OutlinedButtonDefaults.border(
-                    border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                    focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                ),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
             ) {
                 Text(decrementLabel, style = MaterialTheme.typography.titleMedium)
@@ -824,12 +789,8 @@ private fun TvStepperSettingRow(
                 color = CinandroColors.PrimaryAmber
             )
 
-            OutlinedButton(
+            CinandroOutlinedButton(
                 onClick = onIncrement,
-                border = OutlinedButtonDefaults.border(
-                    border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                    focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                ),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
             ) {
                 Text(incrementLabel, style = MaterialTheme.typography.titleMedium)

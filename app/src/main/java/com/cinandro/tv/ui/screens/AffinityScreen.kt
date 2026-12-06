@@ -5,7 +5,6 @@
 
 package com.cinandro.tv.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -38,15 +37,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.OutlinedButton
-import androidx.tv.material3.OutlinedButtonDefaults
 import androidx.tv.material3.Text
 import com.cinandro.tv.data.repository.CinandroEngineSnapshot
 import com.cinandro.tv.data.repository.CinandroRepository
 import com.cinandro.tv.domain.model.CinephilePersona
+import com.cinandro.tv.ui.components.CinandroOutlinedButton
 import com.cinandro.tv.ui.components.TvHorizontalShelf
 import com.cinandro.tv.ui.components.TvPersonCard
 import com.cinandro.tv.ui.theme.CinandroColors
@@ -81,6 +78,7 @@ fun AffinityScreen(
     }
 
     var persona by remember { mutableStateOf<CinephilePersona?>(null) }
+    var personaError by remember { mutableStateOf<String?>(null) }
     var isPersonaLoading by remember { mutableStateOf(false) }
     var refreshNonce by remember { mutableIntStateOf(0) }
 
@@ -88,14 +86,21 @@ fun AffinityScreen(
         analytics.totalWatchedCount,
         analytics.ratedCount,
         profile.personalAffinityPeople.size,
-        snapshot.preferences.cinandroApiBaseUrl,
         refreshNonce
     ) {
         isPersonaLoading = true
-        persona = repository.loadCinephilePersona(
+        personaError = null
+        repository.loadCinephilePersona(
             snapshot = snapshot,
             forceRefresh = refreshNonce > 0
         )
+            .onSuccess { generated ->
+                persona = generated
+                personaError = null
+            }
+            .onFailure { err ->
+                personaError = err.message ?: "Sinefil DNA analizi alınamadı."
+            }
         isPersonaLoading = false
     }
 
@@ -168,6 +173,7 @@ fun AffinityScreen(
         item(key = "ai_cinephile_dna_card") {
             AiCinephileDnaCard(
                 persona = persona,
+                errorMessage = personaError,
                 isLoading = isPersonaLoading,
                 onRefresh = {
                     scope.launch {
@@ -389,6 +395,7 @@ fun AffinityScreen(
 @Composable
 private fun AiCinephileDnaCard(
     persona: CinephilePersona?,
+    errorMessage: String?,
     isLoading: Boolean,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
@@ -421,26 +428,27 @@ private fun AiCinephileDnaCard(
                         style = MaterialTheme.typography.titleLarge,
                         color = CinandroColors.TextPrimary
                     )
-                    val sourceLabel = when (persona?.source?.lowercase()) {
-                        "gemini" -> "Gemini AI Profili"
-                        "heuristic" -> "Yerel İstatistiksel Analiz"
+                    val sourceLabel = when {
+                        isLoading -> "Gemini AI analiz ediyor..."
+                        !errorMessage.isNullOrBlank() -> "Gemini AI Hatası"
+                        persona?.source.equals("gemini", ignoreCase = true) -> "Gemini AI Profili"
                         else -> "Başlangıç DNA Özeti"
                     }
                     Text(
-                        text = if (isLoading) "Analiz güncelleniyor..." else sourceLabel,
+                        text = sourceLabel,
                         style = MaterialTheme.typography.labelMedium,
-                        color = CinandroColors.TextSecondary
+                        color = if (!errorMessage.isNullOrBlank() && !isLoading) {
+                            CinandroColors.CrimsonAlert
+                        } else {
+                            CinandroColors.TextSecondary
+                        }
                     )
                 }
             }
 
-            OutlinedButton(
+            CinandroOutlinedButton(
                 enabled = !isLoading,
                 onClick = onRefresh,
-                border = OutlinedButtonDefaults.border(
-                    border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                    focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                ),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 Icon(
@@ -457,12 +465,22 @@ private fun AiCinephileDnaCard(
             }
         }
 
-        if (persona == null) {
+        if (!errorMessage.isNullOrBlank()) {
             Text(
-                text = "İzleme geçmişinizden ve künye etkileşimlerinizden sinefil DNA profiliniz oluşturuluyor...",
-                style = MaterialTheme.typography.bodyLarge,
-                color = CinandroColors.TextSecondary
+                text = errorMessage,
+                style = MaterialTheme.typography.bodyMedium,
+                color = CinandroColors.CrimsonAlert
             )
+        }
+
+        if (persona == null) {
+            if (isLoading) {
+                Text(
+                    text = "İzleme geçmişinizden ve künye etkileşimlerinizden Gemini AI Sinefil DNA profiliniz oluşturuluyor...",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = CinandroColors.TextSecondary
+                )
+            }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(

@@ -4,7 +4,8 @@ import android.app.Application
 import com.cinandro.tv.data.local.CinandroDatabase
 import com.cinandro.tv.data.local.UserPreferencesRepository
 import com.cinandro.tv.data.remote.CinandroAiClient
-import com.cinandro.tv.data.remote.SupabaseTvClient
+import com.cinandro.tv.data.remote.CloudStreamRepoClient
+import com.cinandro.tv.data.remote.RottenTomatoesClient
 import com.cinandro.tv.data.remote.TmdbTvClient
 import com.cinandro.tv.data.repository.CinandroRepository
 import kotlinx.coroutines.CoroutineScope
@@ -16,16 +17,18 @@ class AppContainer(application: Application) {
     private val database by lazy { CinandroDatabase.getInstance(application) }
     private val preferencesRepo by lazy { UserPreferencesRepository(application) }
     private val tmdbClient by lazy { TmdbTvClient() }
-    private val supabaseClient by lazy { SupabaseTvClient() }
     private val aiClient by lazy { CinandroAiClient() }
+    private val rottenTomatoesClient by lazy { RottenTomatoesClient() }
+    private val cloudStreamRepoClient by lazy { CloudStreamRepoClient() }
 
     val repository: CinandroRepository by lazy {
         CinandroRepository(
             dao = database.dao(),
             prefsRepo = preferencesRepo,
             tmdbClient = tmdbClient,
-            supabaseClient = supabaseClient,
-            aiClient = aiClient
+            aiClient = aiClient,
+            rottenTomatoesClient = rottenTomatoesClient,
+            cloudStreamRepoClient = cloudStreamRepoClient
         )
     }
 }
@@ -40,9 +43,8 @@ class CinandroTvApplication : Application() {
         super.onCreate()
         container = AppContainer(this)
         appScope.launch {
-            container.repository.ensureSeeded()
             container.repository.syncWithTmdbIfConfigured()
-            container.repository.syncFromSupabaseIfSignedIn()
+            container.repository.syncTmdbAccountData()
         }
     }
 }

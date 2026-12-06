@@ -5,7 +5,6 @@
 
 package com.cinandro.tv.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,13 +32,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
-import androidx.tv.material3.Card
-import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.cinandro.tv.data.repository.CinandroEngineSnapshot
@@ -48,8 +43,11 @@ import com.cinandro.tv.domain.model.MediaItem
 import com.cinandro.tv.domain.model.MediaType
 import com.cinandro.tv.domain.model.PersonItem
 import com.cinandro.tv.domain.model.PersonRole
+import com.cinandro.tv.ui.components.CinandroButton
+import com.cinandro.tv.ui.components.CinandroCard
 import com.cinandro.tv.ui.components.TvPersonCard
 import com.cinandro.tv.ui.components.TvPosterCard
+import com.cinandro.tv.ui.components.TvTextInputBox
 import com.cinandro.tv.ui.theme.CinandroColors
 import com.cinandro.tv.ui.theme.TvOverscan
 import kotlinx.coroutines.delay
@@ -120,31 +118,22 @@ fun SearchScreen(
                 color = CinandroColors.TextPrimary
             )
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(CinandroColors.Background, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-            ) {
-                Text(
-                    text = if (query.isEmpty()) "Film, dizi veya sanatçı adı..." else query,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (query.isEmpty()) CinandroColors.TextMuted else CinandroColors.PrimaryAmber,
-                    maxLines = 1
-                )
-            }
+            TvTextInputBox(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = "Film, dizi veya sanatçı adı...",
+                imeAction = ImeAction.Search
+            )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Nolan", "Dune", "Severance").forEach { preset ->
-                    Button(
+                    CinandroButton(
                         onClick = { query = preset },
-                        colors = ButtonDefaults.colors(
-                            containerColor = CinandroColors.Background,
-                            contentColor = CinandroColors.TextSecondary,
-                            focusedContainerColor = CinandroColors.PrimaryAmber,
-                            focusedContentColor = Color(0xFF0B0E14)
-                        ),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        containerColor = CinandroColors.Background,
+                        contentColor = CinandroColors.TextSecondary,
+                        focusedContainerColor = CinandroColors.PrimaryAmber,
+                        focusedContentColor = Color(0xFF0B0E14),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Text(preset, style = MaterialTheme.typography.bodyMedium)
                     }
@@ -165,7 +154,7 @@ fun SearchScreen(
                         rowKeys.forEach { keyLabel ->
                             val isAction = keyLabel == "SİL" || keyLabel == "TEMİZLE" || keyLabel == " "
                             val display = if (keyLabel == " ") "BOŞLUK" else keyLabel
-                            Card(
+                            CinandroCard(
                                 onClick = {
                                     query = when (keyLabel) {
                                         "SİL" -> query.dropLast(1)
@@ -173,18 +162,12 @@ fun SearchScreen(
                                         else -> query + keyLabel.lowercase()
                                     }
                                 },
-                                shape = CardDefaults.shape(RoundedCornerShape(8.dp)),
-                                scale = CardDefaults.scale(focusedScale = 1.07f),
-                                border = CardDefaults.border(
-                                    border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                                    focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                                ),
-                                colors = CardDefaults.colors(
-                                    containerColor = if (isAction) Color(0xFF1E2636) else CinandroColors.Background,
-                                    focusedContainerColor = CinandroColors.PrimaryAmber,
-                                    contentColor = CinandroColors.TextPrimary,
-                                    focusedContentColor = Color(0xFF0B0E14)
-                                ),
+                                shape = RoundedCornerShape(8.dp),
+                                focusedScale = 1.07f,
+                                containerColor = if (isAction) Color(0xFF1E2636) else CinandroColors.Background,
+                                focusedContainerColor = CinandroColors.PrimaryAmber,
+                                contentColor = CinandroColors.TextPrimary,
+                                focusedContentColor = Color(0xFF0B0E14),
                                 modifier = Modifier
                                     .weight(if (keyLabel == "TEMİZLE") 1.5f else 1f)
                                     .height(42.dp)
@@ -217,25 +200,21 @@ fun SearchScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(
+                CinandroButton(
                     onClick = { activeTab = 0 },
-                    colors = ButtonDefaults.colors(
-                        containerColor = if (activeTab == 0) CinandroColors.PrimaryAmber else CinandroColors.Surface,
-                        contentColor = if (activeTab == 0) Color(0xFF0B0E14) else CinandroColors.TextSecondary,
-                        focusedContainerColor = Color(0xFFFBBF24),
-                        focusedContentColor = Color(0xFF0B0E14)
-                    )
+                    containerColor = if (activeTab == 0) CinandroColors.PrimaryAmber else CinandroColors.Surface,
+                    contentColor = if (activeTab == 0) Color(0xFF0B0E14) else CinandroColors.TextSecondary,
+                    focusedContainerColor = Color(0xFFFBBF24),
+                    focusedContentColor = Color(0xFF0B0E14)
                 ) {
                     Text("Yapımlar (${mediaResults.size})")
                 }
-                Button(
+                CinandroButton(
                     onClick = { activeTab = 1 },
-                    colors = ButtonDefaults.colors(
-                        containerColor = if (activeTab == 1) CinandroColors.PrimaryAmber else CinandroColors.Surface,
-                        contentColor = if (activeTab == 1) Color(0xFF0B0E14) else CinandroColors.TextSecondary,
-                        focusedContainerColor = Color(0xFFFBBF24),
-                        focusedContentColor = Color(0xFF0B0E14)
-                    )
+                    containerColor = if (activeTab == 1) CinandroColors.PrimaryAmber else CinandroColors.Surface,
+                    contentColor = if (activeTab == 1) Color(0xFF0B0E14) else CinandroColors.TextSecondary,
+                    focusedContainerColor = Color(0xFFFBBF24),
+                    focusedContentColor = Color(0xFF0B0E14)
                 ) {
                     Text("Kişiler & Künye (${personResults.size})")
                 }
@@ -330,7 +309,7 @@ private fun SearchEmptyState(
                 style = MaterialTheme.typography.titleLarge,
                 color = CinandroColors.TextPrimary
             )
-            Button(onClick = onClear) {
+            CinandroButton(onClick = onClear) {
                 Text("Aramayı Temizle")
             }
         }

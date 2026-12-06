@@ -6,26 +6,49 @@
 
 package com.cinandro.tv.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
@@ -33,22 +56,52 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
-import androidx.tv.material3.Card
-import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.Icon
+import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.ProvideTextStyle
 import androidx.tv.material3.Text
 import coil3.compose.SubcomposeAsyncImage
 import com.cinandro.tv.domain.model.MediaItem
@@ -56,6 +109,7 @@ import com.cinandro.tv.domain.model.PersonRole
 import com.cinandro.tv.ui.theme.CinandroColors
 import com.cinandro.tv.ui.theme.TvOverscan
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 fun tmdbImageUrl(path: String?, size: String = "w500"): String? {
     if (path.isNullOrBlank()) return null
@@ -138,24 +192,10 @@ fun TvPosterCard(
         modifier = modifier.width(cardWidth),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Card(
+        CinandroCard(
             onClick = onClick,
-            shape = CardDefaults.shape(shape = shape),
-            scale = CardDefaults.scale(focusedScale = 1.06f),
-            border = CardDefaults.border(
-                border = Border(
-                    border = BorderStroke(1.dp, CinandroColors.HairlineBorder),
-                    shape = shape
-                ),
-                focusedBorder = Border(
-                    border = BorderStroke(2.dp, CinandroColors.PrimaryAmber),
-                    shape = shape
-                )
-            ),
-            colors = CardDefaults.colors(
-                containerColor = CinandroColors.Surface,
-                focusedContainerColor = CinandroColors.SurfaceFocused
-            ),
+            shape = shape,
+            focusedScale = 1.06f,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
@@ -269,24 +309,10 @@ fun TvPersonCard(
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(14.dp)
-    Card(
+    CinandroCard(
         onClick = onClick,
-        shape = CardDefaults.shape(shape = shape),
-        scale = CardDefaults.scale(focusedScale = 1.05f),
-        border = CardDefaults.border(
-            border = Border(
-                border = BorderStroke(1.dp, CinandroColors.HairlineBorder),
-                shape = shape
-            ),
-            focusedBorder = Border(
-                border = BorderStroke(2.dp, CinandroColors.PrimaryAmber),
-                shape = shape
-            )
-        ),
-        colors = CardDefaults.colors(
-            containerColor = CinandroColors.Surface,
-            focusedContainerColor = CinandroColors.SurfaceFocused
-        ),
+        shape = shape,
+        focusedScale = 1.05f,
         modifier = modifier.width(210.dp)
     ) {
         Row(
@@ -406,19 +432,538 @@ private fun PosterFallbackBox(title: String) {
 fun TvHorizontalShelf(
     title: String,
     subtitle: String? = null,
-    content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit
+    content: LazyListScope.() -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TvSectionHeader(title = title, subtitle = subtitle)
+        TvHoverScrollableRow(content = content)
+    }
+}
+
+@Composable
+fun TvHoverScrollableRow(
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(horizontal = TvOverscan.Horizontal),
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(TvOverscan.CardGap),
+    content: LazyListScope.() -> Unit
+) {
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var isShelfHovered by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        when (event.type) {
+                            PointerEventType.Enter -> isShelfHovered = true
+                            PointerEventType.Exit -> isShelfHovered = false
+                            PointerEventType.Scroll -> {
+                                val deltaX = event.changes.firstOrNull()?.scrollDelta?.x ?: 0f
+                                if (deltaX != 0f) {
+                                    scope.launch {
+                                        listState.scrollBy(deltaX * 80f)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+    ) {
         ProvideTvPivotScroll {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap),
+                state = listState,
+                contentPadding = contentPadding,
+                horizontalArrangement = horizontalArrangement,
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRestorer(),
                 content = content
             )
         }
+
+        AnimatedVisibility(
+            visible = isShelfHovered && listState.canScrollBackward,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(CinandroColors.Surface.copy(alpha = 0.92f))
+                    .border(1.dp, CinandroColors.PrimaryAmber.copy(alpha = 0.7f), CircleShape)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable {
+                        scope.launch {
+                            listState.animateScrollBy(-540f)
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                    contentDescription = "Sola kaydır",
+                    tint = CinandroColors.PrimaryAmber,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isShelfHovered && listState.canScrollForward,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(CinandroColors.Surface.copy(alpha = 0.92f))
+                    .border(1.dp, CinandroColors.PrimaryAmber.copy(alpha = 0.7f), CircleShape)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable {
+                        scope.launch {
+                            listState.animateScrollBy(540f)
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = "Sağa kaydır",
+                    tint = CinandroColors.PrimaryAmber,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun CinandroButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    containerColor: Color = CinandroColors.PrimaryAmber,
+    contentColor: Color = Color(0xFF0B0E14),
+    focusedContainerColor: Color = Color(0xFFFBBF24),
+    focusedContentColor: Color = Color(0xFF0B0E14),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+    shape: Shape = RoundedCornerShape(50),
+    content: @Composable RowScope.() -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused && enabled) 1.04f else 1f,
+        label = "cinandroBtnScale"
+    )
+    val bgColor = when {
+        !enabled -> containerColor.copy(alpha = 0.38f)
+        isFocused -> focusedContainerColor
+        isHovered -> focusedContainerColor.copy(alpha = 0.92f)
+        else -> containerColor
+    }
+    val fgColor = when {
+        !enabled -> contentColor.copy(alpha = 0.55f)
+        isFocused || isHovered -> focusedContentColor
+        else -> contentColor
+    }
+    val borderStroke = when {
+        isFocused && enabled -> BorderStroke(2.dp, Color.White.copy(alpha = 0.9f))
+        isHovered && enabled -> BorderStroke(1.5.dp, CinandroColors.PrimaryAmber)
+        else -> null
+    }
+
+    Row(
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(bgColor, shape)
+            .then(if (borderStroke != null) Modifier.border(borderStroke, shape) else Modifier)
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .padding(contentPadding),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CompositionLocalProvider(LocalContentColor provides fgColor) {
+            ProvideTextStyle(MaterialTheme.typography.titleMedium) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+fun CinandroOutlinedButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    borderColor: Color = CinandroColors.HairlineBorder,
+    focusedBorderColor: Color = CinandroColors.PrimaryAmber,
+    containerColor: Color = CinandroColors.Surface.copy(alpha = 0.65f),
+    focusedContainerColor: Color = CinandroColors.SurfaceFocused,
+    contentColor: Color = CinandroColors.TextPrimary,
+    focusedContentColor: Color = CinandroColors.TextPrimary,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+    shape: Shape = RoundedCornerShape(50),
+    content: @Composable RowScope.() -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused && enabled) 1.04f else 1f,
+        label = "cinandroOutlinedBtnScale"
+    )
+    val bgColor = when {
+        !enabled -> containerColor.copy(alpha = 0.4f)
+        isFocused || isHovered -> focusedContainerColor
+        else -> containerColor
+    }
+    val fgColor = when {
+        !enabled -> contentColor.copy(alpha = 0.45f)
+        isFocused || isHovered -> focusedContentColor
+        else -> contentColor
+    }
+    val activeBorderColor = when {
+        !enabled -> borderColor.copy(alpha = 0.4f)
+        isFocused -> focusedBorderColor
+        isHovered -> focusedBorderColor.copy(alpha = 0.85f)
+        else -> borderColor
+    }
+    val borderWidth = if (isFocused || isHovered) 2.dp else 1.dp
+
+    Row(
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(bgColor, shape)
+            .border(borderWidth, activeBorderColor, shape)
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .padding(contentPadding),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CompositionLocalProvider(LocalContentColor provides fgColor) {
+            ProvideTextStyle(MaterialTheme.typography.titleMedium) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+fun CinandroFilterChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    containerColor: Color = CinandroColors.Surface,
+    selectedContainerColor: Color = CinandroColors.PrimaryAmber,
+    focusedContainerColor: Color = CinandroColors.SurfaceFocused,
+    focusedSelectedContainerColor: Color = Color(0xFFFBBF24),
+    contentColor: Color = CinandroColors.TextSecondary,
+    selectedContentColor: Color = Color(0xFF0B0E14),
+    focusedContentColor: Color = CinandroColors.TextPrimary,
+    focusedSelectedContentColor: Color = Color(0xFF0B0E14),
+    selectedBorderColor: Color = CinandroColors.PrimaryAmber,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+    shape: Shape = RoundedCornerShape(10.dp),
+    content: @Composable RowScope.() -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused && enabled) 1.04f else 1f,
+        label = "cinandroChipScale"
+    )
+    val bgColor = when {
+        selected && (isFocused || isHovered) -> focusedSelectedContainerColor
+        selected -> selectedContainerColor
+        isFocused || isHovered -> focusedContainerColor
+        else -> containerColor
+    }
+    val fgColor = when {
+        selected && (isFocused || isHovered) -> focusedSelectedContentColor
+        selected -> selectedContentColor
+        isFocused || isHovered -> focusedContentColor
+        else -> contentColor
+    }
+    val borderColor = when {
+        isFocused -> CinandroColors.PrimaryAmber
+        selected -> selectedBorderColor
+        isHovered -> CinandroColors.PrimaryAmber.copy(alpha = 0.8f)
+        else -> CinandroColors.HairlineBorder
+    }
+    val borderWidth = if (isFocused || selected || isHovered) 1.5.dp else 1.dp
+
+    Row(
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(bgColor, shape)
+            .border(borderWidth, borderColor, shape)
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Tab,
+                onClick = onClick
+            )
+            .padding(contentPadding),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CompositionLocalProvider(LocalContentColor provides fgColor) {
+            ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+fun CinandroCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    shape: Shape = RoundedCornerShape(12.dp),
+    focusedScale: Float = 1.05f,
+    containerColor: Color = CinandroColors.Surface,
+    focusedContainerColor: Color = CinandroColors.SurfaceFocused,
+    contentColor: Color = CinandroColors.TextPrimary,
+    focusedContentColor: Color = CinandroColors.TextPrimary,
+    borderColor: Color = CinandroColors.HairlineBorder,
+    focusedBorderColor: Color = CinandroColors.PrimaryAmber,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused && enabled) focusedScale else 1f,
+        label = "cinandroCardScale"
+    )
+    val bgColor = if (isFocused || isHovered) focusedContainerColor else containerColor
+    val fgColor = if (isFocused || isHovered) focusedContentColor else contentColor
+    val activeBorderColor = when {
+        isFocused -> focusedBorderColor
+        isHovered -> focusedBorderColor.copy(alpha = 0.85f)
+        else -> borderColor
+    }
+    val borderWidth = if (isFocused || isHovered) 2.dp else 1.dp
+
+    Column(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(bgColor, shape)
+            .border(borderWidth, activeBorderColor, shape)
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick
+            )
+    ) {
+        CompositionLocalProvider(LocalContentColor provides fgColor) {
+            content()
+        }
+    }
+}
+
+private fun moveNextOrDown(focusManager: FocusManager): Boolean =
+    focusManager.moveFocus(FocusDirection.Down) || focusManager.moveFocus(FocusDirection.Next)
+
+private fun movePrevOrUp(focusManager: FocusManager): Boolean =
+    focusManager.moveFocus(FocusDirection.Up) || focusManager.moveFocus(FocusDirection.Previous)
+
+@Composable
+fun TvTextInputBox(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    isPassword: Boolean = false,
+    singleLine: Boolean = true,
+    verticalPadding: Dp = 12.dp,
+    imeAction: ImeAction = ImeAction.Next,
+    onSubmit: (() -> Unit)? = null,
+    visualTransformation: VisualTransformation = if (isPassword) {
+        PasswordVisualTransformation()
+    } else {
+        VisualTransformation.None
+    }
+) {
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var isFocused by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(CinandroColors.Background)
+            .border(
+                width = if (isFocused) 2.dp else 1.dp,
+                color = if (isFocused) CinandroColors.PrimaryAmber else CinandroColors.HairlineBorder,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .pointerHoverIcon(PointerIcon.Text)
+            .pointerInput(Unit) {
+                detectTapGestures {
+                    focusRequester.requestFocus()
+                    keyboardController?.show()
+                }
+            }
+            .padding(horizontal = 16.dp, vertical = verticalPadding),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        if (value.isEmpty()) {
+            Text(
+                text = placeholder,
+                style = MaterialTheme.typography.bodyLarge,
+                color = CinandroColors.TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = singleLine,
+            visualTransformation = visualTransformation,
+            keyboardOptions = KeyboardOptions(
+                imeAction = imeAction,
+                keyboardType = if (isPassword) KeyboardType.Password else KeyboardType.Text,
+                autoCorrectEnabled = !isPassword
+            ),
+            keyboardActions = KeyboardActions(
+                onNext = { moveNextOrDown(focusManager) },
+                onDone = {
+                    keyboardController?.hide()
+                    if (onSubmit != null) {
+                        onSubmit()
+                    } else {
+                        moveNextOrDown(focusManager)
+                    }
+                },
+                onGo = {
+                    keyboardController?.hide()
+                    if (onSubmit != null) {
+                        onSubmit()
+                    } else {
+                        moveNextOrDown(focusManager)
+                    }
+                },
+                onSearch = {
+                    keyboardController?.hide()
+                    if (onSubmit != null) {
+                        onSubmit()
+                    } else {
+                        moveNextOrDown(focusManager)
+                    }
+                }
+            ),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                color = CinandroColors.TextPrimary
+            ),
+            cursorBrush = SolidColor(CinandroColors.PrimaryAmber),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(focusRequester)
+                .onFocusChanged { isFocused = it.isFocused }
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (keyEvent.key) {
+                        Key.Tab -> {
+                            if (keyEvent.isShiftPressed) {
+                                movePrevOrUp(focusManager)
+                            } else {
+                                moveNextOrDown(focusManager)
+                            }
+                            true
+                        }
+                        Key.DirectionDown -> {
+                            if (singleLine) {
+                                moveNextOrDown(focusManager)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        Key.DirectionUp -> {
+                            if (singleLine) {
+                                movePrevOrUp(focusManager)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        Key.Enter, Key.NumPadEnter -> {
+                            if (singleLine) {
+                                if (onSubmit != null) {
+                                    keyboardController?.hide()
+                                    onSubmit()
+                                } else {
+                                    moveNextOrDown(focusManager)
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        else -> false
+                    }
+                }
+        )
     }
 }

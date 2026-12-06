@@ -10,16 +10,18 @@ import android.graphics.Color as AndroidColor
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn as AndroidOptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -70,19 +72,21 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.tv.material3.Border
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
-import androidx.tv.material3.FilterChip
-import androidx.tv.material3.FilterChipDefaults
+import androidx.media3.common.MediaItem as ExoMediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.OutlinedButton
-import androidx.tv.material3.OutlinedButtonDefaults
 import androidx.tv.material3.Text
 import com.cinandro.tv.data.repository.CinandroEngineSnapshot
 import com.cinandro.tv.data.repository.CinandroRepository
@@ -90,8 +94,12 @@ import com.cinandro.tv.domain.model.MediaType
 import com.cinandro.tv.domain.model.TvEpisodeItem
 import com.cinandro.tv.domain.model.TvSeasonSummary
 import com.cinandro.tv.domain.player.EmbedPlayerCatalog
+import com.cinandro.tv.ui.components.CinandroButton
+import com.cinandro.tv.ui.components.CinandroFilterChip
+import com.cinandro.tv.ui.components.CinandroOutlinedButton
 import com.cinandro.tv.ui.theme.CinandroColors
 import com.cinandro.tv.ui.theme.TvOverscan
+import java.net.URI
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -163,6 +171,8 @@ fun TvPlayerScreen(
     var selectedSourceIndex by remember { mutableIntStateOf(0) }
     var controlsVisible by remember { mutableStateOf(true) }
     var isPageLoading by remember { mutableStateOf(true) }
+    var playerErrorMessage by remember { mutableStateOf<String?>(null) }
+    var reloadNonce by remember { mutableIntStateOf(0) }
     var lastInteractionTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var elapsedWatchSec by remember(activeSeason, activeEpisode, isTrailerMode) { mutableLongStateOf(0L) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
@@ -217,24 +227,39 @@ fun TvPlayerScreen(
         resolvedMins * 60_000L
     }
 
-    val embedSources = remember(mediaId, mediaType, activeSeason, activeEpisode, resumeBaseMs) {
+    val mediaTitle = entry?.media?.title.orEmpty()
+    val embedSources = remember(
+        mediaId,
+        mediaType,
+        mediaTitle,
+        activeSeason,
+        activeEpisode,
+        resumeBaseMs,
+        snapshot.repoSources
+    ) {
         val startAtSec = (resumeBaseMs / 1000L).toInt()
         if (mediaType == MediaType.TV) {
-            EmbedPlayerCatalog.getTvShowPlayers(
+            EmbedPlayerCatalog.getAllTvShowPlayers(
                 id = mediaId,
+                mediaTitle = mediaTitle,
                 season = activeSeason,
                 episode = activeEpisode,
+                repoSources = snapshot.repoSources,
                 startAtSec = startAtSec
             )
         } else {
-            EmbedPlayerCatalog.getMoviePlayers(
+            EmbedPlayerCatalog.getAllMoviePlayers(
                 id = mediaId,
+                mediaTitle = mediaTitle,
+                repoSources = snapshot.repoSources,
                 startAtSec = startAtSec
             )
         }
     }
 
-    val activeSource = embedSources[selectedSourceIndex.coerceIn(0, embedSources.lastIndex)]
+    val safeSourceIndex = selectedSourceIndex.coerceIn(0, (embedSources.size - 1).coerceAtLeast(0))
+    val activeSource = embedSources[safeSourceIndex]
+    val useDirectExoPlayer = !isTrailerMode && activeSource.isDirectStream && activeSource.sourceUrl.isNotBlank()
     val activeUrl = remember(isTrailerMode, initialTrailerKey, activeSource) {
         if (isTrailerMode && initialTrailerKey.isNotBlank()) {
             EmbedPlayerCatalog.getYouTubeTrailerEmbedUrl(initialTrailerKey)
@@ -242,9 +267,41 @@ fun TvPlayerScreen(
             activeSource.sourceUrl
         }
     }
+    val dynamicAllowedHosts = remember(embedSources) {
+        val repoHosts = embedSources.mapNotNull { src ->
+            runCatching { URI(src.sourceUrl).host?.lowercase()?.removePrefix("www.") }.getOrNull()
+        }.filter { it.isNotBlank() }
+        ALLOWED_TOP_LEVEL_HOSTS + repoHosts
+    }
+    val allowAllHttpRedirectsForActiveSource = !isTrailerMode && activeSource.isFromRepo
 
     val exitButtonFocus = remember { FocusRequester() }
     val fullscreenContainer = remember { FrameLayout(context) }
+
+    val exoPlayer = remember(context) {
+        ExoPlayer.Builder(context).build()
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isPageLoading = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    playerErrorMessage = null
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isPageLoading = false
+                playerErrorMessage = "Akış oynatılamadı (${error.errorCodeName}). Başka bir kaynak deneyin."
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
 
     val webView = remember(context) {
         WebView(context).apply {
@@ -266,36 +323,6 @@ fun TvPlayerScreen(
                 javaScriptCanOpenWindowsAutomatically = false
                 userAgentString =
                     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-            }
-            webViewClient = object : WebViewClient() {
-                override fun onPageStarted(
-                    view: WebView?,
-                    url: String?,
-                    favicon: android.graphics.Bitmap?
-                ) {
-                    isPageLoading = true
-                }
-
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    isPageLoading = false
-                }
-
-                override fun shouldOverrideUrlLoading(
-                    view: WebView?,
-                    request: WebResourceRequest?
-                ): Boolean {
-                    val reqUri = request?.url ?: return true
-                    val scheme = reqUri.scheme?.lowercase() ?: return true
-                    if (scheme != "https" && scheme != "http") {
-                        return true
-                    }
-                    if (request.isForMainFrame) {
-                        val host = reqUri.host?.lowercase()?.removePrefix("www.") ?: ""
-                        val allowed = ALLOWED_TOP_LEVEL_HOSTS.any { host == it || host.endsWith(".$it") }
-                        return !allowed
-                    }
-                    return false
-                }
             }
             webChromeClient = object : WebChromeClient() {
                 private var customCallback: CustomViewCallback? = null
@@ -325,9 +352,95 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(activeUrl) {
-        isPageLoading = true
-        webView.loadUrl(activeUrl)
+    DisposableEffect(webView, dynamicAllowedHosts, allowAllHttpRedirectsForActiveSource) {
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(
+                view: WebView?,
+                url: String?,
+                favicon: android.graphics.Bitmap?
+            ) {
+                isPageLoading = true
+                playerErrorMessage = null
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                isPageLoading = false
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                if (request?.isForMainFrame == true) {
+                    isPageLoading = false
+                    val desc = error?.description?.toString()?.takeIf { it.isNotBlank() } ?: "Bağlantı hatası"
+                    playerErrorMessage = "Kaynak yüklenemedi: $desc"
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
+                    isPageLoading = false
+                    playerErrorMessage = "Kaynak sunucusu HTTP ${errorResponse?.statusCode} döndürdü."
+                }
+            }
+
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val reqUri = request?.url ?: return true
+                val scheme = reqUri.scheme?.lowercase() ?: return true
+                if (scheme != "https" && scheme != "http") {
+                    return true
+                }
+                if (request.isForMainFrame) {
+                    if (allowAllHttpRedirectsForActiveSource || request.isRedirect) {
+                        return false
+                    }
+                    val host = reqUri.host?.lowercase()?.removePrefix("www.") ?: ""
+                    val allowed = dynamicAllowedHosts.any { host == it || host.endsWith(".$it") }
+                    return !allowed
+                }
+                return false
+            }
+        }
+        onDispose { }
+    }
+
+    LaunchedEffect(activeUrl, useDirectExoPlayer, activeSource.requiresTemplateSetup, reloadNonce) {
+        playerErrorMessage = null
+        if (!isTrailerMode && activeSource.requiresTemplateSetup) {
+            isPageLoading = false
+            webView.stopLoading()
+            exoPlayer.pause()
+            return@LaunchedEffect
+        }
+        if (useDirectExoPlayer) {
+            webView.stopLoading()
+            webView.loadUrl("about:blank")
+            isPageLoading = true
+            exoPlayer.setMediaItem(ExoMediaItem.fromUri(activeUrl))
+            if (resumeBaseMs > 0L) {
+                exoPlayer.seekTo(resumeBaseMs)
+            }
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
+        } else {
+            exoPlayer.pause()
+            if (activeUrl.isNotBlank()) {
+                isPageLoading = true
+                webView.loadUrl(activeUrl)
+            } else {
+                isPageLoading = false
+                playerErrorMessage = "Bu kaynak için geçerli bir oynatma adresi bulunamadı."
+            }
+        }
     }
 
     // Track real playback elapsed time and persist watch progress every 15s (skip trailer mode)
@@ -424,6 +537,19 @@ fun TvPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.type == PointerEventType.Move || event.type == PointerEventType.Press) {
+                            lastInteractionTick = System.currentTimeMillis()
+                            if (!controlsVisible) {
+                                controlsVisible = true
+                            }
+                        }
+                    }
+                }
+            }
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 lastInteractionTick = System.currentTimeMillis()
@@ -456,19 +582,120 @@ fun TvPlayerScreen(
                 }
             }
     ) {
-        AndroidView(
-            factory = { webView },
-            modifier = Modifier.fillMaxSize()
-        )
+        if (useDirectExoPlayer) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = true
+                        player = exoPlayer
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    }
+                },
+                update = { view ->
+                    if (view.player !== exoPlayer) {
+                        view.player = exoPlayer
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            AndroidView(
+                factory = { webView },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
-        if (customFullscreenView != null) {
+        if (customFullscreenView != null && !useDirectExoPlayer) {
             AndroidView(
                 factory = { fullscreenContainer },
                 modifier = Modifier.fillMaxSize()
             )
         }
 
-        if (isPageLoading) {
+        if (!isTrailerMode && activeSource.requiresTemplateSetup) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .width(560.dp)
+                    .background(CinandroColors.Surface.copy(alpha = 0.96f), RoundedCornerShape(16.dp))
+                    .border(1.dp, CinandroColors.PrimaryAmber, RoundedCornerShape(16.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "${activeSource.title} için Oynatma Şablonu Gerekli",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = CinandroColors.PrimaryAmber
+                )
+                Text(
+                    text = "Bu CloudStream repo kaynağı yalnızca eklenti meta verisi içeriyor. Güvenlik politikası gereği harici .cs3 kodları çalıştırılmaz; Ayarlar → CloudStream Kaynak Repoları bölümünden bu kaynak için bir web/embed veya .m3u8 akış şablonu tanımlayabilirsiniz.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = CinandroColors.TextSecondary
+                )
+                if (embedSources.size > 1) {
+                    CinandroButton(
+                        onClick = {
+                            lastInteractionTick = System.currentTimeMillis()
+                            selectedSourceIndex = (safeSourceIndex + 1) % embedSources.size
+                        },
+                        containerColor = CinandroColors.PrimaryAmber,
+                        contentColor = Color(0xFF0B0E14),
+                        modifier = Modifier.testTag("player_next_source_button")
+                    ) {
+                        Text("Sonraki Kaynağa Geç")
+                    }
+                }
+            }
+        } else if (playerErrorMessage != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .width(540.dp)
+                    .background(CinandroColors.Surface.copy(alpha = 0.96f), RoundedCornerShape(16.dp))
+                    .border(1.dp, CinandroColors.CrimsonAlert, RoundedCornerShape(16.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "${activeSource.title} Yanıt Vermedi",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = CinandroColors.TextPrimary
+                )
+                Text(
+                    text = playerErrorMessage.orEmpty(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = CinandroColors.TextSecondary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CinandroOutlinedButton(
+                        onClick = {
+                            lastInteractionTick = System.currentTimeMillis()
+                            reloadNonce += 1
+                        },
+                        borderColor = CinandroColors.HairlineBorder,
+                        focusedBorderColor = CinandroColors.PrimaryAmber
+                    ) {
+                        Text("Tekrar Dene")
+                    }
+                    if (embedSources.size > 1) {
+                        CinandroButton(
+                            onClick = {
+                                lastInteractionTick = System.currentTimeMillis()
+                                selectedSourceIndex = (safeSourceIndex + 1) % embedSources.size
+                            },
+                            containerColor = CinandroColors.PrimaryAmber,
+                            contentColor = Color(0xFF0B0E14),
+                            modifier = Modifier.testTag("player_next_source_button")
+                        ) {
+                            Text("Sonraki Kaynağa Geç")
+                        }
+                    }
+                }
+            }
+        } else if (isPageLoading) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -555,16 +782,14 @@ fun TvPlayerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (mediaType == MediaType.TV && !isTrailerMode) {
-                            OutlinedButton(
+                            CinandroOutlinedButton(
                                 onClick = {
                                     lastInteractionTick = System.currentTimeMillis()
                                     drawerSeasonNumber = activeSeason.coerceAtLeast(1)
                                     episodeDrawerOpen = !episodeDrawerOpen
                                 },
-                                border = OutlinedButtonDefaults.border(
-                                    border = Border(BorderStroke(1.dp, CinandroColors.PrimaryAmber)),
-                                    focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                                )
+                                borderColor = CinandroColors.PrimaryAmber,
+                                focusedBorderColor = CinandroColors.PrimaryAmber
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.List,
@@ -580,15 +805,13 @@ fun TvPlayerScreen(
                         }
 
                         if (initialTrailerKey.isNotBlank()) {
-                            OutlinedButton(
+                            CinandroOutlinedButton(
                                 onClick = {
                                     lastInteractionTick = System.currentTimeMillis()
                                     isTrailerMode = !isTrailerMode
                                 },
-                                border = OutlinedButtonDefaults.border(
-                                    border = Border(BorderStroke(1.dp, CinandroColors.PrimaryAmber)),
-                                    focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                                )
+                                borderColor = CinandroColors.PrimaryAmber,
+                                focusedBorderColor = CinandroColors.PrimaryAmber
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Movie,
@@ -596,14 +819,14 @@ fun TvPlayerScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = if (isTrailerMode) "Tam Yapıma Geç (16 Kaynak)" else "Fragmana Dön",
+                                    text = if (isTrailerMode) "Tam Yapıma Geç (${embedSources.size} Kaynak)" else "Fragmana Dön",
                                     modifier = Modifier.padding(start = 6.dp)
                                 )
                             }
                         }
 
                         if (!isTrailerMode) {
-                            OutlinedButton(
+                            CinandroOutlinedButton(
                                 onClick = {
                                     lastInteractionTick = System.currentTimeMillis()
                                     scope.launch {
@@ -624,10 +847,8 @@ fun TvPlayerScreen(
                                         }
                                     }
                                 },
-                                border = OutlinedButtonDefaults.border(
-                                    border = Border(BorderStroke(1.dp, CinandroColors.EmeraldWatched)),
-                                    focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                                )
+                                borderColor = CinandroColors.EmeraldWatched,
+                                focusedBorderColor = CinandroColors.PrimaryAmber
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.CheckCircle,
@@ -642,13 +863,13 @@ fun TvPlayerScreen(
                             }
                         }
 
-                        OutlinedButton(
+                        CinandroOutlinedButton(
                             onClick = exitAndSave,
-                            border = OutlinedButtonDefaults.border(
-                                border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                                focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                            ),
-                            modifier = Modifier.focusRequester(exitButtonFocus)
+                            borderColor = CinandroColors.HairlineBorder,
+                            focusedBorderColor = CinandroColors.PrimaryAmber,
+                            modifier = Modifier
+                                .focusRequester(exitButtonFocus)
+                                .testTag("player_exit_button")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -660,8 +881,9 @@ fun TvPlayerScreen(
                     }
                 }
 
-                // Bottom 16-Source Embed Switcher & Episode Navigation
+                // Bottom Source Switcher & Episode Navigation
                 if (!isTrailerMode) {
+                    val repoCount = embedSources.count { it.isFromRepo }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -684,7 +906,11 @@ fun TvPlayerScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = "Oynatıcı Kaynakları (${embedSources.size} Gerçek Embed Sunucusu)",
+                                    text = if (repoCount > 0) {
+                                        "Oynatıcı Kaynakları ($repoCount Repo + ${embedSources.size - repoCount} Yerleşik)"
+                                    } else {
+                                        "Oynatıcı Kaynakları (${embedSources.size} Kaynak)"
+                                    },
                                     style = MaterialTheme.typography.titleMedium,
                                     color = CinandroColors.TextPrimary
                                 )
@@ -693,15 +919,13 @@ fun TvPlayerScreen(
                             if (mediaType == MediaType.TV && activeSeason > 0) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     if (activeEpisode > 1) {
-                                        OutlinedButton(
+                                        CinandroOutlinedButton(
                                             onClick = {
                                                 lastInteractionTick = System.currentTimeMillis()
                                                 activeEpisode -= 1
                                             },
-                                            border = OutlinedButtonDefaults.border(
-                                                border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                                                focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber))
-                                            )
+                                            borderColor = CinandroColors.HairlineBorder,
+                                            focusedBorderColor = CinandroColors.PrimaryAmber
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Filled.SkipPrevious,
@@ -712,7 +936,7 @@ fun TvPlayerScreen(
                                         }
                                     }
 
-                                    Button(
+                                    CinandroButton(
                                         onClick = {
                                             lastInteractionTick = System.currentTimeMillis()
                                             scope.launch {
@@ -725,12 +949,10 @@ fun TvPlayerScreen(
                                             }
                                             activeEpisode += 1
                                         },
-                                        colors = ButtonDefaults.colors(
-                                            containerColor = CinandroColors.PrimaryAmber,
-                                            contentColor = Color(0xFF0B0E14),
-                                            focusedContainerColor = Color(0xFFFBBF24),
-                                            focusedContentColor = Color(0xFF0B0E14)
-                                        )
+                                        containerColor = CinandroColors.PrimaryAmber,
+                                        contentColor = Color(0xFF0B0E14),
+                                        focusedContainerColor = Color(0xFFFBBF24),
+                                        focusedContentColor = Color(0xFF0B0E14)
                                     ) {
                                         Text("Sonraki Bölüm (B${activeEpisode + 1})")
                                         Icon(
@@ -753,24 +975,24 @@ fun TvPlayerScreen(
                                 .focusRestorer()
                         ) {
                             itemsIndexed(embedSources, key = { _, src -> src.id }) { idx, src ->
-                                val selected = idx == selectedSourceIndex
-                                val tag = when {
-                                    src.recommended -> " ★"
-                                    src.fast -> " ⚡"
-                                    else -> ""
+                                val selected = idx == safeSourceIndex
+                                val tag = buildString {
+                                    if (src.isFromRepo) append(" [Repo]")
+                                    if (src.isDirectStream) append(" · Akış")
+                                    if (src.recommended) append(" ★")
+                                    else if (src.fast) append(" ⚡")
                                 }
-                                Button(
+                                CinandroButton(
                                     onClick = {
                                         lastInteractionTick = System.currentTimeMillis()
                                         selectedSourceIndex = idx
                                     },
-                                    colors = ButtonDefaults.colors(
-                                        containerColor = if (selected) CinandroColors.PrimaryAmber else CinandroColors.Surface,
-                                        contentColor = if (selected) Color(0xFF0B0E14) else CinandroColors.TextPrimary,
-                                        focusedContainerColor = Color(0xFFFBBF24),
-                                        focusedContentColor = Color(0xFF0B0E14)
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                                    containerColor = if (selected) CinandroColors.PrimaryAmber else CinandroColors.Surface,
+                                    contentColor = if (selected) Color(0xFF0B0E14) else CinandroColors.TextPrimary,
+                                    focusedContainerColor = Color(0xFFFBBF24),
+                                    focusedContentColor = Color(0xFF0B0E14),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                    modifier = Modifier.testTag("player_source_${src.id}")
                                 ) {
                                     Text(
                                         text = "${src.title}$tag",
@@ -806,7 +1028,7 @@ fun TvPlayerScreen(
                         style = MaterialTheme.typography.titleLarge,
                         color = CinandroColors.TextPrimary
                     )
-                    OutlinedButton(onClick = { episodeDrawerOpen = false }) {
+                    CinandroOutlinedButton(onClick = { episodeDrawerOpen = false }) {
                         Icon(Icons.Filled.Close, contentDescription = "Kapat", modifier = Modifier.size(16.dp))
                         Text("Kapat", modifier = Modifier.padding(start = 4.dp))
                     }
@@ -819,22 +1041,9 @@ fun TvPlayerScreen(
                     ) {
                         items(seasons, key = { it.id }) { s ->
                             val selected = s.seasonNumber == drawerSeasonNumber
-                            FilterChip(
+                            CinandroFilterChip(
                                 selected = selected,
-                                onClick = { drawerSeasonNumber = s.seasonNumber },
-                                border = FilterChipDefaults.border(
-                                    border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-                                    focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber)),
-                                    selectedBorder = Border(BorderStroke(1.5.dp, CinandroColors.PrimaryAmber))
-                                ),
-                                colors = FilterChipDefaults.colors(
-                                    containerColor = CinandroColors.Surface,
-                                    contentColor = CinandroColors.TextSecondary,
-                                    focusedContainerColor = CinandroColors.SurfaceFocused,
-                                    focusedContentColor = CinandroColors.TextPrimary,
-                                    selectedContainerColor = CinandroColors.PrimaryAmber,
-                                    selectedContentColor = Color(0xFF0B0E14)
-                                )
+                                onClick = { drawerSeasonNumber = s.seasonNumber }
                             ) {
                                 Text(if (s.seasonNumber == 0) "Özel" else "${s.seasonNumber}. Sezon")
                             }
@@ -870,19 +1079,18 @@ fun TvPlayerScreen(
                         items(drawerEpisodes, key = { "${it.seasonNumber}_${it.episodeNumber}" }) { ep ->
                             val isCurrent = ep.seasonNumber == activeSeason && ep.episodeNumber == activeEpisode
                             val epHist = episodeHistoryMap["${ep.seasonNumber}_${ep.episodeNumber}"]
-                            Button(
+                            CinandroButton(
                                 onClick = {
                                     activeSeason = ep.seasonNumber
                                     activeEpisode = ep.episodeNumber
                                     episodeDrawerOpen = false
                                     lastInteractionTick = System.currentTimeMillis()
                                 },
-                                colors = ButtonDefaults.colors(
-                                    containerColor = if (isCurrent) CinandroColors.PrimaryAmber else CinandroColors.Surface,
-                                    contentColor = if (isCurrent) Color(0xFF0B0E14) else CinandroColors.TextPrimary,
-                                    focusedContainerColor = Color(0xFFFBBF24),
-                                    focusedContentColor = Color(0xFF0B0E14)
-                                ),
+                                containerColor = if (isCurrent) CinandroColors.PrimaryAmber else CinandroColors.Surface,
+                                contentColor = if (isCurrent) Color(0xFF0B0E14) else CinandroColors.TextPrimary,
+                                focusedContainerColor = Color(0xFFFBBF24),
+                                focusedContentColor = Color(0xFF0B0E14),
+                                shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {

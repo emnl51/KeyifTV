@@ -8,12 +8,14 @@ import com.cinandro.tv.data.local.MediaEntity
 import com.cinandro.tv.data.local.MediaPersonCreditEntity
 import com.cinandro.tv.data.local.MediaWithCreditsRelation
 import com.cinandro.tv.data.local.PersonEntity
+import com.cinandro.tv.data.local.RepoSourceEntity
+import com.cinandro.tv.data.local.SourceRepositoryEntity
 import com.cinandro.tv.data.local.UserInteractionEntity
 import com.cinandro.tv.data.local.UserPreferencesRepository
 import com.cinandro.tv.data.remote.CinandroAiClient
-import com.cinandro.tv.data.remote.SupabaseTvClient
+import com.cinandro.tv.data.remote.CloudStreamRepoClient
+import com.cinandro.tv.data.remote.RottenTomatoesClient
 import com.cinandro.tv.data.remote.TmdbTvClient
-import com.cinandro.tv.data.seed.OfflineCinemaSeed
 import com.cinandro.tv.domain.model.AffinityRecommendation
 import com.cinandro.tv.domain.model.AiReviewSummary
 import com.cinandro.tv.domain.model.BuiltUserProfile
@@ -28,7 +30,6 @@ import com.cinandro.tv.domain.model.FeedbackAction
 import com.cinandro.tv.domain.model.HomeRailsBundle
 import com.cinandro.tv.domain.model.LocalDatabaseStats
 import com.cinandro.tv.domain.model.MatchedCreditReason
-import com.cinandro.tv.domain.model.MediaComment
 import com.cinandro.tv.domain.model.MediaCredit
 import com.cinandro.tv.domain.model.MediaFullDetail
 import com.cinandro.tv.domain.model.MediaItem
@@ -40,8 +41,9 @@ import com.cinandro.tv.domain.model.PersonCreditWork
 import com.cinandro.tv.domain.model.PersonFullDetail
 import com.cinandro.tv.domain.model.PersonItem
 import com.cinandro.tv.domain.model.RecommendationPreset
+import com.cinandro.tv.domain.model.RepoSourceItem
 import com.cinandro.tv.domain.model.RottenTomatoesScores
-import com.cinandro.tv.domain.model.SupabaseSession
+import com.cinandro.tv.domain.model.SourceRepository
 import com.cinandro.tv.domain.model.TmdbAccountSession
 import com.cinandro.tv.domain.model.TmdbAccountSyncSummary
 import com.cinandro.tv.domain.model.TvCalendarEntry
@@ -53,7 +55,12 @@ import com.cinandro.tv.domain.recommendation.DiscoverRanker
 import com.cinandro.tv.domain.recommendation.TasteProfiler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -61,6 +68,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class ContinueWatchingEntry(
@@ -82,10 +90,11 @@ data class CinandroEngineSnapshot(
     val favorites: List<FavoritePerson> = emptyList(),
     val feedbackMap: Map<String, FeedbackAction> = emptyMap(),
     val preferences: UserPreferences = UserPreferences(),
-    val session: SupabaseSession? = null,
     val profile: BuiltUserProfile? = null,
     val personMediaIndex: Map<String, List<MatchedCreditReason>> = emptyMap(),
-    val recommendations: List<AffinityRecommendation> = emptyList()
+    val recommendations: List<AffinityRecommendation> = emptyList(),
+    val repositories: List<SourceRepository> = emptyList(),
+    val repoSources: List<RepoSourceItem> = emptyList()
 ) {
     val interactionsByKey: Map<String, UserMediaInteraction> by lazy {
         interactions.associateBy { it.mediaKey }
@@ -138,8 +147,9 @@ class CinandroRepository(
     private val dao: CinandroDao,
     private val prefsRepo: UserPreferencesRepository,
     private val tmdbClient: TmdbTvClient,
-    private val supabaseClient: SupabaseTvClient,
-    private val aiClient: CinandroAiClient
+    private val aiClient: CinandroAiClient,
+    private val rottenTomatoesClient: RottenTomatoesClient,
+    private val cloudStreamRepoClient: CloudStreamRepoClient
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -163,12 +173,18 @@ class CinandroRepository(
         val favoritesRel: List<FavoritePersonEntity>
     )
 
-    val engineSnapshot: StateFlow<CinandroEngineSnapshot> = combine(
+    private val repoConfigFlow = combine(
+        dao.observeSourceRepositories(),
+        dao.observeAllRepoSources()
+    ) { repos, sources ->
+        repos to sources
+    }
+
+    private val baseEngineSnapshotFlow = combine(
         localDbFlow,
         dao.observeAllFeedback(),
-        prefsRepo.preferencesFlow,
-        prefsRepo.sessionFlow
-    ) { dbBundle, feedbackRel, preferences, session ->
+        prefsRepo.preferencesFlow
+    ) { dbBundle, feedbackRel, preferences ->
         val catalog = dbBundle.catalogRel.map { it.toDomain() }
         val allPeople = dbBundle.peopleRel.map { it.toDomain() }
         val interactions = dbBundle.interactionsRel.map { it.toDomain() }
@@ -197,7 +213,7 @@ class CinandroRepository(
         )
 
         CinandroEngineSnapshot(
-            isReady = catalog.isNotEmpty(),
+            isReady = true,
             catalog = catalog,
             allPeople = allPeople,
             interactions = interactions,
@@ -205,10 +221,19 @@ class CinandroRepository(
             favorites = favorites,
             feedbackMap = feedbackMap,
             preferences = preferences,
-            session = session,
             profile = profile,
             personMediaIndex = personMediaIndex,
             recommendations = recommendations
+        )
+    }
+
+    val engineSnapshot: StateFlow<CinandroEngineSnapshot> = combine(
+        baseEngineSnapshotFlow,
+        repoConfigFlow
+    ) { base, (repoEntities, sourceEntities) ->
+        base.copy(
+            repositories = repoEntities.map { it.toDomain() },
+            repoSources = sourceEntities.map { it.toDomain() }
         )
     }.stateIn(
         scope = scope,
@@ -216,30 +241,11 @@ class CinandroRepository(
         initialValue = CinandroEngineSnapshot()
     )
 
-    suspend fun ensureSeeded() = withContext(Dispatchers.IO) {
-        if (dao.getMediaCount() > 0) return@withContext
-        seedOfflineDatabase()
-    }
-
-    suspend fun resetAndReseedDatabase() = withContext(Dispatchers.IO) {
+    suspend fun resetLocalDatabase() = withContext(Dispatchers.IO) {
         dao.clearAllInteractions()
         dao.clearAllEpisodeHistories()
         dao.clearAllFavorites()
         dao.clearAllFeedback()
-        seedOfflineDatabase()
-    }
-
-    private suspend fun seedOfflineDatabase() {
-        val now = System.currentTimeMillis()
-        dao.insertPeople(OfflineCinemaSeed.people.map { PersonEntity.fromDomain(it) })
-        dao.insertMediaItems(OfflineCinemaSeed.mediaItems.map { MediaEntity.fromDomain(it, now) })
-        dao.insertCredits(OfflineCinemaSeed.credits.map { MediaPersonCreditEntity.fromDomain(it) })
-        dao.insertInteractions(
-            OfflineCinemaSeed.initialInteractions(now).map { UserInteractionEntity.fromDomain(it) }
-        )
-        dao.insertFavoritePeople(
-            OfflineCinemaSeed.initialFavoritePeople(now).map { FavoritePersonEntity.fromDomain(it) }
-        )
     }
 
     suspend fun syncWithTmdbIfConfigured(): Result<Int> = withContext(Dispatchers.IO) {
@@ -276,6 +282,7 @@ class CinandroRepository(
     private val homeRailsCache = mutableMapOf<MediaType, HomeRailsBundle>()
     private var cachedPersonaKey: String? = null
     private var cachedPersona: CinephilePersona? = null
+    private var creditHydrationJob: Job? = null
 
     private fun isMediaVisible(media: MediaItem, prefs: UserPreferences): Boolean {
         if (media.adult || 10767 in media.genreIds) return false
@@ -518,7 +525,7 @@ class CinandroRepository(
                     else -> "İzleniyor"
                 }
                 trackedTv[inter.mediaId] = label
-            } else if (inter.mediaType == MediaType.MOVIE && inter.inWatchlist) {
+            } else if (inter.mediaType == MediaType.MOVIE && (inter.isWatched || inter.inWatchlist || inter.progressPositionMs > 0L)) {
                 trackedMovieIds.add(inter.mediaId)
             }
         }
@@ -536,25 +543,70 @@ class CinandroRepository(
     fun observeEpisodeHistoriesForMedia(mediaKey: String): Flow<List<EpisodeWatchHistory>> =
         dao.observeEpisodeHistoriesForMedia(mediaKey).map { list -> list.map { it.toDomain() } }
 
+    private fun UserPreferences.hasTmdbSession(): Boolean =
+        tmdbApiKey.isNotBlank() && tmdbSessionId.isNotBlank() && tmdbAccountId > 0
+
     suspend fun toggleWatched(mediaId: Int, mediaType: MediaType) = withContext(Dispatchers.IO) {
         val key = "${mediaType.apiValue}_$mediaId"
         val now = System.currentTimeMillis()
         val existing = dao.getInteraction(key)
         val nextWatched = !(existing?.isWatched ?: false)
+        val nextWatchlist = if (nextWatched) false else (existing?.inWatchlist ?: false)
         dao.upsertInteraction(
             UserInteractionEntity(
                 mediaKey = key,
                 mediaId = mediaId,
                 mediaType = mediaType.apiValue,
                 isWatched = nextWatched,
-                inWatchlist = if (nextWatched) false else (existing?.inWatchlist ?: false),
+                inWatchlist = nextWatchlist,
                 userRating = if (nextWatched) existing?.userRating else null,
                 progressPositionMs = if (nextWatched) 0L else (existing?.progressPositionMs ?: 0L),
                 progressDurationMs = existing?.progressDurationMs ?: 0L,
                 updatedAtMs = now
             )
         )
-        syncInteractionToCloud(mediaId, mediaType, completed = nextWatched, inWatchlist = if (nextWatched) false else (existing?.inWatchlist ?: false))
+        val prefs = prefsRepo.preferencesFlow.first()
+        if (prefs.hasTmdbSession()) {
+            if (nextWatched) {
+                if (existing?.inWatchlist == true) {
+                    tmdbClient.pushTmdbWatchlist(
+                        prefs.tmdbApiKey,
+                        prefs.tmdbAccountId,
+                        prefs.tmdbSessionId,
+                        mediaId,
+                        mediaType,
+                        false
+                    )
+                }
+                if (mediaType == MediaType.MOVIE) {
+                    tmdbClient.pushTmdbWatchedMovie(
+                        prefs.tmdbApiKey,
+                        prefs.tmdbAccountId,
+                        prefs.tmdbSessionId,
+                        mediaId,
+                        true
+                    )
+                }
+            } else {
+                if (existing?.userRating != null) {
+                    tmdbClient.deleteTmdbRating(
+                        prefs.tmdbApiKey,
+                        prefs.tmdbSessionId,
+                        mediaId,
+                        mediaType
+                    )
+                }
+                if (mediaType == MediaType.MOVIE) {
+                    tmdbClient.pushTmdbWatchedMovie(
+                        prefs.tmdbApiKey,
+                        prefs.tmdbAccountId,
+                        prefs.tmdbSessionId,
+                        mediaId,
+                        false
+                    )
+                }
+            }
+        }
     }
 
     suspend fun toggleWatchlist(mediaId: Int, mediaType: MediaType) = withContext(Dispatchers.IO) {
@@ -576,24 +628,27 @@ class CinandroRepository(
             )
         )
         val prefs = prefsRepo.preferencesFlow.first()
-        val session = prefsRepo.sessionFlow.first()
-        val media = dao.observeMediaWithCredits(key).first()?.media?.toDomain()
-        if (session != null && media != null) {
-            supabaseClient.upsertWatchlist(prefs.supabaseUrl, prefs.supabaseAnonKey, session, media, nextWatchlist)
+        if (prefs.hasTmdbSession()) {
+            tmdbClient.pushTmdbWatchlist(
+                prefs.tmdbApiKey,
+                prefs.tmdbAccountId,
+                prefs.tmdbSessionId,
+                mediaId,
+                mediaType,
+                nextWatchlist
+            )
         }
     }
 
     suspend fun setRating(
         mediaId: Int,
         mediaType: MediaType,
-        rating: Float,
-        review: String? = null
+        rating: Float
     ) = withContext(Dispatchers.IO) {
         val key = "${mediaType.apiValue}_$mediaId"
         val now = System.currentTimeMillis()
         val existing = dao.getInteraction(key)
         val clamped = rating.coerceIn(1f, 10f)
-        val effectiveReview = if (review != null) review.trim().takeIf { it.isNotEmpty() } else existing?.userReview
         dao.upsertInteraction(
             UserInteractionEntity(
                 mediaKey = key,
@@ -602,20 +657,33 @@ class CinandroRepository(
                 isWatched = true,
                 inWatchlist = false,
                 userRating = clamped,
-                userReview = effectiveReview,
                 progressPositionMs = existing?.progressPositionMs ?: 0L,
                 progressDurationMs = existing?.progressDurationMs ?: 0L,
                 updatedAtMs = now
             )
         )
         val prefs = prefsRepo.preferencesFlow.first()
-        val session = prefsRepo.sessionFlow.first()
-        val media = dao.observeMediaWithCredits(key).first()?.media?.toDomain()
-        if (session != null && media != null) {
-            supabaseClient.upsertRating(prefs.supabaseUrl, prefs.supabaseAnonKey, session, media, clamped, effectiveReview)
-        }
-        if (prefs.tmdbApiKey.isNotBlank() && prefs.tmdbSessionId.isNotBlank()) {
+        if (prefs.hasTmdbSession()) {
             tmdbClient.pushTmdbRating(prefs.tmdbApiKey, prefs.tmdbSessionId, mediaId, mediaType, clamped)
+            if (existing?.inWatchlist == true) {
+                tmdbClient.pushTmdbWatchlist(
+                    prefs.tmdbApiKey,
+                    prefs.tmdbAccountId,
+                    prefs.tmdbSessionId,
+                    mediaId,
+                    mediaType,
+                    false
+                )
+            }
+            if (mediaType == MediaType.MOVIE) {
+                tmdbClient.pushTmdbWatchedMovie(
+                    prefs.tmdbApiKey,
+                    prefs.tmdbAccountId,
+                    prefs.tmdbSessionId,
+                    mediaId,
+                    true
+                )
+            }
         }
     }
 
@@ -670,20 +738,29 @@ class CinandroRepository(
             )
         }
 
-        val prefs = prefsRepo.preferencesFlow.first()
-        val session = prefsRepo.sessionFlow.first()
-        if (session != null && media != null) {
-            supabaseClient.upsertHistory(
-                supabaseUrl = prefs.supabaseUrl,
-                anonKey = prefs.supabaseAnonKey,
-                session = session,
-                media = media,
-                season = seasonNumber,
-                episode = episodeNumber,
-                positionMs = positionMs,
-                durationMs = durationMs,
-                completed = completed
-            )
+        if (completed) {
+            val prefs = prefsRepo.preferencesFlow.first()
+            if (prefs.hasTmdbSession()) {
+                if (existing?.inWatchlist == true) {
+                    tmdbClient.pushTmdbWatchlist(
+                        prefs.tmdbApiKey,
+                        prefs.tmdbAccountId,
+                        prefs.tmdbSessionId,
+                        mediaId,
+                        mediaType,
+                        false
+                    )
+                }
+                if (mediaType == MediaType.MOVIE) {
+                    tmdbClient.pushTmdbWatchedMovie(
+                        prefs.tmdbApiKey,
+                        prefs.tmdbAccountId,
+                        prefs.tmdbSessionId,
+                        mediaId,
+                        true
+                    )
+                }
+            }
         }
     }
 
@@ -733,49 +810,18 @@ class CinandroRepository(
                     updatedAtMs = now
                 )
             )
+            val prefs = prefsRepo.preferencesFlow.first()
+            if (prefs.hasTmdbSession() && inter?.inWatchlist == true) {
+                tmdbClient.pushTmdbWatchlist(
+                    prefs.tmdbApiKey,
+                    prefs.tmdbAccountId,
+                    prefs.tmdbSessionId,
+                    mediaId,
+                    MediaType.TV,
+                    false
+                )
+            }
         }
-        val prefs = prefsRepo.preferencesFlow.first()
-        val session = prefsRepo.sessionFlow.first()
-        if (session != null) {
-            supabaseClient.upsertHistory(
-                supabaseUrl = prefs.supabaseUrl,
-                anonKey = prefs.supabaseAnonKey,
-                session = session,
-                media = media,
-                season = seasonNumber,
-                episode = episodeNumber,
-                positionMs = posMs,
-                durationMs = durMs,
-                completed = completed
-            )
-        }
-    }
-
-    private suspend fun syncInteractionToCloud(
-        mediaId: Int,
-        mediaType: MediaType,
-        completed: Boolean,
-        inWatchlist: Boolean
-    ) {
-        val prefs = prefsRepo.preferencesFlow.first()
-        val session = prefsRepo.sessionFlow.first() ?: return
-        val key = "${mediaType.apiValue}_$mediaId"
-        val media = dao.observeMediaWithCredits(key).first()?.media?.toDomain() ?: return
-        if (completed) {
-            val durMs = media.runtimeMinutes.coerceAtLeast(45) * 60_000L
-            supabaseClient.upsertHistory(
-                supabaseUrl = prefs.supabaseUrl,
-                anonKey = prefs.supabaseAnonKey,
-                session = session,
-                media = media,
-                season = 0,
-                episode = 0,
-                positionMs = durMs,
-                durationMs = durMs,
-                completed = true
-            )
-        }
-        supabaseClient.upsertWatchlist(prefs.supabaseUrl, prefs.supabaseAnonKey, session, media, inWatchlist)
     }
 
     suspend fun toggleFavoritePerson(person: PersonItem, roleLabel: String) = withContext(Dispatchers.IO) {
@@ -794,20 +840,6 @@ class CinandroRepository(
                 )
             )
         }
-        val prefs = prefsRepo.preferencesFlow.first()
-        val session = prefsRepo.sessionFlow.first()
-        if (session != null) {
-            supabaseClient.upsertFavoritePerson(
-                supabaseUrl = prefs.supabaseUrl,
-                anonKey = prefs.supabaseAnonKey,
-                session = session,
-                personId = person.id,
-                name = person.name,
-                roleLabel = roleLabel,
-                profilePath = person.profilePath,
-                add = !exists
-            )
-        }
     }
 
     suspend fun setFeedback(mediaKey: String, action: FeedbackAction?) = withContext(Dispatchers.IO) {
@@ -822,106 +854,6 @@ class CinandroRepository(
                 )
             )
         }
-    }
-
-    suspend fun signInSupabase(email: String, password: String): Result<SupabaseSession> =
-        withContext(Dispatchers.IO) {
-            val prefs = prefsRepo.preferencesFlow.first()
-            val result = supabaseClient.signInWithPassword(
-                supabaseUrl = prefs.supabaseUrl,
-                anonKey = prefs.supabaseAnonKey,
-                email = email,
-                password = password
-            )
-            result.onSuccess { session ->
-                prefsRepo.saveSession(session)
-                syncFromSupabaseIfSignedIn()
-            }
-            result
-        }
-
-    suspend fun signUpSupabase(email: String, password: String, username: String): Result<SupabaseSession?> =
-        withContext(Dispatchers.IO) {
-            val prefs = prefsRepo.preferencesFlow.first()
-            val result = supabaseClient.signUp(
-                supabaseUrl = prefs.supabaseUrl,
-                anonKey = prefs.supabaseAnonKey,
-                email = email,
-                password = password,
-                username = username
-            )
-            result.onSuccess { session ->
-                if (session != null) {
-                    prefsRepo.saveSession(session)
-                    syncFromSupabaseIfSignedIn()
-                }
-            }
-            result
-        }
-
-    suspend fun signOutSupabase() = withContext(Dispatchers.IO) {
-        prefsRepo.saveSession(null)
-    }
-
-    suspend fun syncFromSupabaseIfSignedIn(): Result<Int> = withContext(Dispatchers.IO) {
-        val prefs = prefsRepo.preferencesFlow.first()
-        val session = prefsRepo.sessionFlow.first()
-            ?: return@withContext Result.failure(IllegalStateException("Aktif Supabase oturumu yok"))
-        val cloud = supabaseClient.fetchCloudState(prefs.supabaseUrl, prefs.supabaseAnonKey, session)
-        cloud.onSuccess { payload ->
-            val now = System.currentTimeMillis()
-            val existingKeys = dao.observeAllMediaWithCredits().first().map { it.media.mediaKey }.toSet()
-            val missingMedia = payload.cloudMediaItems.filter { it.mediaKey !in existingKeys }
-            if (missingMedia.isNotEmpty()) {
-                dao.insertMediaItems(missingMedia.map { MediaEntity.fromDomain(it, now) })
-            }
-            if (payload.interactions.isNotEmpty()) {
-                dao.insertInteractions(payload.interactions.map { UserInteractionEntity.fromDomain(it) })
-            }
-            if (payload.episodeHistories.isNotEmpty()) {
-                dao.insertEpisodeHistories(payload.episodeHistories.map { EpisodeHistoryEntity.fromDomain(it) })
-            }
-            if (payload.favorites.isNotEmpty()) {
-                dao.insertFavoritePeople(payload.favorites.map { FavoritePersonEntity.fromDomain(it) })
-            }
-            for ((key, action) in payload.feedbackMap) {
-                dao.upsertFeedback(FeedbackEntity(mediaKey = key, action = action.name, updatedAtMs = now))
-            }
-        }
-        cloud.map { it.interactions.size + it.favorites.size }
-    }
-
-    suspend fun loadComments(mediaId: Int, mediaType: MediaType): Result<List<MediaComment>> =
-        withContext(Dispatchers.IO) {
-            val prefs = prefsRepo.preferencesFlow.first()
-            supabaseClient.fetchComments(prefs.supabaseUrl, prefs.supabaseAnonKey, mediaId, mediaType)
-        }
-
-    suspend fun postComment(
-        mediaId: Int,
-        mediaType: MediaType,
-        body: String,
-        isSpoiler: Boolean
-    ): Result<MediaComment> = withContext(Dispatchers.IO) {
-        val prefs = prefsRepo.preferencesFlow.first()
-        val session = prefsRepo.sessionFlow.first()
-            ?: return@withContext Result.failure(IllegalStateException("Yorum yazmak için Hesabım ekranından giriş yapın."))
-        supabaseClient.postComment(
-            supabaseUrl = prefs.supabaseUrl,
-            anonKey = prefs.supabaseAnonKey,
-            session = session,
-            mediaId = mediaId,
-            mediaType = mediaType,
-            body = body,
-            isSpoiler = isSpoiler
-        )
-    }
-
-    suspend fun deleteComment(commentId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val prefs = prefsRepo.preferencesFlow.first()
-        val session = prefsRepo.sessionFlow.first()
-            ?: return@withContext Result.failure(IllegalStateException("Oturum bulunamadı."))
-        supabaseClient.deleteComment(prefs.supabaseUrl, prefs.supabaseAnonKey, session, commentId)
     }
 
     suspend fun loadDetailCreditRecommendations(
@@ -955,9 +887,7 @@ class CinandroRepository(
 
     suspend fun loadRottenTomatoes(media: MediaItem): Result<RottenTomatoesScores> =
         withContext(Dispatchers.IO) {
-            val prefs = prefsRepo.preferencesFlow.first()
-            aiClient.fetchRottenTomatoesScores(
-                apiBaseUrl = prefs.cinandroApiBaseUrl,
+            rottenTomatoesClient.fetchScores(
                 mediaId = media.id,
                 mediaType = media.mediaType,
                 title = media.title,
@@ -969,14 +899,17 @@ class CinandroRepository(
     suspend fun loadCinephilePersona(
         snapshot: CinandroEngineSnapshot,
         forceRefresh: Boolean = false
-    ): CinephilePersona = withContext(Dispatchers.IO) {
-        val profile = snapshot.profile ?: return@withContext buildOfflinePersona(snapshot)
-        val cacheKey = "${profile.analytics.totalWatchedCount}_${profile.personalAffinityPeople.take(3).joinToString { it.id.toString() }}"
-        if (!forceRefresh && cachedPersona != null && cachedPersonaKey == cacheKey) {
-            return@withContext cachedPersona!!
+    ): Result<CinephilePersona> = withContext(Dispatchers.IO) {
+        val profile = snapshot.profile
+        if (profile == null || profile.analytics.totalWatchedCount == 0) {
+            return@withContext Result.success(buildEmptyBaselinePersona())
         }
 
-        val prefs = prefsRepo.preferencesFlow.first()
+        val cacheKey = "${profile.analytics.totalWatchedCount}_${profile.analytics.ratedCount}_${profile.personalAffinityPeople.take(3).joinToString { it.id.toString() }}"
+        if (!forceRefresh && cachedPersona != null && cachedPersonaKey == cacheKey) {
+            return@withContext Result.success(cachedPersona!!)
+        }
+
         val catalogByKey = snapshot.catalog.associateBy { it.media.mediaKey }
         val positiveTitles = snapshot.interactions
             .filter { (it.userRating ?: 0f) >= 7f || (it.isWatched && it.userRating == null) }
@@ -990,108 +923,78 @@ class CinandroRepository(
                 catalogByKey[inter.mediaKey]?.media?.title?.let { it to inter.userRating }
             }
 
-        if (prefs.cinandroApiBaseUrl.isNotBlank()) {
-            val remote = aiClient.fetchCinephilePersona(
-                apiBaseUrl = prefs.cinandroApiBaseUrl,
-                profile = profile,
-                positiveMediaTitles = positiveTitles,
-                negativeMediaTitles = negativeTitles,
-                accessToken = snapshot.session?.accessToken
-            ).getOrNull()
-            if (remote != null) {
-                cachedPersonaKey = cacheKey
-                cachedPersona = remote
-                return@withContext remote
-            }
+        val result = aiClient.fetchCinephilePersona(
+            profile = profile,
+            positiveMediaTitles = positiveTitles,
+            negativeMediaTitles = negativeTitles
+        )
+        result.onSuccess { generated ->
+            cachedPersonaKey = cacheKey
+            cachedPersona = generated
         }
-
-        val fallback = buildOfflinePersona(snapshot)
-        cachedPersonaKey = cacheKey
-        cachedPersona = fallback
-        fallback
+        result
     }
 
-    private fun buildOfflinePersona(snapshot: CinandroEngineSnapshot): CinephilePersona {
-        val profile = snapshot.profile
-        if (profile == null || profile.analytics.totalWatchedCount == 0) {
-            return CinephilePersona(
-                archetypeTitle = "Keşfe Açık Sinefil Adayı",
-                summary = "İzlediğiniz yapımları ve sevdiğiniz yönetmen/oyuncuları işaretledikçe size özel beğeni DNA profili burada derinleşecek.",
-                signatureStyle = "Dengeli anlatı ve yüksek puanlı çağdaş seçkiler.",
-                strengths = listOf(
-                    "Farklı dönem ve ülkelere açık keşif potansiyeli",
-                    "Künye merkezli akıllı öneri altyapısı",
-                    "Hızlı öğrenen kişisel beğeni motoru"
-                ),
-                blindSpots = listOf(
-                    "90'lar öncesi klasik dünya sineması",
-                    "Bağımsız festival belgeselleri"
-                ),
-                source = "baseline"
+    private fun buildEmptyBaselinePersona(): CinephilePersona = CinephilePersona(
+        archetypeTitle = "Keşfe Açık Sinefil Adayı",
+        summary = "İzlediğiniz yapımları ve sevdiğiniz yönetmen/oyuncuları işaretledikçe size özel Gemini AI Sinefil DNA profili burada oluşturulacak.",
+        signatureStyle = "Dengeli anlatı ve yüksek puanlı çağdaş seçkiler.",
+        strengths = listOf(
+            "Farklı dönem ve ülkelere açık keşif potansiyeli",
+            "Künye merkezli akıllı öneri altyapısı",
+            "Hızlı öğrenen kişisel beğeni motoru"
+        ),
+        blindSpots = listOf(
+            "90'lar öncesi klasik dünya sineması",
+            "Bağımsız festival belgeselleri"
+        ),
+        source = "baseline"
+    )
+
+    suspend fun loadAiReviewSummary(
+        media: MediaItem,
+        credits: List<MediaCredit> = emptyList(),
+        forceRefresh: Boolean = false
+    ): Result<AiReviewSummary> = withContext(Dispatchers.IO) {
+        val prefs = prefsRepo.preferencesFlow.first()
+        val resolvedCredits = if (credits.isNotEmpty()) {
+            credits
+        } else {
+            dao.observeAllMediaWithCredits().first()
+                .firstOrNull { it.media.mediaKey == media.mediaKey }
+                ?.credits
+                ?.map { it.toDomain() }
+                .orEmpty()
+        }
+        val reviews = if (prefs.tmdbApiKey.isNotBlank()) {
+            tmdbClient.fetchMediaReviews(
+                apiKey = prefs.tmdbApiKey,
+                mediaId = media.id,
+                mediaType = media.mediaType
             )
+        } else {
+            emptyList()
         }
-        val topGenre = profile.analytics.genreBreakdown.firstOrNull()?.name ?: "Dram"
-        val secondGenre = profile.analytics.genreBreakdown.getOrNull(1)?.name ?: "Gerilim"
-        val topPerson = profile.personalAffinityPeople.firstOrNull()
-        val topDecade = profile.analytics.decadeBreakdown.firstOrNull()?.decade ?: "2010'lar"
-        val avgText = profile.analytics.averageRating?.let { String.format("%.1f/10", it) } ?: "Belirgin"
-
-        val archetype = when {
-            profile.analytics.roleInfluence.directorPercent >= 42 -> "$topGenre Auteur Avcısı"
-            profile.analytics.genreBreakdown.any { it.name.contains("Bilim", ignoreCase = true) } -> "Atmosferik Bilim Kurgu Kaşifi"
-            profile.analytics.ratedCount >= 5 && (profile.analytics.averageRating ?: 7.0) >= 8.0 -> "Seçici Eleştirmen Gözü"
-            else -> "$topGenre & $secondGenre Küratörü"
-        }
-        val personPhrase = topPerson?.let {
-            " Özellikle ${it.name} (${it.primaryRole.labelTr}) çizgisindeki yapımlara yüksek sadakat gösteriyorsunuz."
-        } ?: ""
-
-        return CinephilePersona(
-            archetypeTitle = archetype,
-            summary = "Şimdiye kadar ${profile.analytics.totalWatchedCount} yapım ve $avgText puan ortalamasıyla $topGenre ile $secondGenre ekseninde güçlü bir imza oluşturdunuz.$personPhrase",
-            signatureStyle = "$topDecade ağırlıklı, ${profile.analytics.roleInfluence.dominantAxisLabel.lowercase()} odaklı seçki.",
-            strengths = listOf(
-                "$topGenre ve $secondGenre türlerinde tutarlı kalite filtresi",
-                "${profile.personalAffinityPeople.size} güçlü yaratıcı/oyuncu bağı",
-                "${profile.analytics.totalWatchHours} saatlik birikimli izleme disiplini"
-            ),
-            blindSpots = listOf(
-                if (topDecade.contains("2020") || topDecade.contains("2010")) "1990 öncesi klasik dönem başyapıtları" else "Yeni nesil çağdaş festival yapımları",
-                "Belgesel ve Uzak Doğu bağımsız anlatıları"
-            ),
-            source = "heuristic"
+        aiClient.fetchReviewSummary(
+            media = media,
+            credits = resolvedCredits,
+            reviews = reviews,
+            forceRefresh = forceRefresh
         )
     }
 
-    suspend fun loadAiReviewSummary(media: MediaItem): Result<AiReviewSummary> =
-        withContext(Dispatchers.IO) {
-            val prefs = prefsRepo.preferencesFlow.first()
-            val session = prefsRepo.sessionFlow.first()
-            aiClient.fetchReviewSummary(
-                apiBaseUrl = prefs.cinandroApiBaseUrl,
-                mediaId = media.id,
-                mediaType = media.mediaType,
-                title = media.title,
-                originalTitle = media.originalTitle,
-                releaseYear = media.releaseYear,
-                accessToken = session?.accessToken
-            )
-        }
-
-    suspend fun sendPasswordReset(email: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun connectTmdbAccount(
+        username: String,
+        password: String
+    ): Result<Pair<TmdbAccountSession, TmdbAccountSyncSummary?>> = withContext(Dispatchers.IO) {
         val prefs = prefsRepo.preferencesFlow.first()
-        supabaseClient.sendPasswordResetEmail(prefs.supabaseUrl, prefs.supabaseAnonKey, email)
-    }
-
-    suspend fun connectTmdbAccount(username: String, password: String): Result<TmdbAccountSession> =
-        withContext(Dispatchers.IO) {
-            val prefs = prefsRepo.preferencesFlow.first()
-            val result = tmdbClient.loginTmdbAccount(prefs.tmdbApiKey, username, password)
-            result.onSuccess { session ->
-                prefsRepo.saveTmdbAccountSession(session)
-            }
-            result
+        val loginResult = tmdbClient.loginTmdbAccount(prefs.tmdbApiKey, username, password)
+        loginResult.map { session ->
+            prefsRepo.saveTmdbAccountSession(session)
+            val syncSummary = syncTmdbAccountData().getOrNull()
+            session to syncSummary
         }
+    }
 
     suspend fun disconnectTmdbAccount() = withContext(Dispatchers.IO) {
         val prefs = prefsRepo.preferencesFlow.first()
@@ -1103,7 +1006,7 @@ class CinandroRepository(
 
     suspend fun syncTmdbAccountData(): Result<TmdbAccountSyncSummary> = withContext(Dispatchers.IO) {
         val prefs = prefsRepo.preferencesFlow.first()
-        if (prefs.tmdbApiKey.isBlank() || prefs.tmdbSessionId.isBlank() || prefs.tmdbAccountId <= 0) {
+        if (!prefs.hasTmdbSession()) {
             return@withContext Result.failure(IllegalStateException("Önce TMDB.org hesabınızı bağlayın."))
         }
         val remoteRes = tmdbClient.fetchTmdbAccountLists(
@@ -1115,92 +1018,198 @@ class CinandroRepository(
             val now = System.currentTimeMillis()
             val allMedia = (
                 payload.watchlist +
+                    payload.watchedMovies +
                     payload.ratedMovies.map { it.media } +
                     payload.ratedTv.map { it.media } +
                     payload.favorites
                 ).distinctBy { it.mediaKey }
             if (allMedia.isNotEmpty()) {
-                dao.insertMediaItems(allMedia.map { MediaEntity.fromDomain(it, now) })
+                allMedia.map { MediaEntity.fromDomain(it, now) }
+                    .chunked(250)
+                    .forEach { dao.insertMediaItems(it) }
+            }
+
+            // Hydrate missing credits for synced media (immediate batch + gentle background completion)
+            val existingWithCredits = dao.observeAllMediaWithCredits().first().associateBy { it.media.mediaKey }
+            val ratedOrderMap = (payload.ratedMovies + payload.ratedTv).associate { it.media.mediaKey to it.userRating }
+            val needsCredits = allMedia
+                .filter { m -> existingWithCredits[m.mediaKey]?.credits.isNullOrEmpty() }
+                .sortedByDescending { ratedOrderMap[it.mediaKey] ?: 0f }
+
+            val immediateCreditsBatch = needsCredits.take(24)
+            if (immediateCreditsBatch.isNotEmpty()) {
+                coroutineScope {
+                    immediateCreditsBatch.chunked(6).forEach { chunk ->
+                        val hydrated = chunk.map { m ->
+                            async { tmdbClient.fetchMediaCreditsAndPeople(prefs.tmdbApiKey, m.id, m.mediaType) }
+                        }.awaitAll()
+                        val allPeople = hydrated.flatMap { it.second }.distinctBy { it.id }
+                        val allCredits = hydrated.flatMap { it.first }
+                        if (allPeople.isNotEmpty()) {
+                            dao.insertPeople(allPeople.map { PersonEntity.fromDomain(it) })
+                        }
+                        if (allCredits.isNotEmpty()) {
+                            dao.insertCredits(allCredits.map { MediaPersonCreditEntity.fromDomain(it) })
+                        }
+                    }
+                }
+            }
+
+            val remainingCredits = needsCredits.drop(24)
+            if (remainingCredits.isNotEmpty()) {
+                creditHydrationJob?.cancel()
+                val apiKeySnapshot = prefs.tmdbApiKey
+                creditHydrationJob = scope.launch(Dispatchers.IO) {
+                    remainingCredits.chunked(4).forEach { chunk ->
+                        val hydrated = chunk.map { m ->
+                            async { tmdbClient.fetchMediaCreditsAndPeople(apiKeySnapshot, m.id, m.mediaType) }
+                        }.awaitAll()
+                        val allPeople = hydrated.flatMap { it.second }.distinctBy { it.id }
+                        val allCredits = hydrated.flatMap { it.first }
+                        if (allPeople.isNotEmpty()) {
+                            dao.insertPeople(allPeople.map { PersonEntity.fromDomain(it) })
+                        }
+                        if (allCredits.isNotEmpty()) {
+                            dao.insertCredits(allCredits.map { MediaPersonCreditEntity.fromDomain(it) })
+                        }
+                        delay(180L)
+                    }
+                }
             }
 
             val existingMap = dao.observeAllInteractions().first().associateBy { it.mediaKey }
-            val toUpsert = mutableListOf<UserInteractionEntity>()
+            val merged = LinkedHashMap<String, UserInteractionEntity>()
 
             for (wl in payload.watchlist) {
                 val prev = existingMap[wl.mediaKey]
-                toUpsert.add(
-                    UserInteractionEntity(
-                        mediaKey = wl.mediaKey,
-                        mediaId = wl.id,
-                        mediaType = wl.mediaType.apiValue,
-                        isWatched = prev?.isWatched ?: false,
-                        inWatchlist = true,
-                        userRating = prev?.userRating,
-                        userReview = prev?.userReview,
-                        progressPositionMs = prev?.progressPositionMs ?: 0L,
-                        progressDurationMs = prev?.progressDurationMs ?: 0L,
-                        updatedAtMs = now
-                    )
+                val alreadyWatched = prev?.isWatched == true
+                merged[wl.mediaKey] = UserInteractionEntity(
+                    mediaKey = wl.mediaKey,
+                    mediaId = wl.id,
+                    mediaType = wl.mediaType.apiValue,
+                    isWatched = alreadyWatched,
+                    inWatchlist = !alreadyWatched,
+                    userRating = prev?.userRating,
+                    progressPositionMs = prev?.progressPositionMs ?: 0L,
+                    progressDurationMs = prev?.progressDurationMs ?: 0L,
+                    updatedAtMs = now
                 )
-            }
-            for (rm in payload.ratedMovies) {
-                val prev = existingMap[rm.media.mediaKey]
-                toUpsert.add(
-                    UserInteractionEntity(
-                        mediaKey = rm.media.mediaKey,
-                        mediaId = rm.media.id,
-                        mediaType = MediaType.MOVIE.apiValue,
-                        isWatched = true,
-                        inWatchlist = false,
-                        userRating = rm.userRating,
-                        userReview = prev?.userReview,
-                        progressPositionMs = 0L,
-                        progressDurationMs = prev?.progressDurationMs ?: 0L,
-                        updatedAtMs = now
-                    )
-                )
-            }
-            for (rt in payload.ratedTv) {
-                val prev = existingMap[rt.media.mediaKey]
-                toUpsert.add(
-                    UserInteractionEntity(
-                        mediaKey = rt.media.mediaKey,
-                        mediaId = rt.media.id,
-                        mediaType = MediaType.TV.apiValue,
-                        isWatched = prev?.isWatched ?: false,
-                        inWatchlist = prev?.inWatchlist ?: false,
-                        userRating = rt.userRating,
-                        userReview = prev?.userReview,
-                        progressPositionMs = prev?.progressPositionMs ?: 0L,
-                        progressDurationMs = prev?.progressDurationMs ?: 0L,
-                        updatedAtMs = now
-                    )
-                )
-            }
-            if (toUpsert.isNotEmpty()) {
-                dao.insertInteractions(toUpsert.distinctBy { it.mediaKey })
             }
 
-            // Push local watchlist & rated items that weren't in TMDB lists
+            for (wm in payload.watchedMovies) {
+                val prev = merged[wm.mediaKey] ?: existingMap[wm.mediaKey]
+                merged[wm.mediaKey] = UserInteractionEntity(
+                    mediaKey = wm.mediaKey,
+                    mediaId = wm.id,
+                    mediaType = MediaType.MOVIE.apiValue,
+                    isWatched = true,
+                    inWatchlist = false,
+                    userRating = prev?.userRating,
+                    progressPositionMs = 0L,
+                    progressDurationMs = prev?.progressDurationMs ?: 0L,
+                    updatedAtMs = now
+                )
+            }
+
+            for (rm in payload.ratedMovies) {
+                val prev = merged[rm.media.mediaKey] ?: existingMap[rm.media.mediaKey]
+                merged[rm.media.mediaKey] = UserInteractionEntity(
+                    mediaKey = rm.media.mediaKey,
+                    mediaId = rm.media.id,
+                    mediaType = MediaType.MOVIE.apiValue,
+                    isWatched = true,
+                    inWatchlist = false,
+                    userRating = rm.userRating,
+                    progressPositionMs = 0L,
+                    progressDurationMs = prev?.progressDurationMs ?: 0L,
+                    updatedAtMs = now
+                )
+            }
+
+            for (rt in payload.ratedTv) {
+                val prev = merged[rt.media.mediaKey] ?: existingMap[rt.media.mediaKey]
+                merged[rt.media.mediaKey] = UserInteractionEntity(
+                    mediaKey = rt.media.mediaKey,
+                    mediaId = rt.media.id,
+                    mediaType = MediaType.TV.apiValue,
+                    isWatched = true,
+                    inWatchlist = false,
+                    userRating = rt.userRating,
+                    progressPositionMs = prev?.progressPositionMs ?: 0L,
+                    progressDurationMs = prev?.progressDurationMs ?: 0L,
+                    updatedAtMs = now
+                )
+            }
+
+            if (merged.isNotEmpty()) {
+                merged.values.toList()
+                    .chunked(250)
+                    .forEach { dao.insertInteractions(it) }
+            }
+
+            if (payload.ratedEpisodes.isNotEmpty()) {
+                val mediaById = allMedia.filter { it.mediaType == MediaType.TV }.associateBy { it.id }
+                val epEntities = payload.ratedEpisodes.mapNotNull { ep ->
+                    val tvKey = "tv_${ep.tvId}"
+                    val existingEp = dao.getEpisodeHistory(tvKey, ep.seasonNumber, ep.episodeNumber)
+                    if (existingEp?.completed == true) return@mapNotNull null
+                    val tvMedia = mediaById[ep.tvId]
+                    val durMs = (existingEp?.durationMs ?: ((tvMedia?.runtimeMinutes ?: 45).coerceAtLeast(42) * 60_000L))
+                    EpisodeHistoryEntity(
+                        mediaKey = tvKey,
+                        mediaId = ep.tvId,
+                        mediaType = MediaType.TV.apiValue,
+                        seasonNumber = ep.seasonNumber,
+                        episodeNumber = ep.episodeNumber,
+                        positionMs = durMs,
+                        durationMs = durMs,
+                        completed = true,
+                        title = tvMedia?.title ?: existingEp?.title ?: "Dizi #${ep.tvId}",
+                        posterPath = tvMedia?.posterPath ?: existingEp?.posterPath,
+                        backdropPath = tvMedia?.backdropPath ?: existingEp?.backdropPath,
+                        releaseDate = tvMedia?.releaseDate ?: existingEp?.releaseDate ?: "",
+                        voteAverage = tvMedia?.voteAverage ?: existingEp?.voteAverage ?: 0.0,
+                        updatedAtMs = now
+                    )
+                }
+                if (epEntities.isNotEmpty()) {
+                    epEntities.chunked(250).forEach { dao.insertEpisodeHistories(it) }
+                }
+            }
+
+            // Push local watchlist, watched movies, and ratings back to TMDB
             val tmdbWlKeys = payload.watchlist.map { it.mediaKey }.toSet()
-            val tmdbRatedKeys = (payload.ratedMovies.map { it.media.mediaKey } + payload.ratedTv.map { it.media.mediaKey }).toSet()
+            val tmdbWatchedMovieKeys = payload.watchedMovies.map { it.mediaKey }.toSet()
+            val tmdbRatedMap = (payload.ratedMovies + payload.ratedTv).associate { it.media.mediaKey to it.userRating }
             var pushedCount = 0
+
             for (local in existingMap.values) {
-                if (local.inWatchlist && local.mediaKey !in tmdbWlKeys) {
-                    if (tmdbClient.pushTmdbWatchlist(prefs.tmdbApiKey, prefs.tmdbAccountId, prefs.tmdbSessionId, local.mediaId, MediaType.fromRaw(local.mediaType), true)) {
+                val type = MediaType.fromRaw(local.mediaType)
+                if (local.inWatchlist && !local.isWatched && local.mediaKey !in tmdbWlKeys) {
+                    if (tmdbClient.pushTmdbWatchlist(prefs.tmdbApiKey, prefs.tmdbAccountId, prefs.tmdbSessionId, local.mediaId, type, true)) {
                         pushedCount++
                     }
                 }
                 val rating = local.userRating
-                if (rating != null && rating > 0f && local.mediaKey !in tmdbRatedKeys) {
-                    if (tmdbClient.pushTmdbRating(prefs.tmdbApiKey, prefs.tmdbSessionId, local.mediaId, MediaType.fromRaw(local.mediaType), rating)) {
+                val remoteRating = tmdbRatedMap[local.mediaKey]
+                if (rating != null && rating > 0f && (remoteRating == null || kotlin.math.abs(remoteRating - rating) > 0.1f)) {
+                    if (tmdbClient.pushTmdbRating(prefs.tmdbApiKey, prefs.tmdbSessionId, local.mediaId, type, rating)) {
+                        pushedCount++
+                    }
+                }
+                if (local.isWatched && type == MediaType.MOVIE && local.mediaKey !in tmdbWatchedMovieKeys && local.mediaKey !in tmdbRatedMap) {
+                    if (tmdbClient.pushTmdbWatchedMovie(prefs.tmdbApiKey, prefs.tmdbAccountId, prefs.tmdbSessionId, local.mediaId, true)) {
                         pushedCount++
                     }
                 }
             }
 
+            val pulledWatchedTotal = (payload.watchedMovies.map { it.mediaKey } +
+                payload.ratedMovies.map { it.media.mediaKey } +
+                payload.ratedTv.map { it.media.mediaKey }).distinct().size
+
             TmdbAccountSyncSummary(
-                pulledWatchedCount = payload.ratedMovies.size,
+                pulledWatchedCount = pulledWatchedTotal,
                 pulledWatchlistCount = payload.watchlist.size,
                 pulledRatedCount = payload.ratedMovies.size + payload.ratedTv.size,
                 pushedCount = pushedCount,
@@ -1321,5 +1330,147 @@ class CinandroRepository(
 
     suspend fun updatePreferences(transform: (UserPreferences) -> UserPreferences) {
         prefsRepo.updatePreferences(transform)
+    }
+
+    suspend fun addCloudStreamRepository(rawInput: String): Result<SourceRepository> =
+        withContext(Dispatchers.IO) {
+            val fetched = cloudStreamRepoClient.fetchRepository(rawInput)
+                .getOrElse { return@withContext Result.failure(it) }
+
+            val now = System.currentTimeMillis()
+            val repoId = buildStableId(fetched.resolvedRepoUrl)
+            val existingSources = dao.getRepoSourcesForRepoOnce(repoId)
+                .associateBy { it.sourceId }
+            var nextSortOrder = dao.getMaxRepoSourceSortOrder() + 1
+
+            val repoEntity = SourceRepositoryEntity(
+                repoId = repoId,
+                inputOrShortcode = rawInput.trim(),
+                resolvedRepoUrl = fetched.resolvedRepoUrl,
+                name = fetched.name,
+                description = fetched.description,
+                lastSyncedAtMs = now,
+                lastError = null
+            )
+
+            val sourceEntities = fetched.plugins.map { plugin ->
+                val sourceId = "${repoId}_${buildStableId(plugin.internalKey)}"
+                val existing = existingSources[sourceId]
+                val order = existing?.sortOrder ?: nextSortOrder++
+                RepoSourceEntity(
+                    sourceId = sourceId,
+                    repoId = repoId,
+                    repoName = fetched.name,
+                    name = plugin.name,
+                    description = plugin.description,
+                    iconUrl = plugin.iconUrl,
+                    languagesLabel = plugin.languagesLabel,
+                    tvTypesCsv = plugin.tvTypesCsv,
+                    pluginUrl = plugin.pluginUrl,
+                    derivedSiteUrl = plugin.derivedSiteUrl,
+                    customUrlTemplate = existing?.customUrlTemplate.orEmpty(),
+                    statusCode = plugin.statusCode,
+                    isEnabled = existing?.isEnabled ?: (plugin.statusCode != 0),
+                    sortOrder = order
+                )
+            }
+
+            dao.upsertSourceRepository(repoEntity)
+            dao.deleteRepoSourcesByRepo(repoId)
+            dao.upsertRepoSources(sourceEntities)
+            Result.success(repoEntity.toDomain())
+        }
+
+    suspend fun refreshCloudStreamRepository(repoId: String): Result<Int> =
+        withContext(Dispatchers.IO) {
+            val existingRepo = dao.getSourceRepositoryById(repoId)
+                ?: return@withContext Result.failure(IllegalStateException("Repo bulunamadı."))
+
+            val result = cloudStreamRepoClient.fetchRepository(existingRepo.resolvedRepoUrl)
+            result.fold(
+                onSuccess = { fetched ->
+                    val now = System.currentTimeMillis()
+                    val existingSources = dao.getRepoSourcesForRepoOnce(repoId)
+                        .associateBy { it.sourceId }
+                    var nextSortOrder = dao.getMaxRepoSourceSortOrder() + 1
+
+                    val updatedRepo = existingRepo.copy(
+                        name = fetched.name,
+                        description = fetched.description,
+                        lastSyncedAtMs = now,
+                        lastError = null
+                    )
+                    val updatedSources = fetched.plugins.map { plugin ->
+                        val sourceId = "${repoId}_${buildStableId(plugin.internalKey)}"
+                        val old = existingSources[sourceId]
+                        val order = old?.sortOrder ?: nextSortOrder++
+                        RepoSourceEntity(
+                            sourceId = sourceId,
+                            repoId = repoId,
+                            repoName = fetched.name,
+                            name = plugin.name,
+                            description = plugin.description,
+                            iconUrl = plugin.iconUrl,
+                            languagesLabel = plugin.languagesLabel,
+                            tvTypesCsv = plugin.tvTypesCsv,
+                            pluginUrl = plugin.pluginUrl,
+                            derivedSiteUrl = plugin.derivedSiteUrl,
+                            customUrlTemplate = old?.customUrlTemplate.orEmpty(),
+                            statusCode = plugin.statusCode,
+                            isEnabled = old?.isEnabled ?: (plugin.statusCode != 0),
+                            sortOrder = order
+                        )
+                    }
+                    dao.upsertSourceRepository(updatedRepo)
+                    dao.deleteRepoSourcesByRepo(repoId)
+                    dao.upsertRepoSources(updatedSources)
+                    Result.success(updatedSources.size)
+                },
+                onFailure = { err ->
+                    dao.upsertSourceRepository(
+                        existingRepo.copy(lastError = err.message ?: "Yenileme başarısız")
+                    )
+                    Result.failure(err)
+                }
+            )
+        }
+
+    suspend fun removeCloudStreamRepository(repoId: String) = withContext(Dispatchers.IO) {
+        dao.deleteRepoSourcesByRepo(repoId)
+        dao.deleteSourceRepository(repoId)
+    }
+
+    suspend fun toggleRepoSource(sourceId: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        dao.updateRepoSourceEnabled(sourceId, enabled)
+    }
+
+    suspend fun setAllRepoSourcesEnabled(repoId: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        dao.updateAllRepoSourcesEnabledForRepo(repoId, enabled)
+    }
+
+    suspend fun moveRepoSourcePriority(sourceId: String, moveUp: Boolean) = withContext(Dispatchers.IO) {
+        val ordered = dao.getAllRepoSourcesOnce()
+            .sortedWith(compareBy<RepoSourceEntity> { it.sortOrder }.thenBy { it.name })
+        val index = ordered.indexOfFirst { it.sourceId == sourceId }
+        if (index < 0) return@withContext
+        val targetIndex = if (moveUp) index - 1 else index + 1
+        if (targetIndex !in ordered.indices) return@withContext
+
+        val mutable = ordered.toMutableList()
+        val moved = mutable.removeAt(index)
+        mutable.add(targetIndex, moved)
+        val reindexed = mutable.mapIndexed { idx, item -> item.copy(sortOrder = idx) }
+        dao.upsertRepoSources(reindexed)
+    }
+
+    suspend fun updateRepoSourceTemplate(sourceId: String, template: String) = withContext(Dispatchers.IO) {
+        dao.updateRepoSourceTemplate(sourceId, template.trim())
+    }
+
+    private fun buildStableId(raw: String): String {
+        val normalized = raw.trim().lowercase()
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(normalized.toByteArray(Charsets.UTF_8))
+        return digest.take(12).joinToString("") { "%02x".format(it) }
     }
 }

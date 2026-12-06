@@ -1,24 +1,41 @@
 @file:OptIn(
-    androidx.tv.material3.ExperimentalTvMaterial3Api::class
+    androidx.tv.material3.ExperimentalTvMaterial3Api::class,
+    androidx.compose.ui.ExperimentalComposeUiApi::class
 )
 
 package com.cinandro.tv.ui.navigation
 
 import android.net.Uri
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
@@ -28,10 +45,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -43,15 +73,15 @@ import androidx.tv.material3.DrawerValue
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.NavigationDrawer
-import androidx.tv.material3.NavigationDrawerItemDefaults
 import androidx.tv.material3.Text
 import androidx.tv.material3.rememberDrawerState
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 import com.cinandro.tv.data.repository.CinandroEngineSnapshot
 import com.cinandro.tv.data.repository.CinandroRepository
 import com.cinandro.tv.domain.model.MediaType
 import com.cinandro.tv.ui.player.TvPlayerScreen
 import com.cinandro.tv.ui.screens.AffinityScreen
-import com.cinandro.tv.ui.screens.AuthScreen
 import com.cinandro.tv.ui.screens.CalendarScreen
 import com.cinandro.tv.ui.screens.DiscoverScreen
 import com.cinandro.tv.ui.screens.HomeScreen
@@ -71,7 +101,6 @@ object TvRoutes {
     const val WATCHED = "watched"
     const val CALENDAR = "calendar"
     const val AFFINITY = "affinity"
-    const val AUTH = "auth"
     const val SETTINGS = "settings"
     const val MEDIA_DETAIL = "media/{type}/{id}"
     const val PERSON_DETAIL = "person/{id}"
@@ -109,9 +138,7 @@ private val TV_DRAWER_ITEMS = listOf(
     TvNavItem(TvRoutes.SEARCH, "search", "Ara", Icons.Filled.Search),
     TvNavItem(TvRoutes.LIBRARY, "library", "Kütüphanem", Icons.Filled.Bookmark),
     TvNavItem(TvRoutes.WATCHED, "watched", "İzlediklerim", Icons.Filled.CheckCircle),
-    TvNavItem(TvRoutes.CALENDAR, "calendar", "Takvim", Icons.Filled.CalendarMonth),
     TvNavItem(TvRoutes.AFFINITY, "affinity", "Künye Profilim", Icons.Filled.AutoAwesome),
-    TvNavItem(TvRoutes.AUTH, "auth", "Hesabım", Icons.Filled.AccountCircle),
     TvNavItem(TvRoutes.SETTINGS, "settings", "Ayarlar", Icons.Filled.Settings)
 )
 
@@ -245,16 +272,6 @@ fun TvAppShell(
                     )
                 }
 
-                composable(TvRoutes.AUTH) {
-                    AuthScreen(
-                        snapshot = currentSnapshot,
-                        repository = repository,
-                        onOpenSettings = {
-                            navController.navigate(TvRoutes.SETTINGS)
-                        }
-                    )
-                }
-
                 composable(TvRoutes.SETTINGS) {
                     SettingsScreen(
                         snapshot = currentSnapshot,
@@ -287,9 +304,6 @@ fun TvAppShell(
                         },
                         onOpenMedia = { id, type ->
                             navController.navigate(TvRoutes.mediaDetail(id, type))
-                        },
-                        onOpenAuth = {
-                            navController.navigate(TvRoutes.AUTH)
                         }
                     )
                 }
@@ -364,62 +378,239 @@ fun TvAppShell(
         NavigationDrawer(
             drawerState = drawerState,
             drawerContent = { drawerValue ->
+                val drawerScrollState = rememberScrollState()
+                val drawerScope = rememberCoroutineScope()
+                val isExpanded = drawerValue == DrawerValue.Open
+
                 Column(
                     modifier = Modifier
                         .fillMaxHeight()
                         .background(CinandroColors.Surface)
-                        .padding(horizontal = 12.dp, vertical = 20.dp)
-                        .selectableGroup(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                        .pointerInput(drawerState) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    when (event.type) {
+                                        PointerEventType.Enter -> drawerState.setValue(DrawerValue.Open)
+                                        PointerEventType.Exit -> drawerState.setValue(DrawerValue.Closed)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(start = 12.dp, end = 8.dp, top = 20.dp, bottom = 14.dp),
                     horizontalAlignment = Alignment.Start
                 ) {
+                    // Pinned top brand header
                     Text(
-                        text = if (drawerValue == DrawerValue.Open) "CINANDRO" else "CND",
+                        text = if (isExpanded) "CINANDRO" else "CND",
                         style = MaterialTheme.typography.titleLarge,
                         color = CinandroColors.PrimaryAmber,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        modifier = Modifier
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable {
+                                val next = if (isExpanded) {
+                                    DrawerValue.Closed
+                                } else {
+                                    DrawerValue.Open
+                                }
+                                drawerState.setValue(next)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
                     )
 
-                    TV_DRAWER_ITEMS.forEach { item ->
-                        val isSelected = currentRoute?.startsWith(item.matchPrefix) == true
-                        NavigationDrawerItem(
-                            selected = isSelected,
-                            onClick = {
-                                drawerState.setValue(DrawerValue.Closed)
-                                navController.navigate(item.route) {
-                                    popUpTo(TvRoutes.HOME) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
+                    Box(
+                        modifier = Modifier
+                            .then(if (isExpanded) Modifier.width(204.dp) else Modifier.width(48.dp))
+                            .padding(top = 6.dp, bottom = 8.dp)
+                            .height(1.dp)
+                            .background(CinandroColors.HairlineBorder)
+                    )
+
+                    // Scrollable navigation items area with thin scrollbar & top/bottom fade cues
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(1f)
+                            .pointerInput(drawerScrollState) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        if (event.type == PointerEventType.Scroll) {
+                                            val deltaY = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                            if (deltaY != 0f) {
+                                                drawerScope.launch {
+                                                    drawerScrollState.scrollBy(deltaY * 64f)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                            },
-                            colors = NavigationDrawerItemDefaults.colors(
-                                containerColor = Color.Transparent,
-                                contentColor = CinandroColors.TextSecondary,
-                                focusedContainerColor = CinandroColors.PrimaryAmber,
-                                focusedContentColor = Color(0xFF0B0E14),
-                                selectedContainerColor = CinandroColors.SurfaceFocused,
-                                selectedContentColor = CinandroColors.PrimaryAmber,
-                                focusedSelectedContainerColor = CinandroColors.PrimaryAmber,
-                                focusedSelectedContentColor = Color(0xFF0B0E14)
-                            ),
-                            leadingContent = {
-                                Icon(
-                                    imageVector = item.icon,
-                                    contentDescription = item.label,
-                                    modifier = Modifier.size(20.dp)
+                            }
+                    ) {
+                        val density = LocalDensity.current
+                        val viewportHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+                        val maxScroll = drawerScrollState.maxValue
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .verticalScroll(drawerScrollState)
+                                .padding(end = if (maxScroll > 0) 8.dp else 4.dp, bottom = 8.dp)
+                                .focusRestorer()
+                                .selectableGroup(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalAlignment = Alignment.Start
+                        ) {
+                            TV_DRAWER_ITEMS.forEach { item ->
+                                val isSelected = currentRoute?.startsWith(item.matchPrefix) == true
+                                CinandroDrawerItem(
+                                    item = item,
+                                    expanded = isExpanded,
+                                    selected = isSelected,
+                                    onClick = {
+                                        drawerState.setValue(DrawerValue.Closed)
+                                        navController.navigate(item.route) {
+                                            popUpTo(TvRoutes.HOME) { saveState = true }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    }
                                 )
                             }
-                        ) {
-                            Text(
-                                text = item.label,
-                                style = MaterialTheme.typography.titleMedium
+                        }
+
+                        // Subtle top fade when scrolled down
+                        val topFadeAlpha by animateFloatAsState(
+                            targetValue = if (drawerScrollState.canScrollBackward) 1f else 0f,
+                            label = "drawerTopFade"
+                        )
+                        if (topFadeAlpha > 0.01f) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .then(if (isExpanded) Modifier.width(204.dp) else Modifier.width(48.dp))
+                                    .height(22.dp)
+                                    .graphicsLayer { alpha = topFadeAlpha }
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(CinandroColors.Surface, Color.Transparent)
+                                        )
+                                    )
                             )
+                        }
+
+                        // Bottom fade gradient when more items exist below
+                        val bottomFadeAlpha by animateFloatAsState(
+                            targetValue = if (drawerScrollState.canScrollForward) 1f else 0f,
+                            label = "drawerBottomFade"
+                        )
+                        if (bottomFadeAlpha > 0.01f) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .then(if (isExpanded) Modifier.width(204.dp) else Modifier.width(48.dp))
+                                    .height(36.dp)
+                                    .graphicsLayer { alpha = bottomFadeAlpha }
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(Color.Transparent, CinandroColors.Surface)
+                                        )
+                                    )
+                            )
+                        }
+
+                        // Thin vertical scrollbar when menu overflows vertically
+                        if (maxScroll > 0) {
+                            val totalContentPx = viewportHeightPx + maxScroll.toFloat()
+                            val minThumbPx = with(density) { 28.dp.toPx() }
+                            val thumbHeightPx = ((viewportHeightPx / totalContentPx) * viewportHeightPx)
+                                .coerceIn(minThumbPx, viewportHeightPx)
+                            val scrollFraction = (drawerScrollState.value.toFloat() / maxScroll.toFloat())
+                                .coerceIn(0f, 1f)
+                            val thumbOffsetPx = scrollFraction * (viewportHeightPx - thumbHeightPx)
+                            val thumbHeightDp = with(density) { thumbHeightPx.toDp() }
+
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .fillMaxHeight()
+                                    .width(3.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(CinandroColors.HairlineBorder.copy(alpha = 0.45f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .offset { IntOffset(0, thumbOffsetPx.roundToInt()) }
+                                        .fillMaxWidth()
+                                        .height(thumbHeightDp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(CinandroColors.PrimaryAmber.copy(alpha = 0.78f))
+                                )
+                            }
                         }
                     }
                 }
             }
         ) {
             movableNavHost(snapshot)
+        }
+    }
+}
+
+@Composable
+private fun CinandroDrawerItem(
+    item: TvNavItem,
+    expanded: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val shape = RoundedCornerShape(12.dp)
+
+    val containerColor = when {
+        isFocused -> CinandroColors.PrimaryAmber
+        isHovered -> CinandroColors.SurfaceFocused
+        selected -> CinandroColors.SurfaceFocused
+        else -> Color.Transparent
+    }
+    val contentColor = when {
+        isFocused -> Color(0xFF0B0E14)
+        selected || isHovered -> CinandroColors.PrimaryAmber
+        else -> CinandroColors.TextSecondary
+    }
+    val borderColor = if (isHovered && !isFocused) CinandroColors.PrimaryAmber.copy(alpha = 0.65f) else Color.Transparent
+
+    Row(
+        modifier = Modifier
+            .then(if (expanded) Modifier.width(204.dp) else Modifier)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(shape)
+            .background(containerColor, shape)
+            .then(if (borderColor != Color.Transparent) Modifier.border(1.dp, borderColor, shape) else Modifier)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Tab,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = item.icon,
+            contentDescription = item.label,
+            tint = contentColor,
+            modifier = Modifier.size(20.dp)
+        )
+        if (expanded) {
+            Text(
+                text = item.label,
+                style = MaterialTheme.typography.titleMedium,
+                color = contentColor
+            )
         }
     }
 }

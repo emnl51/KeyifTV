@@ -40,6 +40,7 @@ import java.time.temporal.TemporalAdjusters
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -340,16 +341,89 @@ private data class TmdbAccountListResponse(
     val results: List<TmdbAccountRatedDto> = emptyList()
 )
 
+@Serializable
+private data class TmdbAccountListSummaryDto(
+    val id: Int = 0,
+    val name: String = ""
+)
+
+@Serializable
+private data class TmdbAccountListsOverviewResponse(
+    @SerialName("total_pages") val totalPages: Int = 1,
+    val results: List<TmdbAccountListSummaryDto> = emptyList()
+)
+
+@Serializable
+private data class TmdbCreateListResponseDto(
+    val success: Boolean = false,
+    @SerialName("list_id") val listId: Int = 0
+)
+
+@Serializable
+private data class TmdbListDetailResponseDto(
+    val id: Int = 0,
+    @SerialName("total_pages") val totalPages: Int = 1,
+    val items: List<TmdbAccountRatedDto> = emptyList()
+)
+
+@Serializable
+private data class TmdbRatedEpisodeDto(
+    @SerialName("show_id") val showId: Int = 0,
+    @SerialName("season_number") val seasonNumber: Int = 0,
+    @SerialName("episode_number") val episodeNumber: Int = 0,
+    val name: String = "",
+    val rating: Double? = null
+)
+
+@Serializable
+private data class TmdbRatedEpisodesResponse(
+    @SerialName("total_pages") val totalPages: Int = 1,
+    val results: List<TmdbRatedEpisodeDto> = emptyList()
+)
+
+@Serializable
+private data class TmdbReviewAuthorDetailsDto(
+    val rating: Double? = null
+)
+
+@Serializable
+private data class TmdbReviewDto(
+    val id: String = "",
+    val author: String = "",
+    val content: String = "",
+    @SerialName("author_details") val authorDetails: TmdbReviewAuthorDetailsDto? = null
+)
+
+@Serializable
+private data class TmdbReviewsResponse(
+    val results: List<TmdbReviewDto> = emptyList()
+)
+
+data class TmdbReviewEntry(
+    val author: String,
+    val rating: Double?,
+    val content: String
+)
+
 data class TmdbRatedMediaEntry(
     val media: MediaItem,
     val userRating: Float
+)
+
+data class TmdbRatedEpisodeEntry(
+    val tvId: Int,
+    val seasonNumber: Int,
+    val episodeNumber: Int,
+    val rating: Float
 )
 
 data class TmdbAccountSyncPayload(
     val watchlist: List<MediaItem>,
     val ratedMovies: List<TmdbRatedMediaEntry>,
     val ratedTv: List<TmdbRatedMediaEntry>,
-    val favorites: List<MediaItem>
+    val watchedMovies: List<MediaItem>,
+    val favorites: List<MediaItem>,
+    val ratedEpisodes: List<TmdbRatedEpisodeEntry>
 )
 
 /**
@@ -1105,6 +1179,50 @@ class TmdbTvClient {
         }
     }
 
+    private val watchedListIdCache = mutableMapOf<Int, Int>()
+
+    private suspend fun resolveWatchedListId(
+        apiKey: String,
+        accountId: Int,
+        sessionId: String,
+        createIfMissing: Boolean
+    ): Int? {
+        watchedListIdCache[accountId]?.let { return it }
+        val listsResp = runCatching {
+            client.get("https://api.themoviedb.org/3/account/$accountId/lists") {
+                parameter("api_key", apiKey)
+                parameter("session_id", sessionId)
+                parameter("page", 1)
+            }.body<TmdbAccountListsOverviewResponse>()
+        }.getOrNull()
+        val existing = listsResp?.results?.firstOrNull {
+            it.name.equals("Cinandro Watched", ignoreCase = true) ||
+                it.name.equals("Cinandro İzlendi", ignoreCase = true)
+        }
+        if (existing != null && existing.id > 0) {
+            watchedListIdCache[accountId] = existing.id
+            return existing.id
+        }
+        if (!createIfMissing) return null
+        val created = runCatching {
+            client.post("https://api.themoviedb.org/3/list") {
+                parameter("api_key", apiKey)
+                parameter("session_id", sessionId)
+                contentType(ContentType.Application.Json)
+                setBody(
+                    buildJsonObject {
+                        put("name", "Cinandro Watched")
+                        put("description", "Cinandro TV otomatik izlenen filmler listesi")
+                        put("language", "tr")
+                    }
+                )
+            }.body<TmdbCreateListResponseDto>()
+        }.getOrNull()
+        val newId = created?.listId?.takeIf { created.success && it > 0 } ?: return null
+        watchedListIdCache[accountId] = newId
+        return newId
+    }
+
     suspend fun fetchTmdbAccountLists(
         apiKey: String,
         accountId: Int,
@@ -1114,8 +1232,17 @@ class TmdbTvClient {
             "TMDB hesap oturumu eksik."
         }
         coroutineScope {
-            suspend fun fetchPagedList(subpath: String, type: MediaType): List<TmdbAccountRatedDto> {
-                val first = runCatching {
+            suspend fun <T> withRetry(block: suspend () -> T): T? {
+                for (attempt in 0 until 3) {
+                    val res = runCatching { block() }
+                    if (res.isSuccess) return res.getOrNull()
+                    if (attempt < 2) delay(350L * (attempt + 1))
+                }
+                return null
+            }
+
+            suspend fun fetchPagedList(subpath: String): List<TmdbAccountRatedDto> {
+                val first = withRetry {
                     client.get("https://api.themoviedb.org/3/account/$accountId/$subpath") {
                         parameter("api_key", apiKey)
                         parameter("session_id", sessionId)
@@ -1123,23 +1250,111 @@ class TmdbTvClient {
                         parameter("page", 1)
                         parameter("sort_by", "created_at.desc")
                     }.body<TmdbAccountListResponse>()
-                }.getOrNull() ?: return emptyList()
-                val totalPages = first.totalPages.coerceIn(1, 5)
+                } ?: return emptyList()
+                val totalPages = first.totalPages.coerceAtLeast(1)
                 if (totalPages == 1) return first.results
-                val rest = (2..totalPages).map { p ->
-                    async {
-                        runCatching {
-                            client.get("https://api.themoviedb.org/3/account/$accountId/$subpath") {
-                                parameter("api_key", apiKey)
-                                parameter("session_id", sessionId)
-                                parameter("language", "tr-TR")
-                                parameter("page", p)
-                                parameter("sort_by", "created_at.desc")
-                            }.body<TmdbAccountListResponse>().results
-                        }.getOrDefault(emptyList())
+                val all = ArrayList<TmdbAccountRatedDto>(first.results.size * totalPages)
+                all.addAll(first.results)
+                val chunks = (2..totalPages).chunked(6)
+                for ((idx, chunk) in chunks.withIndex()) {
+                    val pageResults = chunk.map { p ->
+                        async {
+                            withRetry {
+                                client.get("https://api.themoviedb.org/3/account/$accountId/$subpath") {
+                                    parameter("api_key", apiKey)
+                                    parameter("session_id", sessionId)
+                                    parameter("language", "tr-TR")
+                                    parameter("page", p)
+                                    parameter("sort_by", "created_at.desc")
+                                }.body<TmdbAccountListResponse>().results
+                            }.orEmpty()
+                        }
+                    }.awaitAll().flatten()
+                    all.addAll(pageResults)
+                    if (idx < chunks.lastIndex) delay(80L)
+                }
+                return all
+            }
+
+            suspend fun fetchWatchedListMovies(): List<TmdbAccountRatedDto> {
+                val listId = resolveWatchedListId(apiKey, accountId, sessionId, createIfMissing = false)
+                    ?: return emptyList()
+                val first = withRetry {
+                    client.get("https://api.themoviedb.org/3/list/$listId") {
+                        parameter("api_key", apiKey)
+                        parameter("language", "tr-TR")
+                        parameter("page", 1)
+                    }.body<TmdbListDetailResponseDto>()
+                } ?: return emptyList()
+                val totalPages = first.totalPages.coerceAtLeast(1)
+                if (totalPages == 1) return first.items
+                val all = ArrayList<TmdbAccountRatedDto>(first.items.size * totalPages)
+                all.addAll(first.items)
+                val chunks = (2..totalPages).chunked(6)
+                for ((idx, chunk) in chunks.withIndex()) {
+                    val pageResults = chunk.map { p ->
+                        async {
+                            withRetry {
+                                client.get("https://api.themoviedb.org/3/list/$listId") {
+                                    parameter("api_key", apiKey)
+                                    parameter("language", "tr-TR")
+                                    parameter("page", p)
+                                }.body<TmdbListDetailResponseDto>().items
+                            }.orEmpty()
+                        }
+                    }.awaitAll().flatten()
+                    all.addAll(pageResults)
+                    if (idx < chunks.lastIndex) delay(80L)
+                }
+                return all
+            }
+
+            suspend fun fetchRatedEpisodes(): List<TmdbRatedEpisodeEntry> {
+                val first = withRetry {
+                    client.get("https://api.themoviedb.org/3/account/$accountId/rated/tv/episodes") {
+                        parameter("api_key", apiKey)
+                        parameter("session_id", sessionId)
+                        parameter("language", "tr-TR")
+                        parameter("page", 1)
+                        parameter("sort_by", "created_at.desc")
+                    }.body<TmdbRatedEpisodesResponse>()
+                } ?: return emptyList()
+                val totalPages = first.totalPages.coerceAtLeast(1)
+                val allDtos = if (totalPages == 1) {
+                    first.results
+                } else {
+                    val collected = ArrayList<TmdbRatedEpisodeDto>(first.results.size * totalPages)
+                    collected.addAll(first.results)
+                    val chunks = (2..totalPages).chunked(6)
+                    for ((idx, chunk) in chunks.withIndex()) {
+                        val pageResults = chunk.map { p ->
+                            async {
+                                withRetry {
+                                    client.get("https://api.themoviedb.org/3/account/$accountId/rated/tv/episodes") {
+                                        parameter("api_key", apiKey)
+                                        parameter("session_id", sessionId)
+                                        parameter("language", "tr-TR")
+                                        parameter("page", p)
+                                        parameter("sort_by", "created_at.desc")
+                                    }.body<TmdbRatedEpisodesResponse>().results
+                                }.orEmpty()
+                            }
+                        }.awaitAll().flatten()
+                        collected.addAll(pageResults)
+                        if (idx < chunks.lastIndex) delay(80L)
                     }
-                }.awaitAll().flatten()
-                return first.results + rest
+                    collected
+                }
+                return allDtos.mapNotNull { ep ->
+                    val score = ep.rating?.toFloat() ?: return@mapNotNull null
+                    if (ep.showId <= 0 || ep.seasonNumber <= 0 || ep.episodeNumber <= 0) return@mapNotNull null
+                    TmdbRatedEpisodeEntry(
+                        tvId = ep.showId,
+                        seasonNumber = ep.seasonNumber,
+                        episodeNumber = ep.episodeNumber,
+                        rating = score
+                    )
+                }
             }
 
             fun TmdbAccountRatedDto.toMedia(type: MediaType): MediaItem = MediaItem(
@@ -1161,12 +1376,14 @@ class TmdbTvClient {
                 adult = adult
             )
 
-            val wlMoviesDef = async { fetchPagedList("watchlist/movies", MediaType.MOVIE) }
-            val wlTvDef = async { fetchPagedList("watchlist/tv", MediaType.TV) }
-            val ratedMoviesDef = async { fetchPagedList("rated/movies", MediaType.MOVIE) }
-            val ratedTvDef = async { fetchPagedList("rated/tv", MediaType.TV) }
-            val favMoviesDef = async { fetchPagedList("favorite/movies", MediaType.MOVIE) }
-            val favTvDef = async { fetchPagedList("favorite/tv", MediaType.TV) }
+            val wlMoviesDef = async { fetchPagedList("watchlist/movies") }
+            val wlTvDef = async { fetchPagedList("watchlist/tv") }
+            val ratedMoviesDef = async { fetchPagedList("rated/movies") }
+            val ratedTvDef = async { fetchPagedList("rated/tv") }
+            val favMoviesDef = async { fetchPagedList("favorite/movies") }
+            val favTvDef = async { fetchPagedList("favorite/tv") }
+            val watchedMoviesDef = async { fetchWatchedListMovies() }
+            val ratedEpisodesDef = async { fetchRatedEpisodes() }
 
             val watchlist = wlMoviesDef.await().map { it.toMedia(MediaType.MOVIE) } +
                 wlTvDef.await().map { it.toMedia(MediaType.TV) }
@@ -1178,14 +1395,18 @@ class TmdbTvClient {
                 val score = dto.rating?.toFloat() ?: return@mapNotNull null
                 TmdbRatedMediaEntry(media = dto.toMedia(MediaType.TV), userRating = score)
             }
+            val watchedMovies = watchedMoviesDef.await().map { it.toMedia(MediaType.MOVIE) }
             val favorites = favMoviesDef.await().map { it.toMedia(MediaType.MOVIE) } +
                 favTvDef.await().map { it.toMedia(MediaType.TV) }
+            val ratedEpisodes = ratedEpisodesDef.await()
 
             TmdbAccountSyncPayload(
                 watchlist = watchlist,
                 ratedMovies = ratedMovies,
                 ratedTv = ratedTv,
-                favorites = favorites
+                watchedMovies = watchedMovies,
+                favorites = favorites,
+                ratedEpisodes = ratedEpisodes
             )
         }
     }
@@ -1214,6 +1435,30 @@ class TmdbTvClient {
         res.status.isSuccess()
     }.getOrDefault(false)
 
+    suspend fun pushTmdbWatchedMovie(
+        apiKey: String,
+        accountId: Int,
+        sessionId: String,
+        mediaId: Int,
+        watched: Boolean
+    ): Boolean = runCatching {
+        if (apiKey.isBlank() || sessionId.isBlank() || accountId <= 0) return false
+        val listId = resolveWatchedListId(
+            apiKey = apiKey,
+            accountId = accountId,
+            sessionId = sessionId,
+            createIfMissing = watched
+        ) ?: return false
+        val action = if (watched) "add_item" else "remove_item"
+        val res = client.post("https://api.themoviedb.org/3/list/$listId/$action") {
+            parameter("api_key", apiKey)
+            parameter("session_id", sessionId)
+            contentType(ContentType.Application.Json)
+            setBody(buildJsonObject { put("media_id", mediaId) })
+        }
+        res.status.isSuccess() || res.status.value == 403
+    }.getOrDefault(false)
+
     suspend fun pushTmdbRating(
         apiKey: String,
         sessionId: String,
@@ -1230,6 +1475,68 @@ class TmdbTvClient {
         }
         res.status.isSuccess()
     }.getOrDefault(false)
+
+    suspend fun deleteTmdbRating(
+        apiKey: String,
+        sessionId: String,
+        mediaId: Int,
+        mediaType: MediaType
+    ): Boolean = runCatching {
+        if (apiKey.isBlank() || sessionId.isBlank()) return false
+        val res = client.delete("https://api.themoviedb.org/3/${mediaType.apiValue}/$mediaId/rating") {
+            parameter("api_key", apiKey)
+            parameter("session_id", sessionId)
+        }
+        res.status.isSuccess()
+    }.getOrDefault(false)
+
+    suspend fun fetchMediaCreditsAndPeople(
+        apiKey: String,
+        mediaId: Int,
+        mediaType: MediaType
+    ): Pair<List<MediaCredit>, List<PersonItem>> = runCatching {
+        if (apiKey.isBlank()) return emptyList<MediaCredit>() to emptyList()
+        val creditsResp = client.get("https://api.themoviedb.org/3/${mediaType.apiValue}/$mediaId/credits") {
+            parameter("api_key", apiKey)
+            parameter("language", "tr-TR")
+        }.body<TmdbCreditsResponse>()
+        mapCreditsResponse(mediaId, mediaType, emptyList(), creditsResp)
+    }.getOrDefault(emptyList<MediaCredit>() to emptyList())
+
+    suspend fun fetchMediaReviews(
+        apiKey: String,
+        mediaId: Int,
+        mediaType: MediaType
+    ): List<TmdbReviewEntry> = coroutineScope {
+        if (apiKey.isBlank()) return@coroutineScope emptyList()
+
+        suspend fun loadForLanguage(lang: String): List<TmdbReviewDto> = runCatching {
+            client.get("https://api.themoviedb.org/3/${mediaType.apiValue}/$mediaId/reviews") {
+                parameter("api_key", apiKey)
+                parameter("language", lang)
+                parameter("page", 1)
+            }.body<TmdbReviewsResponse>().results
+        }.getOrDefault(emptyList())
+
+        val trDef = async { loadForLanguage("tr-TR") }
+        val enDef = async { loadForLanguage("en-US") }
+        val combined = (trDef.await() + enDef.await())
+            .distinctBy { it.id.ifBlank { it.author + it.content.take(40) } }
+            .filter { it.content.isNotBlank() }
+            .take(8)
+
+        combined.map { dto ->
+            val cleaned = dto.content
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(480)
+            TmdbReviewEntry(
+                author = dto.author.ifBlank { "İzleyici" },
+                rating = dto.authorDetails?.rating,
+                content = cleaned
+            )
+        }
+    }
 
     private fun mapMediaDto(dto: TmdbMediaDto, type: MediaType): MediaItem = MediaItem(
         id = dto.id,

@@ -11,6 +11,7 @@ import com.cinandro.tv.ui.theme.CinandroTvTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         val repository = (application as CinandroTvApplication).container.repository
 
         setContent {

@@ -5,7 +5,6 @@
 
 package com.cinandro.tv.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -30,21 +28,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRestorer
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
-import androidx.tv.material3.Card
-import androidx.tv.material3.CardDefaults
-import androidx.tv.material3.FilterChip
-import androidx.tv.material3.FilterChipDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.cinandro.tv.data.repository.CinandroEngineSnapshot
 import com.cinandro.tv.domain.model.MediaItem
 import com.cinandro.tv.domain.model.MediaType
 import com.cinandro.tv.domain.model.UserMediaInteraction
-import com.cinandro.tv.ui.components.ProvideTvPivotScroll
+import com.cinandro.tv.ui.components.CinandroCard
+import com.cinandro.tv.ui.components.CinandroFilterChip
+import com.cinandro.tv.ui.components.TvHoverScrollableRow
 import com.cinandro.tv.ui.components.TvPosterCard
 import com.cinandro.tv.ui.components.TvSectionHeader
 import com.cinandro.tv.ui.theme.CinandroColors
@@ -80,6 +74,10 @@ fun WatchedScreen(
         } else {
             list.sortedByDescending { it.interaction.updatedAtMs }
         }
+    }
+
+    val watchedRows = remember(watchedItems) {
+        watchedItems.chunked(5)
     }
 
     val recentEpisodes = remember(snapshot.episodeHistories) {
@@ -156,58 +154,45 @@ fun WatchedScreen(
                         title = "Son İzlenen Dizi Bölümleri",
                         subtitle = "Bölüme devam etmek veya tekrar oynatmak için seçin"
                     )
-                    ProvideTvPivotScroll {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRestorer()
-                        ) {
-                            items(
-                                recentEpisodes,
-                                key = { "${it.mediaKey}_${it.seasonNumber}_${it.episodeNumber}" }
-                            ) { ep ->
-                                val shape = RoundedCornerShape(12.dp)
-                                Card(
-                                    onClick = {
-                                        onPlayMedia(
-                                            ep.mediaId,
-                                            MediaType.TV,
-                                            ep.seasonNumber,
-                                            ep.episodeNumber,
-                                            ""
-                                        )
-                                    },
-                                    shape = CardDefaults.shape(shape = shape),
-                                    scale = CardDefaults.scale(focusedScale = 1.04f),
-                                    border = CardDefaults.border(
-                                        border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder), shape),
-                                        focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber), shape)
-                                    ),
-                                    colors = CardDefaults.colors(
-                                        containerColor = CinandroColors.Surface,
-                                        focusedContainerColor = CinandroColors.SurfaceFocused
-                                    ),
-                                    modifier = Modifier.width(235.dp)
+                    TvHoverScrollableRow(
+                        contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        items(
+                            recentEpisodes,
+                            key = { "${it.mediaKey}_${it.seasonNumber}_${it.episodeNumber}" }
+                        ) { ep ->
+                            val shape = RoundedCornerShape(12.dp)
+                            CinandroCard(
+                                onClick = {
+                                    onPlayMedia(
+                                        ep.mediaId,
+                                        MediaType.TV,
+                                        ep.seasonNumber,
+                                        ep.episodeNumber,
+                                        ""
+                                    )
+                                },
+                                shape = shape,
+                                focusedScale = 1.04f,
+                                modifier = Modifier.width(235.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            text = "S${ep.seasonNumber} · B${ep.episodeNumber} · ${if (ep.completed) "Tamamlandı" else "%${(ep.progressRatio * 100).toInt()}"}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (ep.completed) CinandroColors.EmeraldWatched else CinandroColors.PrimaryAmber
-                                        )
-                                        Text(
-                                            text = ep.title,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = CinandroColors.TextPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                                    Text(
+                                        text = "S${ep.seasonNumber} · B${ep.episodeNumber} · ${if (ep.completed) "Tamamlandı" else "%${(ep.progressRatio * 100).toInt()}"}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (ep.completed) CinandroColors.EmeraldWatched else CinandroColors.PrimaryAmber
+                                    )
+                                    Text(
+                                        text = ep.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = CinandroColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -234,33 +219,28 @@ fun WatchedScreen(
                 }
             }
         } else {
-            item(key = "watched_grid_container") {
-                // Chunk rows inside LazyColumn so nested scrolling isn't needed
-                val rows = remember(watchedItems) { watchedItems.chunked(5) }
-                Column(
-                    modifier = Modifier.padding(horizontal = TvOverscan.Horizontal),
-                    verticalArrangement = Arrangement.spacedBy(24.dp)
+            items(
+                watchedRows,
+                key = { row -> row.first().media.mediaKey }
+            ) { rowItems ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = TvOverscan.Horizontal)
+                        .focusRestorer()
                 ) {
-                    rows.forEach { rowItems ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRestorer()
-                        ) {
-                            rowItems.forEach { item ->
-                                val ratingSub = item.interaction.userRating?.let {
-                                    "Puanın: ${it.toInt()}/10"
-                                } ?: "İzlendi"
-                                TvPosterCard(
-                                    media = item.media,
-                                    isWatched = true,
-                                    subtitleOverride = ratingSub,
-                                    onClick = { onOpenMedia(item.media.id, item.media.mediaType) },
-                                    cardWidth = 178.dp
-                                )
-                            }
-                        }
+                    rowItems.forEach { item ->
+                        val ratingSub = item.interaction.userRating?.let {
+                            "Puanın: ${it.toInt()}/10"
+                        } ?: "İzlendi"
+                        TvPosterCard(
+                            media = item.media,
+                            isWatched = true,
+                            subtitleOverride = ratingSub,
+                            onClick = { onOpenMedia(item.media.id, item.media.mediaType) },
+                            cardWidth = 178.dp
+                        )
                     }
                 }
             }
@@ -274,24 +254,9 @@ private fun WatchedFilterChip(
     selected: Boolean,
     onClick: () -> Unit
 ) {
-    FilterChip(
+    CinandroFilterChip(
         selected = selected,
-        onClick = onClick,
-        border = FilterChipDefaults.border(
-            border = Border(BorderStroke(1.dp, CinandroColors.HairlineBorder)),
-            focusedBorder = Border(BorderStroke(2.dp, CinandroColors.PrimaryAmber)),
-            selectedBorder = Border(BorderStroke(1.5.dp, CinandroColors.PrimaryAmber))
-        ),
-        colors = FilterChipDefaults.colors(
-            containerColor = CinandroColors.Surface,
-            contentColor = CinandroColors.TextSecondary,
-            focusedContainerColor = CinandroColors.SurfaceFocused,
-            focusedContentColor = CinandroColors.TextPrimary,
-            selectedContainerColor = CinandroColors.PrimaryAmber,
-            selectedContentColor = Color(0xFF0B0E14),
-            focusedSelectedContainerColor = Color(0xFFFBBF24),
-            focusedSelectedContentColor = Color(0xFF0B0E14)
-        )
+        onClick = onClick
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium)
     }

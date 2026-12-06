@@ -131,4 +131,49 @@ interface CinandroDao {
 
     @Query("DELETE FROM episode_histories")
     suspend fun clearAllEpisodeHistories()
+
+    @Query("SELECT * FROM source_repositories ORDER BY lastSyncedAtMs DESC")
+    fun observeSourceRepositories(): Flow<List<SourceRepositoryEntity>>
+
+    @Query("SELECT * FROM source_repositories WHERE repoId = :repoId LIMIT 1")
+    suspend fun getSourceRepositoryById(repoId: String): SourceRepositoryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSourceRepository(repo: SourceRepositoryEntity)
+
+    @Query("DELETE FROM source_repositories WHERE repoId = :repoId")
+    suspend fun deleteSourceRepository(repoId: String)
+
+    @Query("SELECT * FROM repo_sources ORDER BY sortOrder ASC, name ASC")
+    fun observeAllRepoSources(): Flow<List<RepoSourceEntity>>
+
+    @Query("SELECT * FROM repo_sources ORDER BY sortOrder ASC, name ASC")
+    suspend fun getAllRepoSourcesOnce(): List<RepoSourceEntity>
+
+    @Query("SELECT * FROM repo_sources WHERE repoId = :repoId ORDER BY sortOrder ASC, name ASC")
+    suspend fun getRepoSourcesForRepoOnce(repoId: String): List<RepoSourceEntity>
+
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM repo_sources")
+    suspend fun getMaxRepoSourceSortOrder(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRepoSources(sources: List<RepoSourceEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRepoSource(source: RepoSourceEntity)
+
+    @Query("DELETE FROM repo_sources WHERE repoId = :repoId")
+    suspend fun deleteRepoSourcesByRepo(repoId: String)
+
+    @Query("UPDATE repo_sources SET isEnabled = :enabled WHERE sourceId = :sourceId")
+    suspend fun updateRepoSourceEnabled(sourceId: String, enabled: Boolean)
+
+    @Query("UPDATE repo_sources SET isEnabled = :enabled WHERE repoId = :repoId")
+    suspend fun updateAllRepoSourcesEnabledForRepo(repoId: String, enabled: Boolean)
+
+    @Query("UPDATE repo_sources SET sortOrder = :sortOrder WHERE sourceId = :sourceId")
+    suspend fun updateRepoSourceSortOrder(sourceId: String, sortOrder: Int)
+
+    @Query("UPDATE repo_sources SET customUrlTemplate = :template WHERE sourceId = :sourceId")
+    suspend fun updateRepoSourceTemplate(sourceId: String, template: String)
 }
