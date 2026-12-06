@@ -69,7 +69,6 @@ secrets {
 }
 
 dependencies {
-    implementation(project(":plugin-api"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
@@ -93,11 +92,6 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
     implementation(libs.androidx.datastore.preferences)
-
-    // Media3 ExoPlayer (unused when using built-in WebView embed players)
-    // implementation(libs.androidx.media3.exoplayer)
-    // implementation(libs.androidx.media3.exoplayer.hls)
-    // implementation(libs.androidx.media3.ui)
 
     // Optional TMDB API Client & Image Loading
     implementation(libs.ktor.client.core)

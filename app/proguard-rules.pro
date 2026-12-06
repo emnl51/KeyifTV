@@ -5,4 +5,3 @@
 }
 -keep class com.cinandro.tv.data.remote.** { *; }
 -keep class com.cinandro.tv.data.local.** { *; }
--keep class com.cinandro.tv.plugin.api.** { *; }
