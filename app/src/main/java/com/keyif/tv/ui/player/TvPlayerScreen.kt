@@ -6,7 +6,6 @@
 package com.keyif.tv.ui.player
 
 import android.annotation.SuppressLint
-import android.graphics.Color as AndroidColor
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -15,7 +14,6 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -120,6 +118,9 @@ private val ALLOWED_TOP_LEVEL_HOSTS = setOf(
     "youtube-nocookie.com",
     "youtu.be"
 )
+
+private const val DESKTOP_PLAYER_USER_AGENT =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
 private val AUTO_UNMUTE_JS = """
     (function() {
@@ -337,41 +338,23 @@ fun TvPlayerScreen(
     }
 
     val exitButtonFocus = remember { FocusRequester() }
+    val errorRetryFocus = remember { FocusRequester() }
     val fullscreenContainer = remember { FrameLayout(context) }
+    var activeCustomViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var rendererAutoRecoverCount by remember(activeUrl) { mutableIntStateOf(0) }
 
-    val webView = remember(context, webViewGeneration) {
-        WebView(context).apply {
-            setBackgroundColor(AndroidColor.BLACK)
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                mediaPlaybackRequiresUserGesture = false
-                allowContentAccess = true
-                useWideViewPort = true
-                loadWithOverviewMode = true
-                cacheMode = WebSettings.LOAD_DEFAULT
-                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                setSupportMultipleWindows(false)
-                javaScriptCanOpenWindowsAutomatically = false
-                userAgentString =
-                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-            }
-            webChromeClient = object : WebChromeClient() {
-                private var customCallback: CustomViewCallback? = null
-
-                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                    if (view == null) return
-                    customCallback?.onCustomViewHidden()
-                    customCallback = callback
-                    (view.parent as? ViewGroup)?.removeView(view)
+    val webViewInitResult = remember(context, webViewGeneration) {
+        createConfiguredWebView(
+            context = context,
+            userAgent = DESKTOP_PLAYER_USER_AGENT,
+            onShowCustomView = { view, callback ->
+                if (view == null) return@createConfiguredWebView
+                runCatching { activeCustomViewCallback?.onCustomViewHidden() }
+                activeCustomViewCallback = callback
+                detachFromParent(view)
+                runCatching {
                     fullscreenContainer.removeAllViews()
                     fullscreenContainer.addView(
                         view,
@@ -382,19 +365,28 @@ fun TvPlayerScreen(
                     )
                     customFullscreenView = view
                 }
-
-                override fun onHideCustomView() {
-                    fullscreenContainer.removeAllViews()
-                    customFullscreenView = null
-                    customCallback?.onCustomViewHidden()
-                    customCallback = null
-                }
+            },
+            onHideCustomView = {
+                runCatching { fullscreenContainer.removeAllViews() }
+                customFullscreenView = null
+                runCatching { activeCustomViewCallback?.onCustomViewHidden() }
+                activeCustomViewCallback = null
             }
+        )
+    }
+    val webView = webViewInitResult.getOrNull()
+    val webViewInitError = remember(webViewInitResult) {
+        webViewInitResult.exceptionOrNull()?.let { err ->
+            Log.e("TvPlayerScreen", "Failed to initialize WebView", err)
+            PlayerWebViewErrorMapper.describeInitFailure(err)
         }
     }
-    val webViewDestroyed = remember(webView) { AtomicBoolean(false) }
+    val webViewDestroyed = remember(webView) { AtomicBoolean(webView == null) }
 
     DisposableEffect(webView) {
+        if (webView == null) {
+            return@DisposableEffect onDispose { }
+        }
         webView.webViewClient = object : WebViewClient() {
             private var pageFinishGeneration = 0
 
@@ -475,10 +467,11 @@ fun TvPlayerScreen(
                 val didCrash = detail?.didCrash() ?: true
                 Log.w("TvPlayerScreen", "WebView renderer gone (didCrash=$didCrash)")
                 isPageLoading = false
-                fullscreenContainer.removeAllViews()
+                runCatching { fullscreenContainer.removeAllViews() }
                 customFullscreenView = null
+                activeCustomViewCallback = null
                 if (webViewDestroyed.compareAndSet(false, true)) {
-                    (webView.parent as? ViewGroup)?.removeView(webView)
+                    detachFromParent(webView)
                     runCatching {
                         webView.stopLoading()
                         webView.webChromeClient = null
@@ -486,21 +479,38 @@ fun TvPlayerScreen(
                         webView.destroy()
                     }
                 }
-                webViewGeneration += 1
                 if (!didCrash && rendererAutoRecoverCount == 0) {
                     rendererAutoRecoverCount += 1
+                    webViewGeneration += 1
                     reloadNonce += 1
                 } else {
-                    playerErrorMessage =
-                        "Oynatıcı web motoru beklenmedik şekilde kapandı. Tekrar deneyebilir veya başka bir kaynağa geçebilirsiniz."
+                    playerErrorMessage = PlayerWebViewErrorMapper.describeRenderProcessGone(didCrash)
                 }
                 return true
             }
         }
-        onDispose { }
+        onDispose {
+            if (webViewDestroyed.compareAndSet(false, true)) {
+                detachFromParent(webView)
+                runCatching { fullscreenContainer.removeAllViews() }
+                customFullscreenView = null
+                activeCustomViewCallback = null
+                runCatching {
+                    webView.stopLoading()
+                    webView.onPause()
+                    webView.webChromeClient = null
+                    webView.clearHistory()
+                    webView.removeAllViews()
+                    webView.destroy()
+                }
+            }
+        }
     }
 
     DisposableEffect(lifecycleOwner, webView) {
+        if (webView == null) {
+            return@DisposableEffect onDispose { }
+        }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
@@ -522,15 +532,34 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(activeUrl, reloadNonce) {
+    LaunchedEffect(activeUrl, reloadNonce, webView, webViewInitError) {
+        if (webViewInitError != null) {
+            isPageLoading = false
+            playerErrorMessage = webViewInitError
+            controlsVisible = true
+            return@LaunchedEffect
+        }
+        if (webView == null) {
+            isPageLoading = false
+            playerErrorMessage = "Oynatıcı web motoru hazır değil. Lütfen tekrar deneyin."
+            controlsVisible = true
+            return@LaunchedEffect
+        }
+        if (webViewDestroyed.get()) {
+            webViewGeneration += 1
+            return@LaunchedEffect
+        }
+
         playerErrorMessage = null
         if (activeUrl.isNotBlank()) {
             isPageLoading = true
-            if (!webViewDestroyed.get()) {
-                runCatching {
-                    webView.onResume()
-                    webView.loadUrl(activeUrl)
-                }
+            runCatching {
+                webView.onResume()
+                webView.loadUrl(activeUrl)
+            }.onFailure { err ->
+                Log.e("TvPlayerScreen", "Failed to load URL into WebView", err)
+                isPageLoading = false
+                playerErrorMessage = PlayerWebViewErrorMapper.describeInitFailure(err)
             }
         } else {
             isPageLoading = false
@@ -544,9 +573,11 @@ fun TvPlayerScreen(
         pos to dur
     }
 
-    // Track real playback elapsed time and persist watch progress every 15s (skip trailer mode)
-    LaunchedEffect(activeSeason, activeEpisode, isTrailerMode) {
-        if (isTrailerMode) return@LaunchedEffect
+    // Track real playback elapsed time and persist watch progress every 15s (skip trailer or error state)
+    LaunchedEffect(activeSeason, activeEpisode, isTrailerMode, webViewInitError, playerErrorMessage) {
+        if (isTrailerMode || webViewInitError != null || playerErrorMessage != null) {
+            return@LaunchedEffect
+        }
         while (true) {
             delay(1_000L)
             elapsedWatchSec += 1L
@@ -592,33 +623,20 @@ fun TvPlayerScreen(
         }
     }
 
-    DisposableEffect(webView) {
-        onDispose {
-            if (webViewDestroyed.compareAndSet(false, true)) {
-                (webView.parent as? ViewGroup)?.removeView(webView)
-                fullscreenContainer.removeAllViews()
-                customFullscreenView = null
-                runCatching {
-                    webView.stopLoading()
-                    webView.onPause()
-                    webView.webChromeClient = null
-                    webView.clearHistory()
-                    webView.removeAllViews()
-                    webView.destroy()
-                }
-            }
-        }
-    }
+    val activeErrorMessage = webViewInitError ?: playerErrorMessage
 
-    LaunchedEffect(controlsVisible, activeTopRightMenu, lastInteractionTick) {
-        if (controlsVisible && activeTopRightMenu == PlayerTopRightMenu.NONE) {
+    LaunchedEffect(controlsVisible, activeTopRightMenu, lastInteractionTick, activeErrorMessage) {
+        if (controlsVisible && activeTopRightMenu == PlayerTopRightMenu.NONE && activeErrorMessage == null) {
             delay(6_000L)
             controlsVisible = false
         }
     }
 
-    LaunchedEffect(controlsVisible, activeTopRightMenu) {
-        if (controlsVisible && activeTopRightMenu == PlayerTopRightMenu.NONE) {
+    LaunchedEffect(controlsVisible, activeTopRightMenu, activeErrorMessage) {
+        if (activeTopRightMenu != PlayerTopRightMenu.NONE) return@LaunchedEffect
+        if (activeErrorMessage != null) {
+            runCatching { errorRetryFocus.requestFocus() }
+        } else if (controlsVisible) {
             runCatching { exitButtonFocus.requestFocus() }
         }
     }
@@ -667,8 +685,11 @@ fun TvPlayerScreen(
             activeTopRightMenu = PlayerTopRightMenu.NONE
             lastInteractionTick = System.currentTimeMillis()
         } else if (customFullscreenView != null) {
-            webView.webChromeClient?.onHideCustomView()
-        } else if (!controlsVisible) {
+            runCatching { webView?.webChromeClient?.onHideCustomView() }
+            runCatching { fullscreenContainer.removeAllViews() }
+            customFullscreenView = null
+            activeCustomViewCallback = null
+        } else if (activeErrorMessage == null && !controlsVisible) {
             controlsVisible = true
             lastInteractionTick = System.currentTimeMillis()
         } else {
@@ -725,66 +746,103 @@ fun TvPlayerScreen(
                 }
             }
     ) {
-        key(webViewGeneration) {
+        if (webView != null && !webViewDestroyed.get()) {
+            key(webViewGeneration, webView) {
+                AndroidView(
+                    factory = {
+                        detachFromParent(webView)
+                        webView
+                    },
+                    onRelease = { view ->
+                        detachFromParent(view)
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        if (customFullscreenView != null) {
             AndroidView(
-                factory = { webView },
+                factory = {
+                    detachFromParent(fullscreenContainer)
+                    fullscreenContainer
+                },
                 onRelease = { view ->
-                    (view.parent as? ViewGroup)?.removeView(view)
+                    detachFromParent(view)
                 },
                 modifier = Modifier.fillMaxSize()
             )
         }
 
-        if (customFullscreenView != null) {
-            AndroidView(
-                factory = { fullscreenContainer },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        if (playerErrorMessage != null) {
+        if (activeErrorMessage != null) {
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .width(540.dp)
+                    .width(560.dp)
                     .background(KeyifTvColors.Surface.copy(alpha = 0.96f), RoundedCornerShape(16.dp))
                     .border(1.dp, KeyifTvColors.CrimsonAlert, RoundedCornerShape(16.dp))
-                    .padding(24.dp),
+                    .padding(24.dp)
+                    .focusRestorer(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "${activeSource.title} Yanıt Vermedi",
+                    text = PlayerWebViewErrorMapper.resolveErrorTitle(
+                        webViewFailed = webViewInitError != null,
+                        isTrailerMode = isTrailerMode,
+                        activeSourceTitle = activeSource.title
+                    ),
                     style = MaterialTheme.typography.titleLarge,
                     color = KeyifTvColors.TextPrimary
                 )
                 Text(
-                    text = playerErrorMessage.orEmpty(),
+                    text = activeErrorMessage,
                     style = MaterialTheme.typography.bodyMedium,
                     color = KeyifTvColors.TextSecondary
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    KeyifTvOutlinedButton(
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    KeyifTvButton(
                         onClick = {
                             lastInteractionTick = System.currentTimeMillis()
+                            if (PlayerWebViewErrorMapper.shouldRecreateWebViewOnRetry(
+                                    hasWebView = webView != null,
+                                    isDestroyed = webViewDestroyed.get()
+                                )
+                            ) {
+                                webViewGeneration += 1
+                            }
                             reloadNonce += 1
                         },
-                        borderColor = KeyifTvColors.HairlineBorder,
-                        focusedBorderColor = KeyifTvColors.PrimaryAmber
+                        containerColor = KeyifTvColors.PrimaryAmber,
+                        contentColor = Color(0xFF0B0E14),
+                        modifier = Modifier
+                            .focusRequester(errorRetryFocus)
+                            .testTag("player_retry_button")
                     ) {
                         Text("Tekrar Dene")
                     }
-                    if (embedSources.size > 1) {
-                        KeyifTvButton(
+                    if (webViewInitError == null && !isTrailerMode && embedSources.size > 1) {
+                        KeyifTvOutlinedButton(
                             onClick = {
                                 lastInteractionTick = System.currentTimeMillis()
                                 selectedSourceIndex = (safeSourceIndex + 1) % embedSources.size
                             },
-                            containerColor = KeyifTvColors.PrimaryAmber,
-                            contentColor = Color(0xFF0B0E14),
+                            borderColor = KeyifTvColors.PrimaryAmber,
+                            focusedBorderColor = KeyifTvColors.PrimaryAmber,
                             modifier = Modifier.testTag("player_next_source_button")
                         ) {
                             Text("Sonraki Kaynağa Geç")
                         }
+                    }
+                    KeyifTvOutlinedButton(
+                        onClick = exitAndSave,
+                        borderColor = KeyifTvColors.HairlineBorder,
+                        focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                        modifier = Modifier.testTag("player_error_exit_button")
+                    ) {
+                        Text("Çıkış")
                     }
                 }
             }

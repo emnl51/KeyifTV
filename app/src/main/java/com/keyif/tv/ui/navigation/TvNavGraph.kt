@@ -42,14 +42,18 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -72,12 +76,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import androidx.tv.material3.DrawerValue
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.NavigationDrawer
 import androidx.tv.material3.Text
-import androidx.tv.material3.rememberDrawerState
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import com.keyif.tv.data.repository.KeyifTvEngineSnapshot
@@ -156,20 +157,245 @@ fun TvAppShell(
     val currentRoute = backStackEntry?.destination?.route
     val isPlayerRoute = currentRoute?.startsWith("player/") == true
 
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    var isDrawerExpanded by remember { mutableStateOf(false) }
 
-    val movableNavHost = remember(repository) {
-        movableContentOf { currentSnapshot: KeyifTvEngineSnapshot ->
-            NavHost(
-                navController = navController,
-                startDestination = TvRoutes.HOME,
+    LaunchedEffect(isPlayerRoute) {
+        if (isPlayerRoute) {
+            isDrawerExpanded = false
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(KeyifTvColors.Background)
+    ) {
+        if (!isPlayerRoute) {
+            val drawerScrollState = rememberScrollState()
+            val drawerScope = rememberCoroutineScope()
+            val isExpanded = isDrawerExpanded
+
+            Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxHeight()
+                    .background(KeyifTvColors.Surface)
+                    .onFocusChanged { focusState ->
+                        isDrawerExpanded = focusState.hasFocus
+                    }
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                when (event.type) {
+                                    PointerEventType.Enter -> isDrawerExpanded = true
+                                    PointerEventType.Exit -> isDrawerExpanded = false
+                                }
+                            }
+                        }
+                    }
+                    .padding(start = 12.dp, end = 8.dp, top = 20.dp, bottom = 14.dp),
+                horizontalAlignment = Alignment.Start
+            ) {
+                // Pinned top brand header
+                val toggleDrawer = {
+                    isDrawerExpanded = !isExpanded
+                }
+                val headerDescription = if (isExpanded) {
+                    "Keyif TV menüsünü daralt"
+                } else {
+                    "Keyif TV menüsünü genişlet"
+                }
+                if (isExpanded) {
+                    Row(
+                        modifier = Modifier
+                            .width(204.dp)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(onClick = toggleDrawer)
+                            .semantics { contentDescription = headerDescription }
+                            .testTag("drawer_brand_header")
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        KeyifTvPlaySymbol(
+                            modifier = Modifier.size(24.dp),
+                            innerCutoutColor = KeyifTvColors.Surface
+                        )
+                        Text(
+                            text = "KEYİF TV",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = KeyifTvColors.PrimaryAmber
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .width(48.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(onClick = toggleDrawer)
+                            .semantics { contentDescription = headerDescription }
+                            .testTag("drawer_brand_header"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        KeyifTvPlaySymbol(
+                            modifier = Modifier.size(22.dp),
+                            innerCutoutColor = KeyifTvColors.Surface
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .then(if (isExpanded) Modifier.width(204.dp) else Modifier.width(48.dp))
+                        .padding(top = 6.dp, bottom = 8.dp)
+                        .height(1.dp)
+                        .background(KeyifTvColors.HairlineBorder)
+                )
+
+                // Scrollable navigation items area with thin scrollbar & top/bottom fade cues
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .pointerInput(drawerScrollState) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (event.type == PointerEventType.Scroll) {
+                                        val deltaY = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                        if (deltaY != 0f) {
+                                            drawerScope.launch {
+                                                drawerScrollState.scrollBy(deltaY * 64f)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                ) {
+                    val density = LocalDensity.current
+                    val viewportHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+                    val maxScroll = drawerScrollState.maxValue
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .verticalScroll(drawerScrollState)
+                            .padding(end = if (maxScroll > 0) 8.dp else 4.dp, bottom = 8.dp)
+                            .focusRestorer()
+                            .selectableGroup(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalAlignment = Alignment.Start
+                    ) {
+                        TV_DRAWER_ITEMS.forEach { item ->
+                            val isSelected = currentRoute?.startsWith(item.matchPrefix) == true
+                            KeyifTvDrawerItem(
+                                item = item,
+                                expanded = isExpanded,
+                                selected = isSelected,
+                                onClick = {
+                                    isDrawerExpanded = false
+                                    navController.navigate(item.route) {
+                                        popUpTo(TvRoutes.HOME) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    // Subtle top fade when scrolled down
+                    val topFadeAlpha by animateFloatAsState(
+                        targetValue = if (drawerScrollState.canScrollBackward) 1f else 0f,
+                        label = "drawerTopFade"
+                    )
+                    if (topFadeAlpha > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .then(if (isExpanded) Modifier.width(204.dp) else Modifier.width(48.dp))
+                                .height(22.dp)
+                                .graphicsLayer { alpha = topFadeAlpha }
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(KeyifTvColors.Surface, Color.Transparent)
+                                    )
+                                )
+                        )
+                    }
+
+                    // Bottom fade gradient when more items exist below
+                    val bottomFadeAlpha by animateFloatAsState(
+                        targetValue = if (drawerScrollState.canScrollForward) 1f else 0f,
+                        label = "drawerBottomFade"
+                    )
+                    if (bottomFadeAlpha > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .then(if (isExpanded) Modifier.width(204.dp) else Modifier.width(48.dp))
+                                .height(36.dp)
+                                .graphicsLayer { alpha = bottomFadeAlpha }
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, KeyifTvColors.Surface)
+                                    )
+                                )
+                        )
+                    }
+
+                    // Thin vertical scrollbar when menu overflows vertically
+                    if (maxScroll > 0) {
+                        val totalContentPx = viewportHeightPx + maxScroll.toFloat()
+                        val minThumbPx = with(density) { 28.dp.toPx() }
+                        val thumbHeightPx = ((viewportHeightPx / totalContentPx) * viewportHeightPx)
+                            .coerceIn(minThumbPx, viewportHeightPx)
+                        val scrollFraction = (drawerScrollState.value.toFloat() / maxScroll.toFloat())
+                            .coerceIn(0f, 1f)
+                        val thumbOffsetPx = scrollFraction * (viewportHeightPx - thumbHeightPx)
+                        val thumbHeightDp = with(density) { thumbHeightPx.toDp() }
+
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .fillMaxHeight()
+                                .width(3.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(KeyifTvColors.HairlineBorder.copy(alpha = 0.45f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(0, thumbOffsetPx.roundToInt()) }
+                                    .fillMaxWidth()
+                                    .height(thumbHeightDp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(KeyifTvColors.PrimaryAmber.copy(alpha = 0.78f))
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        key("main_nav_host") {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
                     .background(KeyifTvColors.Background)
             ) {
+                NavHost(
+                    navController = navController,
+                    startDestination = TvRoutes.HOME,
+                    modifier = Modifier.fillMaxSize()
+                ) {
                 composable(TvRoutes.HOME) {
                     HomeScreen(
-                        snapshot = currentSnapshot,
+                        snapshot = snapshot,
                         repository = repository,
                         onOpenMedia = { id, type ->
                             navController.navigate(TvRoutes.mediaDetail(id, type))
@@ -199,7 +425,7 @@ fun TvAppShell(
                 ) { entry ->
                     val argId = entry.arguments?.getInt("personId") ?: -1
                     DiscoverScreen(
-                        snapshot = currentSnapshot,
+                        snapshot = snapshot,
                         repository = repository,
                         initialPersonId = argId.takeIf { it > 0 },
                         onOpenMedia = { id, type ->
@@ -213,7 +439,7 @@ fun TvAppShell(
 
                 composable(TvRoutes.SEARCH) {
                     SearchScreen(
-                        snapshot = currentSnapshot,
+                        snapshot = snapshot,
                         repository = repository,
                         onOpenMedia = { id, type ->
                             navController.navigate(TvRoutes.mediaDetail(id, type))
@@ -226,7 +452,7 @@ fun TvAppShell(
 
                 composable(TvRoutes.LIBRARY) {
                     LibraryScreen(
-                        snapshot = currentSnapshot,
+                        snapshot = snapshot,
                         repository = repository,
                         onOpenMedia = { id, type ->
                             navController.navigate(TvRoutes.mediaDetail(id, type))
@@ -241,7 +467,7 @@ fun TvAppShell(
 
                 composable(TvRoutes.WATCHED) {
                     WatchedScreen(
-                        snapshot = currentSnapshot,
+                        snapshot = snapshot,
                         onOpenMedia = { id, type ->
                             navController.navigate(TvRoutes.mediaDetail(id, type))
                         },
@@ -255,7 +481,7 @@ fun TvAppShell(
 
                 composable(TvRoutes.CALENDAR) {
                     CalendarScreen(
-                        snapshot = currentSnapshot,
+                        snapshot = snapshot,
                         repository = repository,
                         onOpenMedia = { id, type ->
                             navController.navigate(TvRoutes.mediaDetail(id, type))
@@ -268,7 +494,7 @@ fun TvAppShell(
 
                 composable(TvRoutes.AFFINITY) {
                     AffinityScreen(
-                        snapshot = currentSnapshot,
+                        snapshot = snapshot,
                         repository = repository,
                         onOpenPerson = { id ->
                             navController.navigate(TvRoutes.personDetail(id))
@@ -278,7 +504,7 @@ fun TvAppShell(
 
                 composable(TvRoutes.SETTINGS) {
                     SettingsScreen(
-                        snapshot = currentSnapshot,
+                        snapshot = snapshot,
                         repository = repository
                     )
                 }
@@ -295,7 +521,7 @@ fun TvAppShell(
                     MediaDetailScreen(
                         mediaId = mediaId,
                         mediaType = mediaType,
-                        snapshot = currentSnapshot,
+                        snapshot = snapshot,
                         repository = repository,
                         onBack = { navController.popBackStack() },
                         onPlayMedia = { id, type, season, episode, trailerKey ->
@@ -321,7 +547,7 @@ fun TvAppShell(
                     val personId = entry.arguments?.getInt("id") ?: 0
                     PersonDetailScreen(
                         personId = personId,
-                        snapshot = currentSnapshot,
+                        snapshot = snapshot,
                         repository = repository,
                         onBack = { navController.popBackStack() },
                         onOpenMedia = { id, type ->
@@ -365,236 +591,13 @@ fun TvAppShell(
                         initialSeason = season,
                         initialEpisode = episode,
                         initialTrailerKey = trailerKey,
-                        snapshot = currentSnapshot,
+                        snapshot = snapshot,
                         repository = repository,
                         onBack = { navController.popBackStack() }
                     )
                 }
             }
         }
-    }
-
-    if (isPlayerRoute) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            movableNavHost(snapshot)
-        }
-    } else {
-        NavigationDrawer(
-            drawerState = drawerState,
-            drawerContent = { drawerValue ->
-                val drawerScrollState = rememberScrollState()
-                val drawerScope = rememberCoroutineScope()
-                val isExpanded = drawerValue == DrawerValue.Open
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .background(KeyifTvColors.Surface)
-                        .pointerInput(drawerState) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    when (event.type) {
-                                        PointerEventType.Enter -> drawerState.setValue(DrawerValue.Open)
-                                        PointerEventType.Exit -> drawerState.setValue(DrawerValue.Closed)
-                                    }
-                                }
-                            }
-                        }
-                        .padding(start = 12.dp, end = 8.dp, top = 20.dp, bottom = 14.dp),
-                    horizontalAlignment = Alignment.Start
-                ) {
-                    // Pinned top brand header
-                    val toggleDrawer = {
-                        val next = if (isExpanded) {
-                            DrawerValue.Closed
-                        } else {
-                            DrawerValue.Open
-                        }
-                        drawerState.setValue(next)
-                    }
-                    val headerDescription = if (isExpanded) {
-                        "Keyif TV menüsünü daralt"
-                    } else {
-                        "Keyif TV menüsünü genişlet"
-                    }
-                    if (isExpanded) {
-                        Row(
-                            modifier = Modifier
-                                .width(204.dp)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .pointerHoverIcon(PointerIcon.Hand)
-                                .clickable(onClick = toggleDrawer)
-                                .semantics { contentDescription = headerDescription }
-                                .testTag("drawer_brand_header")
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            KeyifTvPlaySymbol(
-                                modifier = Modifier.size(24.dp),
-                                innerCutoutColor = KeyifTvColors.Surface
-                            )
-                            Text(
-                                text = "KEYİF TV",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = KeyifTvColors.PrimaryAmber
-                            )
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .width(48.dp)
-                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .pointerHoverIcon(PointerIcon.Hand)
-                                .clickable(onClick = toggleDrawer)
-                                .semantics { contentDescription = headerDescription }
-                                .testTag("drawer_brand_header"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            KeyifTvPlaySymbol(
-                                modifier = Modifier.size(22.dp),
-                                innerCutoutColor = KeyifTvColors.Surface
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .then(if (isExpanded) Modifier.width(204.dp) else Modifier.width(48.dp))
-                            .padding(top = 6.dp, bottom = 8.dp)
-                            .height(1.dp)
-                            .background(KeyifTvColors.HairlineBorder)
-                    )
-
-                    // Scrollable navigation items area with thin scrollbar & top/bottom fade cues
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .weight(1f)
-                            .pointerInput(drawerScrollState) {
-                                awaitPointerEventScope {
-                                    while (true) {
-                                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                                        if (event.type == PointerEventType.Scroll) {
-                                            val deltaY = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
-                                            if (deltaY != 0f) {
-                                                drawerScope.launch {
-                                                    drawerScrollState.scrollBy(deltaY * 64f)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                    ) {
-                        val density = LocalDensity.current
-                        val viewportHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
-                        val maxScroll = drawerScrollState.maxValue
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .verticalScroll(drawerScrollState)
-                                .padding(end = if (maxScroll > 0) 8.dp else 4.dp, bottom = 8.dp)
-                                .focusRestorer()
-                                .selectableGroup(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            horizontalAlignment = Alignment.Start
-                        ) {
-                            TV_DRAWER_ITEMS.forEach { item ->
-                                val isSelected = currentRoute?.startsWith(item.matchPrefix) == true
-                                KeyifTvDrawerItem(
-                                    item = item,
-                                    expanded = isExpanded,
-                                    selected = isSelected,
-                                    onClick = {
-                                        drawerState.setValue(DrawerValue.Closed)
-                                        navController.navigate(item.route) {
-                                            popUpTo(TvRoutes.HOME) { saveState = true }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    }
-                                )
-                            }
-                        }
-
-                        // Subtle top fade when scrolled down
-                        val topFadeAlpha by animateFloatAsState(
-                            targetValue = if (drawerScrollState.canScrollBackward) 1f else 0f,
-                            label = "drawerTopFade"
-                        )
-                        if (topFadeAlpha > 0.01f) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .then(if (isExpanded) Modifier.width(204.dp) else Modifier.width(48.dp))
-                                    .height(22.dp)
-                                    .graphicsLayer { alpha = topFadeAlpha }
-                                    .background(
-                                        Brush.verticalGradient(
-                                            colors = listOf(KeyifTvColors.Surface, Color.Transparent)
-                                        )
-                                    )
-                            )
-                        }
-
-                        // Bottom fade gradient when more items exist below
-                        val bottomFadeAlpha by animateFloatAsState(
-                            targetValue = if (drawerScrollState.canScrollForward) 1f else 0f,
-                            label = "drawerBottomFade"
-                        )
-                        if (bottomFadeAlpha > 0.01f) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .then(if (isExpanded) Modifier.width(204.dp) else Modifier.width(48.dp))
-                                    .height(36.dp)
-                                    .graphicsLayer { alpha = bottomFadeAlpha }
-                                    .background(
-                                        Brush.verticalGradient(
-                                            colors = listOf(Color.Transparent, KeyifTvColors.Surface)
-                                        )
-                                    )
-                            )
-                        }
-
-                        // Thin vertical scrollbar when menu overflows vertically
-                        if (maxScroll > 0) {
-                            val totalContentPx = viewportHeightPx + maxScroll.toFloat()
-                            val minThumbPx = with(density) { 28.dp.toPx() }
-                            val thumbHeightPx = ((viewportHeightPx / totalContentPx) * viewportHeightPx)
-                                .coerceIn(minThumbPx, viewportHeightPx)
-                            val scrollFraction = (drawerScrollState.value.toFloat() / maxScroll.toFloat())
-                                .coerceIn(0f, 1f)
-                            val thumbOffsetPx = scrollFraction * (viewportHeightPx - thumbHeightPx)
-                            val thumbHeightDp = with(density) { thumbHeightPx.toDp() }
-
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .fillMaxHeight()
-                                    .width(3.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(KeyifTvColors.HairlineBorder.copy(alpha = 0.45f))
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .offset { IntOffset(0, thumbOffsetPx.roundToInt()) }
-                                        .fillMaxWidth()
-                                        .height(thumbHeightDp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(KeyifTvColors.PrimaryAmber.copy(alpha = 0.78f))
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        ) {
-            movableNavHost(snapshot)
         }
     }
 }
