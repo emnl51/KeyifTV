@@ -432,4 +432,21 @@ data class RepoSourceEntity(
     }
 }
 
+@Entity(
+    tableName = "tmdb_response_cache",
+    indices = [Index("category"), Index("expiresAtMs")]
+)
+data class TmdbResponseCacheEntity(
+    @PrimaryKey val cacheKey: String,
+    val category: String,
+    val payloadJson: String,
+    val sizeBytes: Long,
+    val createdAtMs: Long,
+    val expiresAtMs: Long
+)
+
+data class CacheCategoryCount(
+    val category: String,
+    val count: Int
+)
 

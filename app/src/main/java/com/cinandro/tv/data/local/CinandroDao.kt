@@ -176,4 +176,25 @@ interface CinandroDao {
 
     @Query("UPDATE repo_sources SET customUrlTemplate = :template WHERE sourceId = :sourceId")
     suspend fun updateRepoSourceTemplate(sourceId: String, template: String)
+
+    @Query("SELECT * FROM tmdb_response_cache WHERE cacheKey = :cacheKey LIMIT 1")
+    suspend fun getCachedResponse(cacheKey: String): TmdbResponseCacheEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCachedResponse(entry: TmdbResponseCacheEntity)
+
+    @Query("DELETE FROM tmdb_response_cache WHERE expiresAtMs < :nowMs")
+    suspend fun deleteExpiredCachedResponses(nowMs: Long)
+
+    @Query("DELETE FROM tmdb_response_cache")
+    suspend fun clearAllCachedResponses()
+
+    @Query("SELECT COUNT(*) FROM tmdb_response_cache")
+    suspend fun getCachedResponseCount(): Int
+
+    @Query("SELECT COALESCE(SUM(sizeBytes), 0) FROM tmdb_response_cache")
+    suspend fun getCachedResponseTotalBytes(): Long
+
+    @Query("SELECT category, COUNT(*) AS count FROM tmdb_response_cache GROUP BY category")
+    suspend fun getCachedResponseCategoryCounts(): List<CacheCategoryCount>
 }

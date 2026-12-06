@@ -210,7 +210,7 @@ fun HomeScreen(
             onRefresh = {
                 scope.launch {
                     isCalendarLoading = true
-                    val (tv, mv) = repository.loadCalendarEntries(snapshot)
+                    val (tv, mv) = repository.loadCalendarEntries(snapshot, forceRefresh = true)
                     tvCalendarEntries = tv
                     movieCalendarEntries = mv
                     isCalendarLoading = false

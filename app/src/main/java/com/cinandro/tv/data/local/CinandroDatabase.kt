@@ -18,9 +18,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FeedbackEntity::class,
         EpisodeHistoryEntity::class,
         SourceRepositoryEntity::class,
-        RepoSourceEntity::class
+        RepoSourceEntity::class,
+        TmdbResponseCacheEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class CinandroDatabase : RoomDatabase() {
@@ -107,6 +108,26 @@ abstract class CinandroDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `tmdb_response_cache` (
+                        `cacheKey` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `payloadJson` TEXT NOT NULL,
+                        `sizeBytes` INTEGER NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        `expiresAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`cacheKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_tmdb_response_cache_category` ON `tmdb_response_cache` (`category`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_tmdb_response_cache_expiresAtMs` ON `tmdb_response_cache` (`expiresAtMs`)")
+            }
+        }
+
         fun getInstance(context: Context): CinandroDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -114,7 +135,7 @@ abstract class CinandroDatabase : RoomDatabase() {
                     CinandroDatabase::class.java,
                     "cinandro_tv_offline.db"
                 )
-                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

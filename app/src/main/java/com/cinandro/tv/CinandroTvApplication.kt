@@ -1,7 +1,11 @@
 package com.cinandro.tv
 
 import android.app.Application
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
 import com.cinandro.tv.data.local.CinandroDatabase
+import com.cinandro.tv.data.local.ImageCacheManager
 import com.cinandro.tv.data.local.UserPreferencesRepository
 import com.cinandro.tv.data.remote.CinandroAiClient
 import com.cinandro.tv.data.remote.CloudStreamRepoClient
@@ -33,16 +37,21 @@ class AppContainer(application: Application) {
     }
 }
 
-class CinandroTvApplication : Application() {
+class CinandroTvApplication : Application(), SingletonImageLoader.Factory {
     lateinit var container: AppContainer
         private set
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    override fun newImageLoader(context: PlatformContext): ImageLoader {
+        return ImageCacheManager.buildImageLoader(context)
+    }
+
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
         appScope.launch {
+            container.repository.pruneExpiredCache()
             container.repository.syncWithTmdbIfConfigured()
             container.repository.syncTmdbAccountData()
         }

@@ -403,14 +403,15 @@ fun CalendarScreen(
                             onClick = {
                                 scope.launch {
                                     isLoading = true
-                                    val (tv, mv) = repository.loadCalendarEntries(snapshot)
+                                    val (tv, mv) = repository.loadCalendarEntries(snapshot, forceRefresh = true)
                                     tvEntries = tv
                                     movieEntries = mv
                                     isLoading = false
                                 }
                             },
                             borderColor = CinandroColors.PrimaryAmber,
-                            focusedBorderColor = CinandroColors.PrimaryAmber
+                            focusedBorderColor = CinandroColors.PrimaryAmber,
+                            modifier = Modifier.testTag("calendar_refresh_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Refresh,

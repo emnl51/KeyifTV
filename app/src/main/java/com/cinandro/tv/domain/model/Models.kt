@@ -1,5 +1,8 @@
 package com.cinandro.tv.domain.model
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 enum class MediaType(val apiValue: String, val turkishLabel: String) {
     MOVIE("movie", "Film"),
     TV("tv", "Dizi");
@@ -10,6 +13,7 @@ enum class MediaType(val apiValue: String, val turkishLabel: String) {
     }
 }
 
+@Serializable
 enum class PersonRole(val labelTr: String) {
     DIRECTOR("Yönetmen"),
     WRITER("Senarist"),
@@ -86,6 +90,7 @@ enum class RecommendationPreset(val labelTr: String, val descriptionTr: String) 
     ACCLAIMED("Eleştirmen Seçkisi", "Yüksek oy ortalaması ve geniş izleyici onayına odaklanır.")
 }
 
+@Serializable
 data class MediaStreamSource(
     val id: String,
     val label: String,
@@ -93,6 +98,7 @@ data class MediaStreamSource(
     val url: String
 )
 
+@Serializable
 data class MediaCredit(
     val mediaId: Int,
     val mediaType: MediaType,
@@ -105,6 +111,7 @@ data class MediaCredit(
     val billingOrder: Int = 99
 )
 
+@Serializable
 data class PersonItem(
     val id: Int,
     val name: String,
@@ -115,6 +122,7 @@ data class PersonItem(
     val placeOfBirth: String? = null
 )
 
+@Serializable
 data class MediaItem(
     val id: Int,
     val mediaType: MediaType,
@@ -138,6 +146,7 @@ data class MediaItem(
     val releaseYear: Int get() = releaseDate.take(4).toIntOrNull() ?: 0
 }
 
+@Serializable
 data class MediaWithCredits(
     val media: MediaItem,
     val credits: List<MediaCredit>
@@ -444,6 +453,7 @@ data class RepoSourceItem(
         get() = effectiveTemplate.isNotBlank()
 }
 
+@Serializable
 data class MediaVideoItem(
     val id: String,
     val key: String,
@@ -453,6 +463,7 @@ data class MediaVideoItem(
     val official: Boolean
 )
 
+@Serializable
 data class TvSeasonSummary(
     val id: Int,
     val seasonNumber: Int,
@@ -463,6 +474,7 @@ data class TvSeasonSummary(
     val overview: String
 )
 
+@Serializable
 data class TvEpisodeItem(
     val id: Int,
     val seasonNumber: Int,
@@ -475,6 +487,7 @@ data class TvEpisodeItem(
     val voteAverage: Double
 )
 
+@Serializable
 data class MediaFullDetail(
     val media: MediaItem,
     val credits: List<MediaCredit>,
@@ -485,12 +498,14 @@ data class MediaFullDetail(
     val status: String = ""
 )
 
+@Serializable
 data class PersonCreditWork(
     val media: MediaItem,
     val rolesLabel: String,
     val characterOrJob: String
 )
 
+@Serializable
 data class PersonFullDetail(
     val person: PersonItem,
     val works: List<PersonCreditWork>
@@ -529,12 +544,14 @@ data class AiReviewSummary(
     val fromCache: Boolean = false
 )
 
+@Serializable
 enum class CalendarBucket {
     TODAY,
     UPCOMING,
     AIRED_OR_RECENT
 }
 
+@Serializable
 data class TvCalendarEntry(
     val showId: Int,
     val showTitle: String,
@@ -548,6 +565,7 @@ data class TvCalendarEntry(
     val sourceLabel: String
 )
 
+@Serializable
 data class MovieCalendarEntry(
     val movieId: Int,
     val title: String,
@@ -558,6 +576,7 @@ data class MovieCalendarEntry(
     val bucket: CalendarBucket
 )
 
+@Serializable
 data class HomeRailsBundle(
     val mediaType: MediaType,
     val trendingDay: List<MediaItem>,
@@ -625,4 +644,26 @@ data class LocalDatabaseStats(
     val watchedCount: Int,
     val watchlistCount: Int
 )
+
+data class ImageCacheStats(
+    val usedBytes: Long = 0L,
+    val maxBytes: Long = 512L * 1024L * 1024L,
+    val fileCount: Int = 0
+)
+
+data class TmdbDataCacheStats(
+    val totalRecords: Int = 0,
+    val totalBytes: Long = 0L,
+    val detailCount: Int = 0,
+    val personCount: Int = 0,
+    val seasonCount: Int = 0,
+    val homeAndCalendarCount: Int = 0,
+    val queryCount: Int = 0
+)
+
+data class AppCacheStats(
+    val imageCache: ImageCacheStats = ImageCacheStats(),
+    val tmdbDataCache: TmdbDataCacheStats = TmdbDataCacheStats()
+)
+
 

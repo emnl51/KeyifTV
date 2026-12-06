@@ -6,12 +6,16 @@
 package com.cinandro.tv.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -25,14 +29,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.cinandro.tv.data.repository.CinandroEngineSnapshot
 import com.cinandro.tv.data.repository.CinandroRepository
+import com.cinandro.tv.domain.model.AppCacheStats
 import com.cinandro.tv.domain.model.DiscoveryMode
 import com.cinandro.tv.domain.model.GenreCatalog
 import com.cinandro.tv.domain.model.LocalDatabaseStats
@@ -56,6 +64,7 @@ fun SettingsScreen(
     repository: CinandroRepository
 ) {
     val prefs = snapshot.preferences
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val tmdbAccountState = rememberTmdbAccountSettingsState()
@@ -63,6 +72,10 @@ fun SettingsScreen(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isSyncing by remember { mutableStateOf(false) }
     var dbStats by remember { mutableStateOf<LocalDatabaseStats?>(null) }
+    var appCacheStats by remember { mutableStateOf<AppCacheStats?>(null) }
+    var isClearingImageCache by remember { mutableStateOf(false) }
+    var isClearingDataCache by remember { mutableStateOf(false) }
+    var cacheStatusMessage by remember { mutableStateOf<String?>(null) }
     var repoInputDraft by remember { mutableStateOf("") }
     var isAddingRepo by remember { mutableStateOf(false) }
     var refreshingRepoId by remember { mutableStateOf<String?>(null) }
@@ -78,6 +91,7 @@ fun SettingsScreen(
         snapshot.episodeHistories.size
     ) {
         dbStats = repository.getLocalDatabaseStats()
+        appCacheStats = repository.getAppCacheStats(context)
     }
 
     LazyColumn(
@@ -573,6 +587,186 @@ fun SettingsScreen(
             }
         }
 
+        // Application Cache Space & Controls
+        item(key = "app_cache_management") {
+            val cache = appCacheStats ?: AppCacheStats()
+            val imgStats = cache.imageCache
+            val dataStats = cache.tmdbDataCache
+            val usedMb = imgStats.usedBytes / (1024.0 * 1024.0)
+            val maxMb = (imgStats.maxBytes / (1024L * 1024L)).coerceAtLeast(1L)
+            val usageRatio = (imgStats.usedBytes.toFloat() / imgStats.maxBytes.coerceAtLeast(1L).toFloat())
+                .coerceIn(0f, 1f)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(CinandroColors.Surface, RoundedCornerShape(16.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Uygulama Önbellek Alanı",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = CinandroColors.TextPrimary
+                    )
+                    Text(
+                        text = "Afiş görselleri 512 MB disk kotasında, TMDB yanıtları ise akıllı geçerlilik süresiyle (TTL) yerel önbellekte saklanır. Temizleme işlemleri izleme geçmişinizi ve puanlarınızı etkilemez.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = CinandroColors.TextSecondary
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRestorer(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // Image Cache Panel
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(CinandroColors.Background, RoundedCornerShape(12.dp))
+                            .border(1.dp, CinandroColors.HairlineBorder, RoundedCornerShape(12.dp))
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Afiş & Görsel Önbelleği",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = CinandroColors.TextPrimary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            Text(
+                                text = String.format(Locale.US, "%.1f MB / %d MB", usedMb, maxMb),
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = CinandroColors.PrimaryAmber
+                            )
+                            Text(
+                                text = "${imgStats.fileCount} görsel dosyası",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = CinandroColors.TextSecondary
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(CinandroColors.Surface)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(if (usageRatio > 0f) usageRatio.coerceAtLeast(0.02f) else 0f)
+                                    .fillMaxHeight()
+                                    .background(CinandroColors.PrimaryAmber)
+                            )
+                        }
+                        Text(
+                            text = "512 MB disk kotası · %25 RAM bellek önbelleği",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CinandroColors.TextSecondary
+                        )
+                        CinandroOutlinedButton(
+                            enabled = !isClearingImageCache && !isClearingDataCache,
+                            onClick = {
+                                scope.launch {
+                                    isClearingImageCache = true
+                                    cacheStatusMessage = null
+                                    appCacheStats = repository.clearImageCache(context)
+                                    isClearingImageCache = false
+                                    cacheStatusMessage = "Afiş ve görsel önbelleği temizlendi."
+                                }
+                            },
+                            borderColor = CinandroColors.PrimaryAmber,
+                            focusedBorderColor = CinandroColors.PrimaryAmber,
+                            modifier = Modifier.testTag("clear_image_cache_button")
+                        ) {
+                            Text(
+                                text = if (isClearingImageCache) "Temizleniyor..." else "Görsel Önbelleğini Temizle",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+
+                    // TMDB Data Cache Panel
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(CinandroColors.Background, RoundedCornerShape(12.dp))
+                            .border(1.dp, CinandroColors.HairlineBorder, RoundedCornerShape(12.dp))
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "TMDB Veri & İçerik Önbelleği",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = CinandroColors.TextPrimary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            Text(
+                                text = "${dataStats.totalRecords} kayıt",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = CinandroColors.PrimaryAmber
+                            )
+                            Text(
+                                text = formatCacheBytes(dataStats.totalBytes),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = CinandroColors.TextSecondary
+                            )
+                        }
+                        Text(
+                            text = "${dataStats.detailCount} detay · ${dataStats.personCount} kişi · ${dataStats.seasonCount} sezon · ${dataStats.homeAndCalendarCount} vitrin/takvim · ${dataStats.queryCount} sorgu",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = CinandroColors.TextPrimary
+                        )
+                        Text(
+                            text = "Geçerlilik: 24 sa detay/kişi/sezon · 6 sa vitrin/takvim · 2 sa arama/keşfet",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CinandroColors.TextSecondary
+                        )
+                        CinandroOutlinedButton(
+                            enabled = !isClearingDataCache && !isClearingImageCache,
+                            onClick = {
+                                scope.launch {
+                                    isClearingDataCache = true
+                                    cacheStatusMessage = null
+                                    appCacheStats = repository.clearTmdbDataCache(context)
+                                    isClearingDataCache = false
+                                    cacheStatusMessage = "TMDB veri önbelleği temizlendi; kişisel izleme geçmişiniz, puanlarınız ve listeniz korundu."
+                                }
+                            },
+                            borderColor = CinandroColors.PrimaryAmber,
+                            focusedBorderColor = CinandroColors.PrimaryAmber,
+                            modifier = Modifier.testTag("clear_tmdb_data_cache_button")
+                        ) {
+                            Text(
+                                text = if (isClearingDataCache) "Temizleniyor..." else "TMDB Veri Önbelleğini Temizle",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+
+                if (!cacheStatusMessage.isNullOrBlank()) {
+                    Text(
+                        text = cacheStatusMessage!!,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CinandroColors.PrimaryAmber
+                    )
+                }
+            }
+        }
+
         cloudStreamRepoSettingsItems(
             snapshot = snapshot,
             repository = repository,
@@ -629,6 +823,7 @@ fun SettingsScreen(
                                 }
                                 isSyncing = false
                                 dbStats = repository.getLocalDatabaseStats()
+                                appCacheStats = repository.getAppCacheStats(context)
                                 statusMessage = res.fold(
                                     onSuccess = { count ->
                                         if (accountSummary != null) {
@@ -691,6 +886,7 @@ fun SettingsScreen(
                             scope.launch {
                                 repository.resetLocalDatabase()
                                 dbStats = repository.getLocalDatabaseStats()
+                                appCacheStats = repository.getAppCacheStats(context)
                                 statusMessage = "Yerel izleme geçmişi, favoriler ve etkileşimler temizlendi."
                             }
                         },
@@ -797,4 +993,12 @@ private fun TvStepperSettingRow(
             }
         }
     }
+}
+
+private fun formatCacheBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    return String.format(Locale.US, "%.2f MB", mb)
 }

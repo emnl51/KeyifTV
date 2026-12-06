@@ -57,6 +57,10 @@ class CinandroAiClient {
 
     private val reviewSummaryCache = ConcurrentHashMap<String, AiReviewSummary>()
 
+    fun clearCache() {
+        reviewSummaryCache.clear()
+    }
+
     private val reviewSummarySchema = Schema.obj(
         properties = mapOf(
             "overallSummary" to Schema.string(

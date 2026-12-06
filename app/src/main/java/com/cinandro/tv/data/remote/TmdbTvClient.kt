@@ -399,6 +399,7 @@ private data class TmdbReviewsResponse(
     val results: List<TmdbReviewDto> = emptyList()
 )
 
+@Serializable
 data class TmdbReviewEntry(
     val author: String,
     val rating: Double?,

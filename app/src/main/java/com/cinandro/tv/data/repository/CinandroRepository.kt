@@ -1,23 +1,28 @@
 package com.cinandro.tv.data.repository
 
+import android.content.Context
 import com.cinandro.tv.data.local.CinandroDao
 import com.cinandro.tv.data.local.EpisodeHistoryEntity
 import com.cinandro.tv.data.local.FavoritePersonEntity
 import com.cinandro.tv.data.local.FeedbackEntity
+import com.cinandro.tv.data.local.ImageCacheManager
 import com.cinandro.tv.data.local.MediaEntity
 import com.cinandro.tv.data.local.MediaPersonCreditEntity
 import com.cinandro.tv.data.local.MediaWithCreditsRelation
 import com.cinandro.tv.data.local.PersonEntity
 import com.cinandro.tv.data.local.RepoSourceEntity
 import com.cinandro.tv.data.local.SourceRepositoryEntity
+import com.cinandro.tv.data.local.TmdbResponseCacheEntity
 import com.cinandro.tv.data.local.UserInteractionEntity
 import com.cinandro.tv.data.local.UserPreferencesRepository
 import com.cinandro.tv.data.remote.CinandroAiClient
 import com.cinandro.tv.data.remote.CloudStreamRepoClient
 import com.cinandro.tv.data.remote.RottenTomatoesClient
+import com.cinandro.tv.data.remote.TmdbReviewEntry
 import com.cinandro.tv.data.remote.TmdbTvClient
 import com.cinandro.tv.domain.model.AffinityRecommendation
 import com.cinandro.tv.domain.model.AiReviewSummary
+import com.cinandro.tv.domain.model.AppCacheStats
 import com.cinandro.tv.domain.model.BuiltUserProfile
 import com.cinandro.tv.domain.model.CinephilePersona
 import com.cinandro.tv.domain.model.DiscoverEvaluationResult
@@ -46,6 +51,7 @@ import com.cinandro.tv.domain.model.RottenTomatoesScores
 import com.cinandro.tv.domain.model.SourceRepository
 import com.cinandro.tv.domain.model.TmdbAccountSession
 import com.cinandro.tv.domain.model.TmdbAccountSyncSummary
+import com.cinandro.tv.domain.model.TmdbDataCacheStats
 import com.cinandro.tv.domain.model.TvCalendarEntry
 import com.cinandro.tv.domain.model.TvEpisodeItem
 import com.cinandro.tv.domain.model.UserMediaInteraction
@@ -53,7 +59,12 @@ import com.cinandro.tv.domain.model.UserPreferences
 import com.cinandro.tv.domain.recommendation.CandidateScorer
 import com.cinandro.tv.domain.recommendation.DiscoverRanker
 import com.cinandro.tv.domain.recommendation.TasteProfiler
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -70,6 +81,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 data class ContinueWatchingEntry(
     val media: MediaItem,
@@ -279,10 +293,141 @@ class CinandroRepository(
         }
     }
 
-    private val homeRailsCache = mutableMapOf<MediaType, HomeRailsBundle>()
+    private companion object {
+        const val TTL_24_HOURS_MS = 24L * 60L * 60L * 1000L
+        const val TTL_6_HOURS_MS = 6L * 60L * 60L * 1000L
+        const val TTL_2_HOURS_MS = 2L * 60L * 60L * 1000L
+        const val PRUNE_INTERVAL_MS = 15L * 60L * 1000L
+
+        const val CAT_DETAIL = "detail"
+        const val CAT_SEASON = "season"
+        const val CAT_PERSON = "person"
+        const val CAT_HOME_RAILS = "home_rails"
+        const val CAT_CALENDAR = "calendar"
+        const val CAT_CREDIT_RECS = "credit_recs"
+        const val CAT_REVIEWS = "reviews"
+        const val CAT_SEARCH = "search"
+        const val CAT_DISCOVER = "discover"
+    }
+
+    private data class CachedHomeRailsEntry(
+        val bundle: HomeRailsBundle,
+        val expiresAtMs: Long
+    )
+
+    @Serializable
+    private data class CachedCalendarPayload(
+        val tv: List<TvCalendarEntry>,
+        val movies: List<MovieCalendarEntry>
+    )
+
+    @Serializable
+    private data class CachedSearchPayload(
+        val media: List<MediaItem>,
+        val people: List<PersonItem>
+    )
+
+    @Serializable
+    private data class CachedDiscoverPayload(
+        val items: List<MediaWithCredits>
+    )
+
+    private val cacheJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    private val homeRailsCache = ConcurrentHashMap<MediaType, CachedHomeRailsEntry>()
+    private val inFlightRequests = ConcurrentHashMap<String, Deferred<Any?>>()
+    private val lastPrunedAtMs = AtomicLong(0L)
     private var cachedPersonaKey: String? = null
     private var cachedPersona: CinephilePersona? = null
     private var creditHydrationJob: Job? = null
+
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun <T> deduplicated(
+        dedupeKey: String,
+        block: suspend () -> T
+    ): T {
+        while (true) {
+            val existing = inFlightRequests[dedupeKey]
+            if (existing != null) {
+                return existing.await() as T
+            }
+            val created = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                block()
+            }
+            val prev = inFlightRequests.putIfAbsent(dedupeKey, created)
+            if (prev == null) {
+                try {
+                    return created.await()
+                } finally {
+                    inFlightRequests.remove(dedupeKey, created)
+                }
+            } else {
+                created.cancel()
+            }
+        }
+    }
+
+    private suspend inline fun <reified T> readCacheEntry(
+        cacheKey: String,
+        allowExpired: Boolean = false
+    ): T? {
+        val entity = dao.getCachedResponse(cacheKey) ?: return null
+        val now = System.currentTimeMillis()
+        if (!allowExpired && now >= entity.expiresAtMs) {
+            return null
+        }
+        return runCatching { cacheJson.decodeFromString<T>(entity.payloadJson) }.getOrNull()
+    }
+
+    private suspend inline fun <reified T> writeCacheEntry(
+        cacheKey: String,
+        category: String,
+        payload: T,
+        ttlMs: Long
+    ) {
+        val now = System.currentTimeMillis()
+        val json = cacheJson.encodeToString(payload)
+        val bytes = json.toByteArray(Charsets.UTF_8).size.toLong()
+        dao.upsertCachedResponse(
+            TmdbResponseCacheEntity(
+                cacheKey = cacheKey,
+                category = category,
+                payloadJson = json,
+                sizeBytes = bytes,
+                createdAtMs = now,
+                expiresAtMs = now + ttlMs
+            )
+        )
+        maybePruneExpiredCache(now)
+    }
+
+    private suspend fun maybePruneExpiredCache(nowMs: Long = System.currentTimeMillis()) {
+        val prev = lastPrunedAtMs.get()
+        if (nowMs - prev >= PRUNE_INTERVAL_MS && lastPrunedAtMs.compareAndSet(prev, nowMs)) {
+            runCatching { dao.deleteExpiredCachedResponses(nowMs) }
+        }
+    }
+
+    suspend fun pruneExpiredCache() = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        lastPrunedAtMs.set(now)
+        dao.deleteExpiredCachedResponses(now)
+    }
+
+    private fun filterHomeRails(bundle: HomeRailsBundle, prefs: UserPreferences): HomeRailsBundle =
+        HomeRailsBundle(
+            mediaType = bundle.mediaType,
+            trendingDay = bundle.trendingDay.filter { isMediaVisible(it, prefs) },
+            trendingWeek = bundle.trendingWeek.filter { isMediaVisible(it, prefs) },
+            popular = bundle.popular.filter { isMediaVisible(it, prefs) },
+            onAirOrNowPlaying = bundle.onAirOrNowPlaying.filter { isMediaVisible(it, prefs) },
+            topRated = bundle.topRated.filter { isMediaVisible(it, prefs) },
+            upcomingMovies = bundle.upcomingMovies.filter { isMediaVisible(it, prefs) },
+            isLive = bundle.isLive
+        )
 
     private fun isMediaVisible(media: MediaItem, prefs: UserPreferences): Boolean {
         if (media.adult || 10767 in media.genreIds) return false
@@ -300,124 +445,190 @@ class CinandroRepository(
         snapshot: CinandroEngineSnapshot,
         forceRefresh: Boolean = false
     ): HomeRailsBundle = withContext(Dispatchers.IO) {
-        val prefs = prefsRepo.preferencesFlow.first()
-        val cached = homeRailsCache[mediaType]
-        if (!forceRefresh && cached != null && cached.isLive) {
-            return@withContext HomeRailsBundle(
+        val cacheKey = "home_rails:${mediaType.apiValue}"
+        deduplicated("home_rails:${mediaType.apiValue}:$forceRefresh") {
+            val prefs = prefsRepo.preferencesFlow.first()
+            val now = System.currentTimeMillis()
+            if (!forceRefresh) {
+                val ramCached = homeRailsCache[mediaType]
+                if (ramCached != null && now < ramCached.expiresAtMs && ramCached.bundle.isLive) {
+                    return@deduplicated filterHomeRails(ramCached.bundle, prefs)
+                }
+                val diskCached = readCacheEntry<HomeRailsBundle>(cacheKey)
+                if (diskCached != null && diskCached.isLive) {
+                    homeRailsCache[mediaType] = CachedHomeRailsEntry(diskCached, now + TTL_6_HOURS_MS)
+                    return@deduplicated filterHomeRails(diskCached, prefs)
+                }
+            }
+
+            val apiKey = prefs.tmdbApiKey.trim()
+            if (apiKey.isNotEmpty()) {
+                val remote = runCatching { tmdbClient.fetchHomeRails(apiKey, mediaType) }.getOrNull()
+                if (remote != null && remote.isLive) {
+                    val fetchedAt = System.currentTimeMillis()
+                    val allMedia = (remote.trendingDay + remote.trendingWeek + remote.popular + remote.onAirOrNowPlaying + remote.topRated + remote.upcomingMovies)
+                        .distinctBy { it.mediaKey }
+                    if (allMedia.isNotEmpty()) {
+                        dao.insertMediaItems(allMedia.map { MediaEntity.fromDomain(it, fetchedAt) })
+                    }
+                    writeCacheEntry(cacheKey, CAT_HOME_RAILS, remote, TTL_6_HOURS_MS)
+                    homeRailsCache[mediaType] = CachedHomeRailsEntry(remote, fetchedAt + TTL_6_HOURS_MS)
+                    return@deduplicated filterHomeRails(remote, prefs)
+                }
+            }
+
+            val stale = readCacheEntry<HomeRailsBundle>(cacheKey, allowExpired = true)
+            if (stale != null && stale.isLive) {
+                return@deduplicated filterHomeRails(stale, prefs)
+            }
+
+            // Offline local catalog fallback
+            val pool = snapshot.catalog
+                .map { it.media }
+                .filter { it.mediaType == mediaType && isMediaVisible(it, prefs) }
+            HomeRailsBundle(
                 mediaType = mediaType,
-                trendingDay = cached.trendingDay.filter { isMediaVisible(it, prefs) },
-                trendingWeek = cached.trendingWeek.filter { isMediaVisible(it, prefs) },
-                popular = cached.popular.filter { isMediaVisible(it, prefs) },
-                onAirOrNowPlaying = cached.onAirOrNowPlaying.filter { isMediaVisible(it, prefs) },
-                topRated = cached.topRated.filter { isMediaVisible(it, prefs) },
-                upcomingMovies = cached.upcomingMovies.filter { isMediaVisible(it, prefs) },
-                isLive = true
+                trendingDay = pool.sortedByDescending { it.popularity }.take(12),
+                trendingWeek = pool.sortedByDescending { it.popularity * 0.7 + it.voteAverage * 4.0 }.take(12),
+                popular = pool.sortedByDescending { it.voteCount }.take(12),
+                onAirOrNowPlaying = pool.sortedByDescending { it.releaseYear }.take(12),
+                topRated = pool.sortedByDescending { it.voteAverage }.take(12),
+                upcomingMovies = if (mediaType == MediaType.MOVIE) pool.sortedByDescending { it.releaseDate }.take(10) else emptyList(),
+                isLive = false
             )
         }
-
-        val apiKey = prefs.tmdbApiKey.trim()
-        if (apiKey.isNotEmpty()) {
-            val remote = runCatching { tmdbClient.fetchHomeRails(apiKey, mediaType) }.getOrNull()
-            if (remote != null && remote.isLive) {
-                val now = System.currentTimeMillis()
-                val allMedia = (remote.trendingDay + remote.trendingWeek + remote.popular + remote.onAirOrNowPlaying + remote.topRated + remote.upcomingMovies)
-                    .distinctBy { it.mediaKey }
-                if (allMedia.isNotEmpty()) {
-                    dao.insertMediaItems(allMedia.map { MediaEntity.fromDomain(it, now) })
-                }
-                homeRailsCache[mediaType] = remote
-                return@withContext HomeRailsBundle(
-                    mediaType = mediaType,
-                    trendingDay = remote.trendingDay.filter { isMediaVisible(it, prefs) },
-                    trendingWeek = remote.trendingWeek.filter { isMediaVisible(it, prefs) },
-                    popular = remote.popular.filter { isMediaVisible(it, prefs) },
-                    onAirOrNowPlaying = remote.onAirOrNowPlaying.filter { isMediaVisible(it, prefs) },
-                    topRated = remote.topRated.filter { isMediaVisible(it, prefs) },
-                    upcomingMovies = remote.upcomingMovies.filter { isMediaVisible(it, prefs) },
-                    isLive = true
-                )
-            }
-        }
-
-        // Offline local catalog fallback
-        val pool = snapshot.catalog
-            .map { it.media }
-            .filter { it.mediaType == mediaType && isMediaVisible(it, prefs) }
-        HomeRailsBundle(
-            mediaType = mediaType,
-            trendingDay = pool.sortedByDescending { it.popularity }.take(12),
-            trendingWeek = pool.sortedByDescending { it.popularity * 0.7 + it.voteAverage * 4.0 }.take(12),
-            popular = pool.sortedByDescending { it.voteCount }.take(12),
-            onAirOrNowPlaying = pool.sortedByDescending { it.releaseYear }.take(12),
-            topRated = pool.sortedByDescending { it.voteAverage }.take(12),
-            upcomingMovies = if (mediaType == MediaType.MOVIE) pool.sortedByDescending { it.releaseDate }.take(10) else emptyList(),
-            isLive = false
-        )
     }
 
-    suspend fun searchPeopleLive(query: String): List<PersonItem> = withContext(Dispatchers.IO) {
+    suspend fun searchPeopleLive(
+        query: String,
+        forceRefresh: Boolean = false
+    ): List<PersonItem> = withContext(Dispatchers.IO) {
         val q = query.trim()
         if (q.length < 2) return@withContext emptyList()
-        val apiKey = prefsRepo.preferencesFlow.first().tmdbApiKey.trim()
-        if (apiKey.isNotEmpty()) {
-            val remote = tmdbClient.searchPeopleOnly(apiKey, q)
-            if (remote.isNotEmpty()) {
-                dao.insertPeople(remote.map { PersonEntity.fromDomain(it) })
-                return@withContext remote
+        val cacheKey = "search:people:${q.lowercase(Locale.ROOT)}"
+        deduplicated("search_people:$cacheKey:$forceRefresh") {
+            if (!forceRefresh) {
+                readCacheEntry<List<PersonItem>>(cacheKey)?.let { return@deduplicated it }
             }
+            val apiKey = prefsRepo.preferencesFlow.first().tmdbApiKey.trim()
+            if (apiKey.isNotEmpty()) {
+                val remote = runCatching { tmdbClient.searchPeopleOnly(apiKey, q) }.getOrNull()
+                if (remote != null) {
+                    if (remote.isNotEmpty()) {
+                        dao.insertPeople(remote.map { PersonEntity.fromDomain(it) })
+                    }
+                    writeCacheEntry(cacheKey, CAT_SEARCH, remote, TTL_2_HOURS_MS)
+                    return@deduplicated remote
+                }
+            }
+            readCacheEntry<List<PersonItem>>(cacheKey, allowExpired = true)
+                ?: dao.searchPeople(q).map { it.toDomain() }
         }
-        dao.searchPeople(q).map { it.toDomain() }
     }
+
+    private fun buildDiscoverSignature(
+        filter: DiscoverFilterState,
+        page: Int,
+        effectiveMinVotes: Int,
+        effectiveMinRating: Float
+    ): String = listOf(
+        filter.mediaTypeFilter?.apiValue ?: "all",
+        filter.selectedGenreId?.toString() ?: "none",
+        filter.selectedPeopleIds.sorted().joinToString(","),
+        filter.sortOption.name,
+        filter.eraOption.name,
+        effectiveMinRating.toString(),
+        effectiveMinVotes.toString(),
+        filter.languageCode.orEmpty().lowercase(Locale.ROOT),
+        page.toString()
+    ).joinToString("|")
 
     suspend fun fetchLiveDiscover(
         filter: DiscoverFilterState,
-        page: Int = 1
+        page: Int = 1,
+        forceRefresh: Boolean = false
     ): Result<Int> = withContext(Dispatchers.IO) {
         val prefs = prefsRepo.preferencesFlow.first()
-        val apiKey = prefs.tmdbApiKey.trim()
-        if (apiKey.isEmpty()) {
-            return@withContext Result.failure(IllegalStateException("TMDB API anahtarı tanımlı değil"))
-        }
+        val effectiveMinVotes = maxOf(filter.minVotes, prefs.minVoteCount.coerceAtLeast(50))
+        val effectiveMinRating = maxOf(filter.minRating, 0f)
+        val signature = buildDiscoverSignature(filter, page, effectiveMinVotes, effectiveMinRating)
+        val cacheKey = "discover:${buildStableId(signature)}"
+
         runCatching {
-            val targets = when (filter.mediaTypeFilter) {
-                MediaType.MOVIE -> listOf(MediaType.MOVIE)
-                MediaType.TV -> listOf(MediaType.TV)
-                null -> listOf(MediaType.MOVIE, MediaType.TV)
+            deduplicated("discover:$cacheKey:$forceRefresh") {
+                if (!forceRefresh) {
+                    readCacheEntry<CachedDiscoverPayload>(cacheKey)?.let { cached ->
+                        return@deduplicated cached.items.size
+                    }
+                }
+
+                val apiKey = prefs.tmdbApiKey.trim()
+                if (apiKey.isEmpty()) {
+                    val stale = readCacheEntry<CachedDiscoverPayload>(cacheKey, allowExpired = true)
+                    if (stale != null) {
+                        return@deduplicated stale.items.size
+                    }
+                    throw IllegalStateException("TMDB API anahtarı tanımlı değil")
+                }
+
+                try {
+                    val targets = when (filter.mediaTypeFilter) {
+                        MediaType.MOVIE -> listOf(MediaType.MOVIE)
+                        MediaType.TV -> listOf(MediaType.TV)
+                        null -> listOf(MediaType.MOVIE, MediaType.TV)
+                    }
+                    val selectedGenres = setOfNotNull(filter.selectedGenreId)
+                    val collected = mutableListOf<MediaWithCredits>()
+                    for (t in targets) {
+                        val fetched = tmdbClient.fetchDiscover(
+                            apiKey = apiKey,
+                            mediaType = t,
+                            genreIds = selectedGenres,
+                            personIds = filter.selectedPeopleIds,
+                            sortOption = filter.sortOption,
+                            page = page,
+                            yearFrom = filter.eraOption.yearFrom,
+                            yearTo = filter.eraOption.yearTo,
+                            minRating = effectiveMinRating,
+                            minVotes = effectiveMinVotes,
+                            languageCode = filter.languageCode
+                        )
+                        cacheMediaWithCredits(fetched, emptyList())
+                        collected += fetched
+                    }
+                    writeCacheEntry(cacheKey, CAT_DISCOVER, CachedDiscoverPayload(collected), TTL_2_HOURS_MS)
+                    collected.size
+                } catch (t: Throwable) {
+                    if (t is kotlinx.coroutines.CancellationException) throw t
+                    val stale = readCacheEntry<CachedDiscoverPayload>(cacheKey, allowExpired = true)
+                    if (stale != null) {
+                        stale.items.size
+                    } else {
+                        throw t
+                    }
+                }
             }
-            val selectedGenres = setOfNotNull(filter.selectedGenreId)
-            val effectiveMinVotes = maxOf(filter.minVotes, prefs.minVoteCount.coerceAtLeast(50))
-            val effectiveMinRating = maxOf(filter.minRating, 0f)
-            var totalAdded = 0
-            for (t in targets) {
-                val fetched = tmdbClient.fetchDiscover(
-                    apiKey = apiKey,
-                    mediaType = t,
-                    genreIds = selectedGenres,
-                    personIds = filter.selectedPeopleIds,
-                    sortOption = filter.sortOption,
-                    page = page,
-                    yearFrom = filter.eraOption.yearFrom,
-                    yearTo = filter.eraOption.yearTo,
-                    minRating = effectiveMinRating,
-                    minVotes = effectiveMinVotes,
-                    languageCode = filter.languageCode
-                )
-                cacheMediaWithCredits(fetched, emptyList())
-                totalAdded += fetched.size
-            }
-            totalAdded
         }
     }
 
-    suspend fun searchUnified(query: String): Pair<List<MediaItem>, List<PersonItem>> =
-        withContext(Dispatchers.IO) {
-            val q = query.trim()
-            if (q.isEmpty()) return@withContext emptyList<MediaItem>() to emptyList()
+    suspend fun searchUnified(
+        query: String,
+        forceRefresh: Boolean = false
+    ): Pair<List<MediaItem>, List<PersonItem>> = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        if (q.isEmpty()) return@withContext emptyList<MediaItem>() to emptyList()
+        val cacheKey = "search:multi:${q.lowercase(Locale.ROOT)}"
+        deduplicated("search_multi:$cacheKey:$forceRefresh") {
+            if (!forceRefresh) {
+                readCacheEntry<CachedSearchPayload>(cacheKey)?.let { cached ->
+                    return@deduplicated cached.media to cached.people
+                }
+            }
             val prefs = prefsRepo.preferencesFlow.first()
             val apiKey = prefs.tmdbApiKey.trim()
             if (apiKey.isNotEmpty()) {
                 val remote = runCatching { tmdbClient.searchMulti(apiKey, q) }.getOrNull()
-                if (remote != null && (remote.first.isNotEmpty() || remote.second.isNotEmpty())) {
+                if (remote != null) {
                     val now = System.currentTimeMillis()
                     if (remote.first.isNotEmpty()) {
                         dao.insertMediaItems(remote.first.map { MediaEntity.fromDomain(it, now) })
@@ -425,96 +636,140 @@ class CinandroRepository(
                     if (remote.second.isNotEmpty()) {
                         dao.insertPeople(remote.second.map { PersonEntity.fromDomain(it) })
                     }
-                    return@withContext remote
+                    writeCacheEntry(
+                        cacheKey,
+                        CAT_SEARCH,
+                        CachedSearchPayload(remote.first, remote.second),
+                        TTL_2_HOURS_MS
+                    )
+                    return@deduplicated remote
                 }
+            }
+            readCacheEntry<CachedSearchPayload>(cacheKey, allowExpired = true)?.let { stale ->
+                return@deduplicated stale.media to stale.people
             }
             searchLocal(q)
         }
+    }
 
     suspend fun loadMediaFullDetail(
         mediaId: Int,
-        mediaType: MediaType
+        mediaType: MediaType,
+        forceRefresh: Boolean = false
     ): MediaFullDetail? = withContext(Dispatchers.IO) {
-        val prefs = prefsRepo.preferencesFlow.first()
-        val apiKey = prefs.tmdbApiKey.trim()
-        if (apiKey.isNotEmpty()) {
-            val remote = runCatching {
-                tmdbClient.fetchMediaFullDetail(apiKey, mediaId, mediaType)
-            }.getOrNull()
-            if (remote != null) {
-                val now = System.currentTimeMillis()
-                val allMediaToCache = (listOf(remote.media) + remote.relatedMedia).distinctBy { it.mediaKey }
-                dao.insertMediaItems(allMediaToCache.map { MediaEntity.fromDomain(it, now) })
-                if (remote.credits.isNotEmpty()) {
-                    dao.insertCredits(remote.credits.map { MediaPersonCreditEntity.fromDomain(it) })
-                    dao.insertPeople(
-                        remote.credits.distinctBy { it.personId }.map {
-                            PersonEntity(
-                                id = it.personId,
-                                name = it.personName,
-                                knownForDepartment = it.jobTitle,
-                                profilePath = it.profilePath,
-                                biography = "",
-                                birthDate = null,
-                                placeOfBirth = null
-                            )
-                        }
-                    )
-                }
-                return@withContext remote
+        val cacheKey = "detail:${mediaType.apiValue}:$mediaId"
+        deduplicated("$cacheKey:$forceRefresh") {
+            if (!forceRefresh) {
+                readCacheEntry<MediaFullDetail>(cacheKey)?.let { return@deduplicated it }
             }
+            val prefs = prefsRepo.preferencesFlow.first()
+            val apiKey = prefs.tmdbApiKey.trim()
+            if (apiKey.isNotEmpty()) {
+                val remote = runCatching {
+                    tmdbClient.fetchMediaFullDetail(apiKey, mediaId, mediaType)
+                }.getOrNull()
+                if (remote != null) {
+                    val now = System.currentTimeMillis()
+                    val allMediaToCache = (listOf(remote.media) + remote.relatedMedia).distinctBy { it.mediaKey }
+                    dao.insertMediaItems(allMediaToCache.map { MediaEntity.fromDomain(it, now) })
+                    if (remote.credits.isNotEmpty()) {
+                        dao.insertCredits(remote.credits.map { MediaPersonCreditEntity.fromDomain(it) })
+                        dao.insertPeople(
+                            remote.credits.distinctBy { it.personId }.map {
+                                PersonEntity(
+                                    id = it.personId,
+                                    name = it.personName,
+                                    knownForDepartment = it.jobTitle,
+                                    profilePath = it.profilePath,
+                                    biography = "",
+                                    birthDate = null,
+                                    placeOfBirth = null
+                                )
+                            }
+                        )
+                    }
+                    writeCacheEntry(cacheKey, CAT_DETAIL, remote, TTL_24_HOURS_MS)
+                    return@deduplicated remote
+                }
+            }
+            readCacheEntry<MediaFullDetail>(cacheKey, allowExpired = true)?.let { return@deduplicated it }
+            val mediaKey = "${mediaType.apiValue}_$mediaId"
+            val local = dao.observeMediaWithCredits(mediaKey).first()?.toDomain() ?: return@deduplicated null
+            MediaFullDetail(
+                media = local.media,
+                credits = local.credits
+            )
         }
-        val mediaKey = "${mediaType.apiValue}_$mediaId"
-        val local = dao.observeMediaWithCredits(mediaKey).first()?.toDomain() ?: return@withContext null
-        MediaFullDetail(
-            media = local.media,
-            credits = local.credits
-        )
     }
 
     suspend fun loadTvSeasonEpisodes(
         tvId: Int,
-        seasonNumber: Int
+        seasonNumber: Int,
+        forceRefresh: Boolean = false
     ): List<TvEpisodeItem> = withContext(Dispatchers.IO) {
-        val apiKey = prefsRepo.preferencesFlow.first().tmdbApiKey.trim()
-        if (apiKey.isEmpty()) return@withContext emptyList()
-        runCatching { tmdbClient.fetchTvSeasonEpisodes(apiKey, tvId, seasonNumber) }
-            .getOrDefault(emptyList())
+        val cacheKey = "season:$tvId:$seasonNumber"
+        deduplicated("$cacheKey:$forceRefresh") {
+            if (!forceRefresh) {
+                readCacheEntry<List<TvEpisodeItem>>(cacheKey)?.let { return@deduplicated it }
+            }
+            val apiKey = prefsRepo.preferencesFlow.first().tmdbApiKey.trim()
+            if (apiKey.isNotEmpty()) {
+                val remote = runCatching {
+                    tmdbClient.fetchTvSeasonEpisodes(apiKey, tvId, seasonNumber)
+                }.getOrNull()
+                if (remote != null) {
+                    if (remote.isNotEmpty()) {
+                        writeCacheEntry(cacheKey, CAT_SEASON, remote, TTL_24_HOURS_MS)
+                    }
+                    return@deduplicated remote
+                }
+            }
+            readCacheEntry<List<TvEpisodeItem>>(cacheKey, allowExpired = true).orEmpty()
+        }
     }
 
-    suspend fun loadPersonFullDetail(personId: Int): PersonFullDetail? = withContext(Dispatchers.IO) {
-        val apiKey = prefsRepo.preferencesFlow.first().tmdbApiKey.trim()
-        if (apiKey.isNotEmpty()) {
-            val remote = runCatching { tmdbClient.fetchPersonFullDetail(apiKey, personId) }.getOrNull()
-            if (remote != null) {
-                dao.insertPeople(listOf(PersonEntity.fromDomain(remote.person)))
-                val now = System.currentTimeMillis()
-                if (remote.works.isNotEmpty()) {
-                    dao.insertMediaItems(remote.works.map { MediaEntity.fromDomain(it.media, now) })
-                }
-                return@withContext remote
+    suspend fun loadPersonFullDetail(
+        personId: Int,
+        forceRefresh: Boolean = false
+    ): PersonFullDetail? = withContext(Dispatchers.IO) {
+        val cacheKey = "person:$personId"
+        deduplicated("$cacheKey:$forceRefresh") {
+            if (!forceRefresh) {
+                readCacheEntry<PersonFullDetail>(cacheKey)?.let { return@deduplicated it }
             }
+            val apiKey = prefsRepo.preferencesFlow.first().tmdbApiKey.trim()
+            if (apiKey.isNotEmpty()) {
+                val remote = runCatching { tmdbClient.fetchPersonFullDetail(apiKey, personId) }.getOrNull()
+                if (remote != null) {
+                    dao.insertPeople(listOf(PersonEntity.fromDomain(remote.person)))
+                    val now = System.currentTimeMillis()
+                    if (remote.works.isNotEmpty()) {
+                        dao.insertMediaItems(remote.works.map { MediaEntity.fromDomain(it.media, now) })
+                    }
+                    writeCacheEntry(cacheKey, CAT_PERSON, remote, TTL_24_HOURS_MS)
+                    return@deduplicated remote
+                }
+            }
+            readCacheEntry<PersonFullDetail>(cacheKey, allowExpired = true)?.let { return@deduplicated it }
+            val localPerson = dao.observePersonById(personId).first()?.toDomain() ?: return@deduplicated null
+            val catalog = dao.observeAllMediaWithCredits().first().map { it.toDomain() }
+            val works = catalog.mapNotNull { entry ->
+                val matched = entry.credits.filter { it.personId == personId }
+                if (matched.isEmpty()) return@mapNotNull null
+                PersonCreditWork(
+                    media = entry.media,
+                    rolesLabel = matched.map { it.role.labelTr }.distinct().joinToString(" & "),
+                    characterOrJob = matched.first().characterName ?: matched.first().jobTitle
+                )
+            }
+            PersonFullDetail(person = localPerson, works = works)
         }
-        val localPerson = dao.observePersonById(personId).first()?.toDomain() ?: return@withContext null
-        val catalog = dao.observeAllMediaWithCredits().first().map { it.toDomain() }
-        val works = catalog.mapNotNull { entry ->
-            val matched = entry.credits.filter { it.personId == personId }
-            if (matched.isEmpty()) return@mapNotNull null
-            PersonCreditWork(
-                media = entry.media,
-                rolesLabel = matched.map { it.role.labelTr }.distinct().joinToString(" & "),
-                characterOrJob = matched.first().characterName ?: matched.first().jobTitle
-            )
-        }
-        PersonFullDetail(person = localPerson, works = works)
     }
 
     suspend fun loadCalendarEntries(
-        snapshot: CinandroEngineSnapshot
+        snapshot: CinandroEngineSnapshot,
+        forceRefresh: Boolean = false
     ): Pair<List<TvCalendarEntry>, List<MovieCalendarEntry>> = withContext(Dispatchers.IO) {
-        val apiKey = prefsRepo.preferencesFlow.first().tmdbApiKey.trim()
-        if (apiKey.isEmpty()) return@withContext emptyList<TvCalendarEntry>() to emptyList()
-
         val trackedTv = linkedMapOf<Int, String>()
         val trackedMovieIds = mutableListOf<Int>()
         for (inter in snapshot.interactions) {
@@ -535,9 +790,48 @@ class CinandroRepository(
             }
         }
 
-        runCatching {
-            tmdbClient.fetchCalendarEntries(apiKey, trackedTv, trackedMovieIds)
-        }.getOrDefault(emptyList<TvCalendarEntry>() to emptyList())
+        if (trackedTv.isEmpty() && trackedMovieIds.isEmpty()) {
+            return@withContext emptyList<TvCalendarEntry>() to emptyList()
+        }
+
+        val signatureRaw = buildString {
+            append(trackedTv.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value}" })
+            append("|")
+            append(trackedMovieIds.distinct().sorted().joinToString(","))
+        }
+        val cacheKey = "calendar:${buildStableId(signatureRaw)}"
+
+        deduplicated("$cacheKey:$forceRefresh") {
+            if (!forceRefresh) {
+                readCacheEntry<CachedCalendarPayload>(cacheKey)?.let { cached ->
+                    return@deduplicated cached.tv to cached.movies
+                }
+            }
+
+            val apiKey = prefsRepo.preferencesFlow.first().tmdbApiKey.trim()
+            if (apiKey.isEmpty()) {
+                return@deduplicated readCacheEntry<CachedCalendarPayload>(cacheKey, allowExpired = true)
+                    ?.let { it.tv to it.movies }
+                    ?: (emptyList<TvCalendarEntry>() to emptyList())
+            }
+
+            val remote = runCatching {
+                tmdbClient.fetchCalendarEntries(apiKey, trackedTv, trackedMovieIds)
+            }.getOrNull()
+            if (remote != null) {
+                writeCacheEntry(
+                    cacheKey,
+                    CAT_CALENDAR,
+                    CachedCalendarPayload(remote.first, remote.second),
+                    TTL_6_HOURS_MS
+                )
+                return@deduplicated remote
+            }
+
+            readCacheEntry<CachedCalendarPayload>(cacheKey, allowExpired = true)
+                ?.let { it.tv to it.movies }
+                ?: (emptyList<TvCalendarEntry>() to emptyList())
+        }
     }
 
     fun observeEpisodeHistoriesForMedia(mediaKey: String): Flow<List<EpisodeWatchHistory>> =
@@ -860,29 +1154,49 @@ class CinandroRepository(
         mediaId: Int,
         mediaType: MediaType,
         credits: List<MediaCredit>,
-        snapshot: CinandroEngineSnapshot
+        snapshot: CinandroEngineSnapshot,
+        forceRefresh: Boolean = false
     ): List<MediaItem> = withContext(Dispatchers.IO) {
         val prefs = prefsRepo.preferencesFlow.first()
-        val apiKey = prefs.tmdbApiKey.trim()
-        if (apiKey.isNotEmpty() && credits.isNotEmpty()) {
-            val remote = tmdbClient.fetchDetailCreditRecommendations(apiKey, mediaId, mediaType, credits)
-                .filter { isMediaVisible(it, prefs) }
-            if (remote.isNotEmpty()) {
-                val now = System.currentTimeMillis()
-                dao.insertMediaItems(remote.map { MediaEntity.fromDomain(it, now) })
-                return@withContext remote
+        val seedSignature = credits.take(6).joinToString(",") { it.personId.toString() }
+        val cacheKey = "credit_recs:${mediaType.apiValue}:$mediaId:${buildStableId(seedSignature)}"
+
+        deduplicated("$cacheKey:$forceRefresh") {
+            if (!forceRefresh) {
+                readCacheEntry<List<MediaItem>>(cacheKey)?.let { cached ->
+                    return@deduplicated cached.filter { isMediaVisible(it, prefs) }
+                }
             }
+
+            val apiKey = prefs.tmdbApiKey.trim()
+            if (apiKey.isNotEmpty() && credits.isNotEmpty()) {
+                val remote = runCatching {
+                    tmdbClient.fetchDetailCreditRecommendations(apiKey, mediaId, mediaType, credits)
+                }.getOrNull()
+                if (!remote.isNullOrEmpty()) {
+                    val now = System.currentTimeMillis()
+                    dao.insertMediaItems(remote.map { MediaEntity.fromDomain(it, now) })
+                    writeCacheEntry(cacheKey, CAT_CREDIT_RECS, remote, TTL_24_HOURS_MS)
+                    return@deduplicated remote.filter { isMediaVisible(it, prefs) }
+                }
+            }
+
+            readCacheEntry<List<MediaItem>>(cacheKey, allowExpired = true)
+                ?.filter { isMediaVisible(it, prefs) }
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { return@deduplicated it }
+
+            val personIds = credits.take(6).map { it.personId }.toSet()
+            snapshot.catalog
+                .filter { entry ->
+                    !(entry.media.id == mediaId && entry.media.mediaType == mediaType) &&
+                        isMediaVisible(entry.media, prefs) &&
+                        entry.credits.any { it.personId in personIds }
+                }
+                .map { it.media }
+                .sortedByDescending { it.voteAverage }
+                .take(12)
         }
-        val personIds = credits.take(6).map { it.personId }.toSet()
-        snapshot.catalog
-            .filter { entry ->
-                !(entry.media.id == mediaId && entry.media.mediaType == mediaType) &&
-                    isMediaVisible(entry.media, prefs) &&
-                    entry.credits.any { it.personId in personIds }
-            }
-            .map { it.media }
-            .sortedByDescending { it.voteAverage }
-            .take(12)
     }
 
     suspend fun loadRottenTomatoes(media: MediaItem): Result<RottenTomatoesScores> =
@@ -966,14 +1280,27 @@ class CinandroRepository(
                 ?.map { it.toDomain() }
                 .orEmpty()
         }
-        val reviews = if (prefs.tmdbApiKey.isNotBlank()) {
-            tmdbClient.fetchMediaReviews(
-                apiKey = prefs.tmdbApiKey,
-                mediaId = media.id,
-                mediaType = media.mediaType
-            )
+        val reviewsCacheKey = "reviews:${media.mediaType.apiValue}:${media.id}"
+        val reviews = if (!forceRefresh) {
+            readCacheEntry<List<TmdbReviewEntry>>(reviewsCacheKey)
         } else {
-            emptyList()
+            null
+        } ?: if (prefs.tmdbApiKey.isNotBlank()) {
+            val fetched = runCatching {
+                tmdbClient.fetchMediaReviews(
+                    apiKey = prefs.tmdbApiKey,
+                    mediaId = media.id,
+                    mediaType = media.mediaType
+                )
+            }.getOrNull()
+            if (fetched != null) {
+                writeCacheEntry(reviewsCacheKey, CAT_REVIEWS, fetched, TTL_24_HOURS_MS)
+                fetched
+            } else {
+                readCacheEntry<List<TmdbReviewEntry>>(reviewsCacheKey, allowExpired = true).orEmpty()
+            }
+        } else {
+            readCacheEntry<List<TmdbReviewEntry>>(reviewsCacheKey, allowExpired = true).orEmpty()
         }
         aiClient.fetchReviewSummary(
             media = media,
@@ -1227,6 +1554,44 @@ class CinandroRepository(
             watchedCount = dao.getWatchedCount(),
             watchlistCount = dao.getWatchlistCount()
         )
+    }
+
+    suspend fun getAppCacheStats(context: Context): AppCacheStats = withContext(Dispatchers.IO) {
+        val imageStats = ImageCacheManager.getStats(context)
+        val totalRecords = dao.getCachedResponseCount()
+        val totalBytes = dao.getCachedResponseTotalBytes()
+        val countsByCategory = dao.getCachedResponseCategoryCounts().associate { it.category to it.count }
+        val tmdbDataStats = TmdbDataCacheStats(
+            totalRecords = totalRecords,
+            totalBytes = totalBytes,
+            detailCount = (countsByCategory[CAT_DETAIL] ?: 0) +
+                (countsByCategory[CAT_CREDIT_RECS] ?: 0) +
+                (countsByCategory[CAT_REVIEWS] ?: 0),
+            personCount = countsByCategory[CAT_PERSON] ?: 0,
+            seasonCount = countsByCategory[CAT_SEASON] ?: 0,
+            homeAndCalendarCount = (countsByCategory[CAT_HOME_RAILS] ?: 0) +
+                (countsByCategory[CAT_CALENDAR] ?: 0),
+            queryCount = (countsByCategory[CAT_SEARCH] ?: 0) +
+                (countsByCategory[CAT_DISCOVER] ?: 0)
+        )
+        AppCacheStats(
+            imageCache = imageStats,
+            tmdbDataCache = tmdbDataStats
+        )
+    }
+
+    suspend fun clearImageCache(context: Context): AppCacheStats = withContext(Dispatchers.IO) {
+        ImageCacheManager.clearCache(context)
+        getAppCacheStats(context)
+    }
+
+    suspend fun clearTmdbDataCache(context: Context): AppCacheStats = withContext(Dispatchers.IO) {
+        dao.clearAllCachedResponses()
+        homeRailsCache.clear()
+        aiClient.clearCache()
+        cachedPersona = null
+        cachedPersonaKey = null
+        getAppCacheStats(context)
     }
 
     suspend fun applyRecommendationPreset(preset: RecommendationPreset) {
