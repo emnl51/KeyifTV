@@ -3,5 +3,5 @@
     static final long serialVersionUID;
     private static final kotlinx.serialization.KSerializer Companion;
 }
--keep class com.cinandro.tv.data.remote.** { *; }
--keep class com.cinandro.tv.data.local.** { *; }
+-keep class com.keyif.tv.data.remote.** { *; }
+-keep class com.keyif.tv.data.local.** { *; }

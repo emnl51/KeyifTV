@@ -9,11 +9,11 @@ plugins {
 }
 
 android {
-    namespace = "com.cinandro.tv"
+    namespace = "com.keyif.tv"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.cinandro.tv"
+        applicationId = "com.keyif.tv"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
