@@ -15,7 +15,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -28,8 +31,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.keyif.tv.data.repository.KeyifTvEngineSnapshot
@@ -40,8 +45,8 @@ import com.keyif.tv.ui.components.KeyifTvCard
 import com.keyif.tv.ui.components.KeyifTvFilterChip
 import com.keyif.tv.ui.components.TvHoverScrollableRow
 import com.keyif.tv.ui.components.TvPosterCard
-import com.keyif.tv.ui.components.TvSectionHeader
 import com.keyif.tv.ui.theme.KeyifTvColors
+import com.keyif.tv.ui.theme.TvCardSizing
 import com.keyif.tv.ui.theme.TvOverscan
 
 private data class WatchedDisplayItem(
@@ -76,28 +81,30 @@ fun WatchedScreen(
         }
     }
 
-    val watchedRows = remember(watchedItems) {
-        watchedItems.chunked(6)
-    }
-
     val recentEpisodes = remember(snapshot.episodeHistories) {
         snapshot.episodeHistories
             .sortedByDescending { it.updatedAtMs }
             .take(16)
     }
 
-    LazyColumn(
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = TvCardSizing.PosterGridMinSize),
+        contentPadding = PaddingValues(
+            start = TvOverscan.Horizontal,
+            end = TvOverscan.Horizontal,
+            top = TvOverscan.Vertical,
+            bottom = TvOverscan.Vertical * 2
+        ),
+        horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier
             .fillMaxSize()
-            .background(KeyifTvColors.Background),
-        contentPadding = PaddingValues(top = TvOverscan.Vertical, bottom = TvOverscan.Vertical * 2),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .background(KeyifTvColors.Background)
+            .focusRestorer()
     ) {
-        item(key = "watched_header") {
+        item(key = "watched_header", span = { GridItemSpan(maxLineSpan) }) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = TvOverscan.Horizontal),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -141,21 +148,22 @@ fun WatchedScreen(
         }
 
         if (recentEpisodes.isNotEmpty()) {
-            item(key = "recent_episodes_strip") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvSectionHeader(
-                        title = "Son İzlenen Dizi Bölümleri",
-                        subtitle = "Bölüme devam etmek veya tekrar oynatmak için seçin"
+            item(key = "recent_episodes_strip", span = { GridItemSpan(maxLineSpan) }) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Son İzlenen Dizi Bölümleri",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = KeyifTvColors.TextPrimary
                     )
                     TvHoverScrollableRow(
-                        contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        contentPadding = PaddingValues(0.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         items(
                             recentEpisodes,
                             key = { "${it.mediaKey}_${it.seasonNumber}_${it.episodeNumber}" }
                         ) { ep ->
-                            val shape = RoundedCornerShape(12.dp)
+                            val shape = RoundedCornerShape(10.dp)
                             KeyifTvCard(
                                 onClick = {
                                     onPlayMedia(
@@ -168,21 +176,30 @@ fun WatchedScreen(
                                 },
                                 shape = shape,
                                 focusedScale = 1.04f,
-                                modifier = Modifier.width(235.dp)
+                                modifier = Modifier.width(TvCardSizing.EpisodeWidth)
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     Text(
-                                        text = "S${ep.seasonNumber} · B${ep.episodeNumber} · ${if (ep.completed) "Tamamlandı" else "%${(ep.progressRatio * 100).toInt()}"}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (ep.completed) KeyifTvColors.EmeraldWatched else KeyifTvColors.PrimaryAmber
+                                        text = ep.title,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontSize = 13.5.sp,
+                                            lineHeight = 17.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = KeyifTvColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = ep.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = KeyifTvColors.TextPrimary,
+                                        text = "S${ep.seasonNumber} · B${ep.episodeNumber} · ${if (ep.completed) "Tamamlandı" else "%${(ep.progressRatio * 100).toInt()}"}",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontSize = 11.sp,
+                                            lineHeight = 14.sp
+                                        ),
+                                        color = if (ep.completed) KeyifTvColors.EmeraldWatched else KeyifTvColors.PrimaryAmber,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -195,13 +212,13 @@ fun WatchedScreen(
         }
 
         if (watchedItems.isEmpty()) {
-            item(key = "watched_empty") {
+            item(key = "watched_empty", span = { GridItemSpan(maxLineSpan) }) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = TvOverscan.Horizontal, vertical = 24.dp)
+                        .padding(vertical = 12.dp)
                         .background(KeyifTvColors.Surface, RoundedCornerShape(16.dp))
-                        .padding(32.dp),
+                        .padding(28.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -213,29 +230,19 @@ fun WatchedScreen(
             }
         } else {
             items(
-                watchedRows,
-                key = { row -> row.first().media.mediaKey }
-            ) { rowItems ->
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = TvOverscan.Horizontal)
-                        .focusRestorer()
-                ) {
-                    rowItems.forEach { item ->
-                        val ratingSub = item.interaction.userRating?.let {
-                            "Puanın: ${it.toInt()}/10"
-                        } ?: "İzlendi"
-                        TvPosterCard(
-                            media = item.media,
-                            isWatched = true,
-                            subtitleOverride = ratingSub,
-                            onClick = { onOpenMedia(item.media.id, item.media.mediaType) },
-                            cardWidth = 164.dp
-                        )
-                    }
-                }
+                watchedItems,
+                key = { it.media.mediaKey }
+            ) { item ->
+                val ratingSub = item.interaction.userRating?.let {
+                    "Puanın: ${it.toInt()}/10"
+                } ?: "İzlendi"
+                TvPosterCard(
+                    media = item.media,
+                    isWatched = true,
+                    subtitleOverride = ratingSub,
+                    onClick = { onOpenMedia(item.media.id, item.media.mediaType) },
+                    cardWidth = TvCardSizing.PosterWidth
+                )
             }
         }
     }

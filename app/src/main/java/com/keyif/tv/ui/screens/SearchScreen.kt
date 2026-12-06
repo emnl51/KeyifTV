@@ -49,6 +49,7 @@ import com.keyif.tv.ui.components.TvPersonCard
 import com.keyif.tv.ui.components.TvPosterCard
 import com.keyif.tv.ui.components.TvTextInputBox
 import com.keyif.tv.ui.theme.KeyifTvColors
+import com.keyif.tv.ui.theme.TvCardSizing
 import com.keyif.tv.ui.theme.TvOverscan
 import kotlinx.coroutines.delay
 
@@ -239,9 +240,9 @@ fun SearchScreen(
                     SearchEmptyState(query = query, onClear = { query = "" })
                 } else {
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 148.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        columns = GridCells.Adaptive(minSize = 112.dp),
+                        horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier
                             .fillMaxSize()
                             .focusRestorer()
@@ -253,7 +254,7 @@ fun SearchScreen(
                                 isWatched = inter?.isWatched == true,
                                 inWatchlist = inter?.inWatchlist == true,
                                 onClick = { onOpenMedia(item.id, item.mediaType) },
-                                cardWidth = 156.dp
+                                cardWidth = 118.dp
                             )
                         }
                     }
@@ -263,9 +264,9 @@ fun SearchScreen(
                     SearchEmptyState(query = query, onClear = { query = "" })
                 } else {
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 210.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        columns = GridCells.Adaptive(minSize = TvCardSizing.PersonGridMinSize),
+                        horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier
                             .fillMaxSize()
                             .focusRestorer()

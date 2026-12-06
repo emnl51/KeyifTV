@@ -69,6 +69,7 @@ import com.keyif.tv.ui.components.KeyifTvOutlinedButton
 import com.keyif.tv.ui.components.TvPosterCard
 import com.keyif.tv.ui.components.TvTextInputBox
 import com.keyif.tv.ui.theme.KeyifTvColors
+import com.keyif.tv.ui.theme.TvCardSizing
 import com.keyif.tv.ui.theme.TvOverscan
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -230,7 +231,7 @@ fun DiscoverScreen(
             .background(KeyifTvColors.Background)
     ) {
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 152.dp),
+            columns = GridCells.Adaptive(minSize = TvCardSizing.PosterGridMinSize),
             contentPadding = PaddingValues(
                 start = TvOverscan.Horizontal,
                 end = TvOverscan.Horizontal,
@@ -238,7 +239,7 @@ fun DiscoverScreen(
                 bottom = TvOverscan.Vertical * 2
             ),
             horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .focusRestorer()
@@ -701,7 +702,7 @@ fun DiscoverScreen(
                         affinityPercent = ranked.tasteMatchPercent,
                         subtitleOverride = creditHint,
                         onClick = { onOpenMedia(ranked.media.id, ranked.media.mediaType) },
-                        cardWidth = 164.dp
+                        cardWidth = TvCardSizing.PosterWidth
                     )
                 }
             }

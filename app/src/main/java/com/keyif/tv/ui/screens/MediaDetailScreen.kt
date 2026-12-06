@@ -59,8 +59,10 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -91,6 +93,7 @@ import com.keyif.tv.ui.components.TvPosterCard
 import com.keyif.tv.ui.components.TvSectionHeader
 import com.keyif.tv.ui.components.tmdbImageUrl
 import com.keyif.tv.ui.theme.KeyifTvColors
+import com.keyif.tv.ui.theme.TvCardSizing
 import com.keyif.tv.ui.theme.TvOverscan
 import java.util.Locale
 import kotlinx.coroutines.launch
@@ -689,7 +692,7 @@ fun MediaDetailScreen(
                     } else {
                         TvHoverScrollableRow(
                             contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap)
                         ) {
                             items(episodes, key = { "${it.seasonNumber}_${it.episodeNumber}" }) { ep ->
                                 val epHistory = episodeHistoryMap["${ep.seasonNumber}_${ep.episodeNumber}"]
@@ -733,7 +736,7 @@ fun MediaDetailScreen(
                     )
                     TvHoverScrollableRow(
                         contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap)
                     ) {
                         items(trailers.take(10), key = { it.id }) { vid ->
                             TvVideoCard(
@@ -931,16 +934,16 @@ fun MediaDetailScreen(
                     )
                     TvHoverScrollableRow(
                         contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap)
                     ) {
                         itemsIndexed(galleryImages, key = { idx, path -> "${idx}_$path" }) { idx, path ->
-                            val shape = RoundedCornerShape(12.dp)
+                            val shape = RoundedCornerShape(10.dp)
                             KeyifTvCard(
                                 onClick = { lightboxIndex = idx },
                                 shape = shape,
                                 focusedScale = 1.05f,
                                 modifier = Modifier
-                                    .width(260.dp)
+                                    .width(TvCardSizing.GalleryWidth)
                                     .aspectRatio(16f / 9f)
                             ) {
                                 Box(modifier = Modifier.fillMaxSize()) {
@@ -956,8 +959,8 @@ fun MediaDetailScreen(
                                         tint = Color.White.copy(alpha = 0.85f),
                                         modifier = Modifier
                                             .align(Alignment.BottomEnd)
-                                            .padding(10.dp)
-                                            .size(18.dp)
+                                            .padding(8.dp)
+                                            .size(16.dp)
                                     )
                                 }
                             }
@@ -1096,13 +1099,13 @@ private fun TvEpisodeCard(
     onPlay: () -> Unit,
     onToggleWatched: () -> Unit
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
     val isCompleted = history?.completed == true
     val progressRatio = history?.progressRatio ?: 0f
 
     Column(
-        modifier = Modifier.width(268.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        modifier = Modifier.width(TvCardSizing.EpisodeWidth),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         KeyifTvCard(
             onClick = onPlay,
@@ -1122,7 +1125,7 @@ private fun TvEpisodeCard(
                     contentDescription = null,
                     tint = KeyifTvColors.TextMuted,
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(22.dp)
                         .align(Alignment.Center)
                 )
                 val stillUrl = remember(episode.stillPath) {
@@ -1154,18 +1157,21 @@ private fun TvEpisodeCard(
                         tint = KeyifTvColors.EmeraldWatched,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(10.dp)
-                            .size(20.dp)
+                            .padding(8.dp)
+                            .size(16.dp)
                     )
                 }
 
                 Text(
                     text = "S${episode.seasonNumber} · B${episode.episodeNumber}",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp
+                    ),
                     color = KeyifTvColors.PrimaryAmber,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(10.dp)
+                        .padding(8.dp)
                 )
 
                 if (progressRatio > 0.02f && !isCompleted) {
@@ -1173,13 +1179,13 @@ private fun TvEpisodeCard(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
-                            .height(4.dp)
+                            .height(3.dp)
                             .background(Color.White.copy(alpha = 0.25f))
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(progressRatio.coerceIn(0f, 1f))
-                                .height(4.dp)
+                                .height(3.dp)
                                 .background(KeyifTvColors.PrimaryAmber)
                         )
                     }
@@ -1190,7 +1196,11 @@ private fun TvEpisodeCard(
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = episode.name,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 13.5.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
                 color = KeyifTvColors.TextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1206,18 +1216,12 @@ private fun TvEpisodeCard(
             if (meta.isNotEmpty()) {
                 Text(
                     text = meta,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp
+                    ),
                     color = KeyifTvColors.TextSecondary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (episode.overview.isNotBlank()) {
-                Text(
-                    text = episode.overview,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = KeyifTvColors.TextMuted,
-                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1226,11 +1230,14 @@ private fun TvEpisodeCard(
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 borderColor = if (isCompleted) KeyifTvColors.EmeraldWatched else KeyifTvColors.HairlineBorder,
                 focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                modifier = Modifier.padding(top = 4.dp)
+                modifier = Modifier.padding(top = 2.dp)
             ) {
                 Text(
-                    text = if (isCompleted) "Bölüm İzlendi ✓" else "İzlendi İşaretle",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = if (isCompleted) "İzlendi ✓" else "İzlendi İşaretle",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp
+                    ),
                     color = if (isCompleted) KeyifTvColors.EmeraldWatched else KeyifTvColors.TextSecondary
                 )
             }
@@ -1243,12 +1250,12 @@ private fun TvVideoCard(
     video: MediaVideoItem,
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
     KeyifTvCard(
         onClick = onClick,
         shape = shape,
         focusedScale = 1.05f,
-        modifier = Modifier.width(240.dp)
+        modifier = Modifier.width(TvCardSizing.VideoWidth)
     ) {
         Column {
             Box(
@@ -1272,26 +1279,34 @@ private fun TvVideoCard(
                         imageVector = Icons.Filled.PlayArrow,
                         contentDescription = null,
                         tint = KeyifTvColors.PrimaryAmber,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(30.dp)
                     )
                 }
             }
             Column(
-                modifier = Modifier.padding(12.dp),
+                modifier = Modifier.padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = video.name,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.5.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
                     color = KeyifTvColors.TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = if (video.official) "Resmi ${video.type}" else video.type,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp
+                    ),
                     color = KeyifTvColors.PrimaryAmber,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

@@ -41,8 +41,10 @@ import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -62,6 +64,7 @@ import com.keyif.tv.ui.components.TvHoverScrollableRow
 import com.keyif.tv.ui.components.TvSectionHeader
 import com.keyif.tv.ui.components.tmdbImageUrl
 import com.keyif.tv.ui.theme.KeyifTvColors
+import com.keyif.tv.ui.theme.TvCardSizing
 import com.keyif.tv.ui.theme.TvOverscan
 import kotlinx.coroutines.launch
 
@@ -268,7 +271,7 @@ fun LazyListScope.homeCalendarItems(
                     )
                     TvHoverScrollableRow(
                         contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap)
                     ) {
                         items(
                             items = filteredTv,
@@ -301,7 +304,7 @@ fun LazyListScope.homeCalendarItems(
                     )
                     TvHoverScrollableRow(
                         contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap)
                     ) {
                         items(
                             items = filteredMovies,
@@ -480,7 +483,7 @@ fun CalendarScreen(
                     } else {
                         TvHoverScrollableRow(
                             contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap)
                         ) {
                             items(filteredTv, key = { "${it.showId}_${it.seasonNumber}_${it.episodeNumber}_${it.airDate}" }) { entry ->
                                 TvCalendarCard(
@@ -509,7 +512,7 @@ fun CalendarScreen(
                     } else {
                         TvHoverScrollableRow(
                             contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap)
                         ) {
                             items(filteredMovies, key = { it.movieId }) { movie ->
                                 MovieCalendarCard(
@@ -531,7 +534,7 @@ internal fun TvCalendarCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(10.dp)
     val badgeColor = when (entry.bucket) {
         CalendarBucket.TODAY -> KeyifTvColors.PrimaryAmber
         CalendarBucket.UPCOMING -> Color(0xFF38BDF8)
@@ -547,7 +550,7 @@ internal fun TvCalendarCard(
         onClick = onClick,
         shape = shape,
         focusedScale = 1.04f,
-        modifier = modifier.width(275.dp)
+        modifier = modifier.width(TvCardSizing.CalendarTvWidth)
     ) {
         Column {
             Box(
@@ -569,26 +572,27 @@ internal fun TvCalendarCard(
                 }
             }
             Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = "$bucketText · ${entry.airDate} · ${entry.sourceLabel}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = badgeColor,
-                    maxLines = 1
-                )
-                Text(
                     text = entry.showTitle,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.5.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
                     color = KeyifTvColors.TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "S${entry.seasonNumber} B${entry.episodeNumber}: ${entry.episodeName}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = KeyifTvColors.TextSecondary,
+                    text = "$bucketText · S${entry.seasonNumber} B${entry.episodeNumber} · ${entry.airDate}",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp
+                    ),
+                    color = badgeColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -603,7 +607,7 @@ internal fun MovieCalendarCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(10.dp)
     val badgeColor = when (entry.bucket) {
         CalendarBucket.TODAY -> KeyifTvColors.PrimaryAmber
         CalendarBucket.UPCOMING -> Color(0xFF38BDF8)
@@ -613,7 +617,7 @@ internal fun MovieCalendarCard(
         onClick = onClick,
         shape = shape,
         focusedScale = 1.04f,
-        modifier = modifier.width(245.dp)
+        modifier = modifier.width(TvCardSizing.CalendarMovieWidth)
     ) {
         Column {
             Box(
@@ -635,30 +639,35 @@ internal fun MovieCalendarCard(
                 }
             }
             Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = entry.releaseDate,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = badgeColor
-                )
-                Text(
                     text = entry.title,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.5.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
                     color = KeyifTvColors.TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (entry.genresLabel.isNotBlank()) {
-                    Text(
-                        text = entry.genresLabel,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = KeyifTvColors.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                val infoLine = if (entry.genresLabel.isNotBlank()) {
+                    "${entry.releaseDate} · ${entry.genresLabel}"
+                } else {
+                    entry.releaseDate
                 }
+                Text(
+                    text = infoLine,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp
+                    ),
+                    color = badgeColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

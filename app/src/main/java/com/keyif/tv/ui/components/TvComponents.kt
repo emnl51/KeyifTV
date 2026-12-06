@@ -98,6 +98,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.MaterialTheme
@@ -107,6 +108,7 @@ import coil3.compose.AsyncImage
 import com.keyif.tv.domain.model.MediaItem
 import com.keyif.tv.domain.model.PersonRole
 import com.keyif.tv.ui.theme.KeyifTvColors
+import com.keyif.tv.ui.theme.TvCardSizing
 import com.keyif.tv.ui.theme.TvOverscan
 import java.util.Locale
 import kotlinx.coroutines.launch
@@ -254,23 +256,33 @@ fun TvPosterCard(
     inWatchlist: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    cardWidth: Dp = 168.dp
+    cardWidth: Dp = TvCardSizing.PosterWidth
 ) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(8.dp)
     val imageUrl = remember(media.posterPath) { tmdbImageUrl(media.posterPath, "w342") }
     var isImageLoaded by remember(imageUrl) { mutableStateOf(false) }
-    val metaText = remember(media.mediaKey, media.releaseYear, media.voteAverage, affinityPercent) {
+    val compactInfoText = remember(
+        media.mediaKey,
+        media.releaseYear,
+        media.voteAverage,
+        affinityPercent,
+        subtitleOverride
+    ) {
         buildList {
-            if (media.releaseYear > 0) add(media.releaseYear.toString())
-            add(media.mediaType.turkishLabel)
-            add("★ ${String.format(Locale.US, "%.1f", media.voteAverage)}")
-            if (affinityPercent != null) add("%$affinityPercent Uyum")
+            if (affinityPercent != null) add("%$affinityPercent")
+            if (!subtitleOverride.isNullOrBlank()) {
+                add(subtitleOverride)
+            } else {
+                if (media.releaseYear > 0) add(media.releaseYear.toString())
+                add(media.mediaType.turkishLabel)
+                add("★ ${String.format(Locale.US, "%.1f", media.voteAverage)}")
+            }
         }.joinToString(" · ")
     }
 
     Column(
         modifier = modifier.width(cardWidth),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         KeyifTvCard(
             onClick = onClick,
@@ -299,7 +311,7 @@ fun TvPosterCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(64.dp)
+                        .height(44.dp)
                         .align(Alignment.BottomCenter)
                         .background(
                             Brush.verticalGradient(
@@ -316,8 +328,8 @@ fun TvPosterCard(
                         tint = if (isWatched) KeyifTvColors.EmeraldWatched else KeyifTvColors.PrimaryAmber,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(8.dp)
-                            .size(18.dp)
+                            .padding(6.dp)
+                            .size(16.dp)
                     )
                 }
 
@@ -327,13 +339,13 @@ fun TvPosterCard(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
-                            .height(4.dp)
+                            .height(3.dp)
                             .background(Color.White.copy(alpha = 0.2f))
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(progressRatio.coerceIn(0f, 1f))
-                                .height(4.dp)
+                                .height(3.dp)
                                 .background(KeyifTvColors.PrimaryAmber)
                         )
                     }
@@ -341,31 +353,29 @@ fun TvPosterCard(
             }
         }
 
-        // Clean unboxed text metadata below poster (Zero-Pill Rule)
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        // Title + single compact info line below poster
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 text = media.title,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.5.sp,
+                    lineHeight = 17.sp
+                ),
                 color = KeyifTvColors.TextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = metaText,
-                style = MaterialTheme.typography.labelMedium,
+                text = compactInfoText,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp
+                ),
                 color = if (affinityPercent != null) KeyifTvColors.PrimaryAmber else KeyifTvColors.TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (!subtitleOverride.isNullOrBlank()) {
-                Text(
-                    text = subtitleOverride,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = KeyifTvColors.TextMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
         }
     }
 }
@@ -382,7 +392,7 @@ fun TvPersonCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
     val avatarUrl = remember(profilePath) { tmdbImageUrl(profilePath, "w185") }
     val sub = remember(id, role, affinityPercent, watchedCount) {
         buildList {
@@ -396,18 +406,18 @@ fun TvPersonCard(
         onClick = onClick,
         shape = shape,
         focusedScale = 1.04f,
-        modifier = modifier.width(196.dp)
+        modifier = modifier.width(TvCardSizing.PersonWidth)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .background(KeyifTvColors.Background),
                 contentAlignment = Alignment.Center
@@ -416,7 +426,7 @@ fun TvPersonCard(
                     imageVector = Icons.Filled.Person,
                     contentDescription = null,
                     tint = KeyifTvColors.TextMuted,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(20.dp)
                 )
                 if (avatarUrl != null) {
                     AsyncImage(
@@ -430,15 +440,19 @@ fun TvPersonCard(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
                         text = name,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp
+                        ),
                         color = KeyifTvColors.TextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -449,13 +463,16 @@ fun TvPersonCard(
                             imageVector = Icons.Filled.Favorite,
                             contentDescription = "Favori",
                             tint = KeyifTvColors.CrimsonAlert,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(12.dp)
                         )
                     }
                 }
                 Text(
                     text = sub,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp
+                    ),
                     color = KeyifTvColors.TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -475,20 +492,23 @@ private fun PosterFallbackBox(title: String) {
                     colors = listOf(KeyifTvColors.Surface, KeyifTvColors.Background)
                 )
             )
-            .padding(14.dp)
+            .padding(10.dp)
     ) {
         Icon(
             imageVector = Icons.Filled.Movie,
             contentDescription = null,
             tint = KeyifTvColors.TextMuted.copy(alpha = 0.5f),
             modifier = Modifier
-                .size(32.dp)
+                .size(22.dp)
                 .align(Alignment.TopStart)
         )
         Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.5.sp,
+                lineHeight = 16.sp
+            ),
             color = KeyifTvColors.TextSecondary,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,

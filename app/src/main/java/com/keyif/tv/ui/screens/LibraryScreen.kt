@@ -13,11 +13,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.unit.dp
+import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.keyif.tv.data.repository.KeyifTvEngineSnapshot
@@ -39,6 +45,7 @@ import com.keyif.tv.ui.components.KeyifTvFilterChip
 import com.keyif.tv.ui.components.KeyifTvOutlinedButton
 import com.keyif.tv.ui.components.TvPosterCard
 import com.keyif.tv.ui.theme.KeyifTvColors
+import com.keyif.tv.ui.theme.TvCardSizing
 import com.keyif.tv.ui.theme.TvOverscan
 import kotlinx.coroutines.launch
 
@@ -67,7 +74,7 @@ fun LibraryScreen(
     }
 
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 152.dp),
+        columns = GridCells.Adaptive(minSize = TvCardSizing.PosterGridMinSize),
         contentPadding = PaddingValues(
             start = TvOverscan.Horizontal,
             end = TvOverscan.Horizontal,
@@ -75,7 +82,7 @@ fun LibraryScreen(
             bottom = TvOverscan.Vertical * 2
         ),
         horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier
             .fillMaxSize()
             .background(KeyifTvColors.Background)
@@ -156,24 +163,36 @@ fun LibraryScreen(
             }
         } else {
             items(watchlistEntries, key = { it.mediaKey }) { media ->
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.width(TvCardSizing.PosterWidth),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     TvPosterCard(
                         media = media,
                         inWatchlist = true,
                         onClick = { onOpenMedia(media.id, media.mediaType) },
-                        cardWidth = 164.dp
+                        cardWidth = TvCardSizing.PosterWidth
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         KeyifTvOutlinedButton(
                             onClick = {
                                 scope.launch {
                                     repository.toggleWatched(media.id, media.mediaType)
                                 }
                             },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            borderColor = KeyifTvColors.EmeraldWatched
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                            borderColor = KeyifTvColors.EmeraldWatched,
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Text("İzledim", style = MaterialTheme.typography.labelMedium)
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = "İzlendi olarak işaretle",
+                                tint = KeyifTvColors.EmeraldWatched,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                         KeyifTvOutlinedButton(
                             onClick = {
@@ -181,10 +200,16 @@ fun LibraryScreen(
                                     repository.toggleWatchlist(media.id, media.mediaType)
                                 }
                             },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            focusedBorderColor = KeyifTvColors.CrimsonAlert
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                            focusedBorderColor = KeyifTvColors.CrimsonAlert,
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Text("Çıkar", style = MaterialTheme.typography.labelMedium)
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Listeden çıkar",
+                                tint = KeyifTvColors.TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
