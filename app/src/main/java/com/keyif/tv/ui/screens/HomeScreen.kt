@@ -523,17 +523,19 @@ private fun TvHeroCarousel(
                     activeItemIndex = carouselState.activeItemIndex,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(24.dp)
+                        .padding(18.dp)
                 )
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(360.dp)
+                .height(268.dp)
                 .clip(heroShape)
         ) { index ->
             val rec = items[index]
             val media: MediaItem = rec.media
-            val backdropUrl = tmdbImageUrl(media.backdropPath ?: media.posterPath, "w1280")
+            val backdropUrl = remember(media.backdropPath, media.posterPath) {
+                tmdbImageUrl(media.backdropPath ?: media.posterPath, "w780")
+            }
 
             Box(
                 modifier = Modifier
@@ -564,9 +566,9 @@ private fun TvHeroCarousel(
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(36.dp)
-                        .fillMaxWidth(0.62f),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(22.dp)
+                        .fillMaxWidth(0.68f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val genresText = media.genreIds
                         .take(3)

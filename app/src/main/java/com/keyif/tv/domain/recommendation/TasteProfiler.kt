@@ -131,10 +131,10 @@ object TasteProfiler {
             }
 
             // First-class Person attribution (deduplicated per mediaKey + person + role)
-            val seenRolesForMedia = mutableSetOf<String>()
+            val seenRolesForMedia = mutableSetOf<Long>()
             for (credit in entry.credits) {
                 if (credit.role == PersonRole.ACTOR && credit.billingOrder > 14) continue
-                val roleKey = "${credit.personId}_${credit.role.name}"
+                val roleKey = (credit.personId.toLong() shl 4) or credit.role.ordinal.toLong()
                 if (!seenRolesForMedia.add(roleKey)) continue
 
                 val billingMultiplier = if (credit.role == PersonRole.ACTOR) {
@@ -147,27 +147,34 @@ object TasteProfiler {
                     1.0
                 }
                 val points = signalStrength * getRoleWeight(credit.role, preferences) * billingMultiplier
+                val isFavorite = favoriteMap.containsKey(credit.personId)
 
-                listOf(personAcc, personalPersonAcc).forEach { target ->
-                    val p = target.getOrPut(credit.personId) {
-                        PersonAccumulator(
-                            id = credit.personId,
-                            name = credit.personName,
-                            profilePath = credit.profilePath,
-                            isFavorite = favoriteMap.containsKey(credit.personId)
-                        )
-                    }
-                    p.roles.add(credit.role)
-                    p.rawScore += points
-                    p.roleScores[credit.role] = (p.roleScores[credit.role] ?: 0.0) + points
-                    p.watchedMediaKeys.add(media.mediaKey)
-                    p.sampleTitles.add(media.title)
-                    if (isNegative) p.negativeCount += 1 else p.positiveCount += 1
-                    if (rating != null && rating > 0.0) {
-                        p.ratingsSum += rating
-                        p.ratingsCount += 1
-                    }
-                }
+                accumulatePersonCredit(
+                    target = personAcc,
+                    personId = credit.personId,
+                    personName = credit.personName,
+                    profilePath = credit.profilePath,
+                    isFavorite = isFavorite,
+                    role = credit.role,
+                    points = points,
+                    mediaKey = media.mediaKey,
+                    mediaTitle = media.title,
+                    isNegative = isNegative,
+                    rating = rating
+                )
+                accumulatePersonCredit(
+                    target = personalPersonAcc,
+                    personId = credit.personId,
+                    personName = credit.personName,
+                    profilePath = credit.profilePath,
+                    isFavorite = isFavorite,
+                    role = credit.role,
+                    points = points,
+                    mediaKey = media.mediaKey,
+                    mediaTitle = media.title,
+                    isNegative = isNegative,
+                    rating = rating
+                )
             }
         }
 
@@ -316,6 +323,39 @@ object TasteProfiler {
             decadeAffinities = decadeAffinities,
             analytics = analytics
         )
+    }
+
+    private fun accumulatePersonCredit(
+        target: MutableMap<Int, PersonAccumulator>,
+        personId: Int,
+        personName: String,
+        profilePath: String?,
+        isFavorite: Boolean,
+        role: PersonRole,
+        points: Double,
+        mediaKey: String,
+        mediaTitle: String,
+        isNegative: Boolean,
+        rating: Double?
+    ) {
+        val p = target.getOrPut(personId) {
+            PersonAccumulator(
+                id = personId,
+                name = personName,
+                profilePath = profilePath,
+                isFavorite = isFavorite
+            )
+        }
+        p.roles.add(role)
+        p.rawScore += points
+        p.roleScores[role] = (p.roleScores[role] ?: 0.0) + points
+        p.watchedMediaKeys.add(mediaKey)
+        p.sampleTitles.add(mediaTitle)
+        if (isNegative) p.negativeCount += 1 else p.positiveCount += 1
+        if (rating != null && rating > 0.0) {
+            p.ratingsSum += rating
+            p.ratingsCount += 1
+        }
     }
 
     private fun finalizePeople(

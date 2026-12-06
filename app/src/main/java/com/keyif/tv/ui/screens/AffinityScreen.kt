@@ -120,18 +120,20 @@ fun AffinityScreen(
                         end = TvOverscan.Horizontal,
                         top = TvOverscan.Vertical
                     ),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = "Künye & Zevk Profilim",
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.titleLarge,
                         color = KeyifTvColors.TextPrimary
                     )
                     Text(
-                        text = "${analytics.roleInfluence.dominantAxisLabel} · İzleme listesi verileri kişisel uyum istatistiklerinden ayrı tutulur",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = KeyifTvColors.TextSecondary
+                        text = "${analytics.roleInfluence.dominantAxisLabel} · İzleme listesi kişisel istatistiklerden ayrıdır",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = KeyifTvColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }
 

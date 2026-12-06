@@ -22,12 +22,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.runtime.Composable
@@ -43,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,6 +56,7 @@ import androidx.tv.material3.Text
 import com.keyif.tv.data.repository.KeyifTvEngineSnapshot
 import com.keyif.tv.data.repository.KeyifTvRepository
 import com.keyif.tv.domain.model.DiscoverEraOption
+import com.keyif.tv.domain.model.DiscoverEvaluationResult
 import com.keyif.tv.domain.model.DiscoverFilterState
 import com.keyif.tv.domain.model.DiscoverSortOption
 import com.keyif.tv.domain.model.GenreCatalog
@@ -65,8 +70,10 @@ import com.keyif.tv.ui.components.TvPosterCard
 import com.keyif.tv.ui.components.TvTextInputBox
 import com.keyif.tv.ui.theme.KeyifTvColors
 import com.keyif.tv.ui.theme.TvOverscan
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun DiscoverScreen(
@@ -91,7 +98,7 @@ fun DiscoverScreen(
     var languageCode by rememberSaveable { mutableStateOf<String?>(null) }
     var onlyUnwatched by rememberSaveable { mutableStateOf(true) }
 
-    var showExtendedFilters by remember { mutableStateOf(false) }
+    var showFilters by rememberSaveable { mutableStateOf(false) }
     var showPersonPickerModal by remember { mutableStateOf(false) }
     var personQuery by remember { mutableStateOf("") }
     var personResults by remember { mutableStateOf<List<PersonItem>>(emptyList()) }
@@ -166,364 +173,459 @@ fun DiscoverScreen(
         isSearchingPeople = false
     }
 
-    val evaluation = remember(snapshot, filterState) {
-        repository.evaluateDiscover(snapshot = snapshot, filter = filterState)
+    var evaluation by remember { mutableStateOf(DiscoverEvaluationResult(emptyList(), 0, 0)) }
+    var isEvaluating by remember { mutableStateOf(false) }
+
+    LaunchedEffect(
+        snapshot.catalog,
+        snapshot.interactions,
+        snapshot.preferences,
+        snapshot.profile,
+        snapshot.personMediaIndex,
+        filterState
+    ) {
+        isEvaluating = true
+        val computed = withContext(Dispatchers.Default) {
+            repository.evaluateDiscover(snapshot = snapshot, filter = filterState)
+        }
+        evaluation = computed
+        isEvaluating = false
     }
 
-    val selectablePeople = remember(snapshot.profile, snapshot.allPeople, customSelectedPeople, selectedPeople) {
-        val seedIds = snapshot.profile?.discoverySeedPeople?.map { it.id }.orEmpty()
+    val selectablePeople = remember(snapshot.profile, snapshot.allPeople, customSelectedPeople) {
+        val seedIds = snapshot.profile?.discoverySeedPeople?.map { it.id }.orEmpty().toSet()
         val seeded = snapshot.allPeople.filter { it.id in seedIds }
         val extras = customSelectedPeople.values.toList()
-        (extras + seeded + snapshot.allPeople).distinctBy { it.id }.take(18)
+        (extras + seeded + snapshot.allPeople).distinctBy { it.id }.take(16)
     }
 
     val minAffinity = snapshot.preferences.minDiscoverAffinityPercent
-    val activeExtraFilterCount = listOfNotNull(
-        eraOption.takeIf { it != DiscoverEraOption.ALL },
-        minRating.takeIf { it > 0f },
-        minVotes.takeIf { it > 0 },
+    val activeFilterCount = remember(
+        selectedGenreId,
+        selectedPeople,
+        eraOption,
+        minRating,
+        minVotes,
         languageCode,
-        onlyUnwatched.takeIf { !it }
-    ).size
+        onlyUnwatched
+    ) {
+        listOfNotNull(
+            selectedGenreId,
+            selectedPeople.takeIf { it.isNotEmpty() },
+            eraOption.takeIf { it != DiscoverEraOption.ALL },
+            minRating.takeIf { it > 0f },
+            minVotes.takeIf { it > 0 },
+            languageCode,
+            onlyUnwatched.takeIf { !it }
+        ).size
+    }
+
+    val selectedGenreName = remember(selectedGenreId, allGenres) {
+        selectedGenreId?.let { gid -> allGenres.find { it.first == gid }?.second }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(KeyifTvColors.Background)
     ) {
-        Column(
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 152.dp),
+            contentPadding = PaddingValues(
+                start = TvOverscan.Horizontal,
+                end = TvOverscan.Horizontal,
+                top = TvOverscan.Vertical,
+                bottom = TvOverscan.Vertical * 2
+            ),
+            horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = TvOverscan.Vertical),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .focusRestorer()
         ) {
-            // Header + Actions
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = TvOverscan.Horizontal),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Gelişmiş Keşfet",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = KeyifTvColors.TextPrimary
-                    )
-                    val liveSuffix = if (isFetchingLive) " · TMDB taranıyor..." else ""
-                    val thresholdLabel = if (minAffinity > 0) {
-                        "%$minAffinity+ Uyum Eşiği · ${evaluation.items.size} yapım listeleniyor$liveSuffix"
-                    } else {
-                        "Uyum Eşiği Kapalı · ${evaluation.items.size} yapım listeleniyor$liveSuffix"
-                    }
-                    Text(
-                        text = thresholdLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = KeyifTvColors.PrimaryAmber
-                    )
-                }
-
+            // 1. Compact Scrollable Single-Line Header
+            item(key = "discover_compact_header", span = { GridItemSpan(maxLineSpan) }) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    KeyifTvOutlinedButton(
-                        onClick = { showExtendedFilters = !showExtendedFilters },
-                        borderColor = if (showExtendedFilters || activeExtraFilterCount > 0) KeyifTvColors.PrimaryAmber else KeyifTvColors.HairlineBorder,
-                        focusedBorderColor = KeyifTvColors.PrimaryAmber
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Tune,
-                            contentDescription = null,
-                            tint = if (activeExtraFilterCount > 0) KeyifTvColors.PrimaryAmber else KeyifTvColors.TextPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
                         Text(
-                            text = if (activeExtraFilterCount > 0) "Ek Filtreler ($activeExtraFilterCount)" else "Yıl / Puan / Dil",
-                            modifier = Modifier.padding(start = 6.dp)
+                            text = "Keşfet",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = KeyifTvColors.TextPrimary
+                        )
+                        val statusText = buildString {
+                            if (minAffinity > 0) append("%$minAffinity+ Uyum · ")
+                            append("${evaluation.items.size} yapım")
+                            if (!selectedGenreName.isNullOrBlank()) append(" · $selectedGenreName")
+                            if (isFetchingLive || isEvaluating) append(" · taranıyor")
+                        }
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = KeyifTvColors.PrimaryAmber,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    if (hasTmdbKey) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         KeyifTvOutlinedButton(
-                            enabled = !isFetchingLive,
-                            onClick = {
-                                scope.launch {
-                                    val nextPage = currentPage + 1
-                                    isFetchingLive = true
-                                    repository.fetchLiveDiscover(filter = filterState, page = nextPage)
-                                    currentPage = nextPage
-                                    isFetchingLive = false
-                                }
+                            onClick = { showFilters = !showFilters },
+                            borderColor = if (showFilters || activeFilterCount > 0) {
+                                KeyifTvColors.PrimaryAmber
+                            } else {
+                                KeyifTvColors.HairlineBorder
                             },
-                            borderColor = KeyifTvColors.PrimaryAmber,
-                            focusedBorderColor = KeyifTvColors.PrimaryAmber
+                            focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("discover_toggle_filters")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Tune,
+                                contentDescription = null,
+                                tint = if (activeFilterCount > 0 || showFilters) {
+                                    KeyifTvColors.PrimaryAmber
+                                } else {
+                                    KeyifTvColors.TextPrimary
+                                },
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (activeFilterCount > 0) "Filtreler ($activeFilterCount)" else "Filtreler",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(horizontal = 6.dp)
+                            )
+                            Icon(
+                                imageVector = if (showFilters) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                contentDescription = if (showFilters) "Filtreleri gizle" else "Filtreleri aç",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+
+                        if (hasTmdbKey) {
+                            KeyifTvOutlinedButton(
+                                enabled = !isFetchingLive,
+                                onClick = {
+                                    scope.launch {
+                                        val nextPage = currentPage + 1
+                                        isFetchingLive = true
+                                        repository.fetchLiveDiscover(filter = filterState, page = nextPage)
+                                        currentPage = nextPage
+                                        isFetchingLive = false
+                                    }
+                                },
+                                borderColor = KeyifTvColors.PrimaryAmber,
+                                focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("discover_load_more")
+                            ) {
+                                Text(
+                                    text = if (isFetchingLive) "Yükleniyor..." else "S.${currentPage + 1}",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+
+                        KeyifTvButton(
+                            onClick = onOpenSettings,
+                            containerColor = KeyifTvColors.Surface,
+                            contentColor = KeyifTvColors.TextPrimary,
+                            focusedContainerColor = KeyifTvColors.PrimaryAmber,
+                            focusedContentColor = Color(0xFF0B0E14),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("discover_open_settings")
                         ) {
                             Text(
-                                if (isFetchingLive) "Yükleniyor..." else "Daha Fazla (S.${currentPage + 1})"
+                                text = "Eşik (%$minAffinity)",
+                                style = MaterialTheme.typography.bodyMedium
                             )
                         }
                     }
-
-                    KeyifTvButton(
-                        onClick = onOpenSettings,
-                        containerColor = KeyifTvColors.Surface,
-                        contentColor = KeyifTvColors.TextPrimary,
-                        focusedContainerColor = KeyifTvColors.PrimaryAmber,
-                        focusedContentColor = Color(0xFF0B0E14)
-                    ) {
-                        Text("Eşik (%$minAffinity)")
-                    }
                 }
             }
 
-            // Row 1: Media Type + Sort Options + Unwatched toggle
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.focusRestorer()
-            ) {
-                item {
-                    TvFilterChipButton(
-                        label = "Tümü",
-                        selected = selectedType == null,
-                        onClick = { selectedType = null }
-                    )
-                }
-                item {
-                    TvFilterChipButton(
-                        label = "Filmler",
-                        selected = selectedType == MediaType.MOVIE,
-                        onClick = { selectedType = MediaType.MOVIE }
-                    )
-                }
-                item {
-                    TvFilterChipButton(
-                        label = "Diziler",
-                        selected = selectedType == MediaType.TV,
-                        onClick = { selectedType = MediaType.TV }
-                    )
-                }
-                items(DiscoverSortOption.entries) { option ->
-                    TvFilterChipButton(
-                        label = option.labelTr,
-                        selected = sortOption == option,
-                        onClick = { sortOption = option }
-                    )
-                }
-                item {
-                    TvFilterChipButton(
-                        label = if (onlyUnwatched) "İzlenenler Gizli" else "İzlenenler Dahil",
-                        selected = !onlyUnwatched,
-                        onClick = { onlyUnwatched = !onlyUnwatched }
-                    )
-                }
-            }
-
-            // Row 2: Genre Filters
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.focusRestorer()
-            ) {
-                if (selectedGenreId != null) {
-                    item {
-                        TvFilterChipButton(
-                            label = "Türü Temizle",
-                            selected = false,
-                            onClick = { selectedGenreId = null }
-                        )
-                    }
-                }
-                items(allGenres, key = { it.first }) { (gid, gName) ->
-                    TvFilterChipButton(
-                        label = gName,
-                        selected = selectedGenreId == gid,
-                        onClick = {
-                            selectedGenreId = if (selectedGenreId == gid) null else gid
-                        }
-                    )
-                }
-            }
-
-            // Collapsible Row 2.5: Extended Year/Rating/Votes/Language Filters
-            if (showExtendedFilters) {
-                Column(
+            // 2. Single Compact Quick-Filter Strip (Always Accessible, Scrollable)
+            item(key = "discover_quick_bar", span = { GridItemSpan(maxLineSpan) }) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = TvOverscan.Horizontal)
-                        .background(KeyifTvColors.Surface, RoundedCornerShape(14.dp))
-                        .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(14.dp))
-                        .padding(vertical = 12.dp, horizontal = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .focusRestorer()
                 ) {
-                    // Era filter row
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.focusRestorer()
-                    ) {
-                        item {
-                            Text(
-                                text = "Dönem:",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = KeyifTvColors.TextSecondary,
-                                modifier = Modifier.padding(top = 8.dp, end = 4.dp)
-                            )
-                        }
-                        items(DiscoverEraOption.entries) { era ->
-                            TvFilterChipButton(
-                                label = era.labelTr,
-                                selected = eraOption == era,
-                                onClick = { eraOption = era }
-                            )
-                        }
+                    item {
+                        TvFilterChipButton(
+                            label = "Tümü",
+                            selected = selectedType == null,
+                            onClick = { selectedType = null }
+                        )
                     }
-
-                    // Rating, Votes & Language filter row
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.focusRestorer()
-                    ) {
-                        item {
-                            Text(
-                                text = "Min Puan:",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = KeyifTvColors.TextSecondary,
-                                modifier = Modifier.padding(top = 8.dp, end = 4.dp)
-                            )
-                        }
-                        items(listOf(0f to "Tümü", 6f to "6.0+", 7f to "7.0+", 8f to "8.0+")) { (score, label) ->
-                            TvFilterChipButton(
-                                label = label,
-                                selected = minRating == score,
-                                onClick = { minRating = score }
-                            )
-                        }
-                        item {
-                            Text(
-                                text = "Oy:",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = KeyifTvColors.TextSecondary,
-                                modifier = Modifier.padding(start = 8.dp, top = 8.dp, end = 4.dp)
-                            )
-                        }
-                        items(listOf(0 to "Tümü", 100 to "100+", 500 to "500+", 1000 to "1000+")) { (votes, label) ->
-                            TvFilterChipButton(
-                                label = label,
-                                selected = minVotes == votes,
-                                onClick = { minVotes = votes }
-                            )
-                        }
-                        item {
-                            Text(
-                                text = "Dil:",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = KeyifTvColors.TextSecondary,
-                                modifier = Modifier.padding(start = 8.dp, top = 8.dp, end = 4.dp)
-                            )
-                        }
+                    item {
+                        TvFilterChipButton(
+                            label = "Filmler",
+                            selected = selectedType == MediaType.MOVIE,
+                            onClick = { selectedType = MediaType.MOVIE }
+                        )
+                    }
+                    item {
+                        TvFilterChipButton(
+                            label = "Diziler",
+                            selected = selectedType == MediaType.TV,
+                            onClick = { selectedType = MediaType.TV }
+                        )
+                    }
+                    items(DiscoverSortOption.entries) { option ->
+                        TvFilterChipButton(
+                            label = option.labelTr,
+                            selected = sortOption == option,
+                            onClick = { sortOption = option }
+                        )
+                    }
+                    item {
+                        TvFilterChipButton(
+                            label = if (onlyUnwatched) "İzlenenler Gizli" else "İzlenenler Dahil",
+                            selected = !onlyUnwatched,
+                            onClick = { onlyUnwatched = !onlyUnwatched }
+                        )
+                    }
+                    if (activeFilterCount > 0) {
                         item {
                             TvFilterChipButton(
-                                label = "Tümü",
-                                selected = languageCode == null,
-                                onClick = { languageCode = null }
-                            )
-                        }
-                        items(
-                            listOf("en" to "EN", "tr" to "TR", "ko" to "KO", "ja" to "JA", "fr" to "FR", "de" to "DE", "es" to "ES", "it" to "IT")
-                        ) { (code, shortLabel) ->
-                            TvFilterChipButton(
-                                label = shortLabel,
-                                selected = languageCode == code,
-                                onClick = { languageCode = if (languageCode == code) null else code }
+                                label = "Filtreleri Sıfırla",
+                                selected = false,
+                                onClick = {
+                                    selectedType = null
+                                    selectedGenreId = null
+                                    selectedPeople = emptySet()
+                                    customSelectedPeople = emptyMap()
+                                    eraOption = DiscoverEraOption.ALL
+                                    minRating = 0f
+                                    minVotes = 0
+                                    languageCode = null
+                                    onlyUnwatched = true
+                                }
                             )
                         }
                     }
                 }
             }
 
-            // Row 3: Multi-Person Filter + Live Person Picker Button + VE/VEYA toggle
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.focusRestorer()
-            ) {
-                item {
-                    KeyifTvOutlinedButton(
-                        onClick = { showPersonPickerModal = true },
-                        borderColor = KeyifTvColors.PrimaryAmber,
-                        focusedBorderColor = KeyifTvColors.PrimaryAmber
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PersonSearch,
-                            contentDescription = null,
-                            tint = KeyifTvColors.PrimaryAmber,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text("Kişi Ara & Ekle", modifier = Modifier.padding(start = 6.dp))
-                    }
-                }
-                if (selectedPeople.size > 1) {
-                    item {
-                        TvFilterChipButton(
-                            label = PeopleFilterMode.AND.labelTr,
-                            selected = peopleMode == PeopleFilterMode.AND,
-                            onClick = { peopleMode = PeopleFilterMode.AND }
-                        )
-                    }
-                    item {
-                        TvFilterChipButton(
-                            label = PeopleFilterMode.OR.labelTr,
-                            selected = peopleMode == PeopleFilterMode.OR,
-                            onClick = { peopleMode = PeopleFilterMode.OR }
-                        )
-                    }
-                }
-                if (selectedPeople.isNotEmpty()) {
-                    item {
-                        TvFilterChipButton(
-                            label = "Kişileri Sıfırla (${selectedPeople.size})",
-                            selected = false,
-                            onClick = {
-                                selectedPeople = emptySet()
-                                customSelectedPeople = emptyMap()
-                            }
-                        )
-                    }
-                }
-                items(selectablePeople, key = { it.id }) { person ->
-                    TvFilterChipButton(
-                        label = person.name,
-                        selected = person.id in selectedPeople,
-                        onClick = {
-                            selectedPeople = if (person.id in selectedPeople) {
-                                selectedPeople - person.id
-                            } else if (selectedPeople.size >= 4) {
-                                (selectedPeople.drop(1) + person.id).toSet()
-                            } else {
-                                selectedPeople + person.id
-                            }
-                        }
-                    )
-                }
-            }
-
-            // Results Grid or Empty State
-            if (evaluation.items.isEmpty()) {
-                val isColdEmpty = !hasTmdbKey && snapshot.catalog.isEmpty()
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = TvOverscan.Horizontal, vertical = 24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
+            // 3. Collapsible Extended Filter Drawer (Scrolls off-screen cleanly)
+            if (showFilters) {
+                item(key = "discover_expanded_filters", span = { GridItemSpan(maxLineSpan) }) {
                     Column(
                         modifier = Modifier
+                            .fillMaxWidth()
+                            .background(KeyifTvColors.Surface, RoundedCornerShape(12.dp))
+                            .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // Genre Filters
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.focusRestorer()
+                        ) {
+                            item {
+                                Text(
+                                    text = "Tür:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = KeyifTvColors.TextSecondary,
+                                    modifier = Modifier.padding(top = 12.dp, end = 4.dp)
+                                )
+                            }
+                            if (selectedGenreId != null) {
+                                item {
+                                    TvFilterChipButton(
+                                        label = "Temizle",
+                                        selected = false,
+                                        onClick = { selectedGenreId = null }
+                                    )
+                                }
+                            }
+                            items(allGenres, key = { it.first }) { (gid, gName) ->
+                                TvFilterChipButton(
+                                    label = gName,
+                                    selected = selectedGenreId == gid,
+                                    onClick = {
+                                        selectedGenreId = if (selectedGenreId == gid) null else gid
+                                    }
+                                )
+                            }
+                        }
+
+                        // Era, Rating, Votes & Language
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.focusRestorer()
+                        ) {
+                            item {
+                                Text(
+                                    text = "Dönem:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = KeyifTvColors.TextSecondary,
+                                    modifier = Modifier.padding(top = 12.dp, end = 4.dp)
+                                )
+                            }
+                            items(DiscoverEraOption.entries) { era ->
+                                TvFilterChipButton(
+                                    label = era.labelTr,
+                                    selected = eraOption == era,
+                                    onClick = { eraOption = era }
+                                )
+                            }
+                            item {
+                                Text(
+                                    text = "Puan:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = KeyifTvColors.TextSecondary,
+                                    modifier = Modifier.padding(start = 6.dp, top = 12.dp, end = 4.dp)
+                                )
+                            }
+                            items(listOf(0f to "Tümü", 6f to "6.0+", 7f to "7.0+", 8f to "8.0+")) { (score, label) ->
+                                TvFilterChipButton(
+                                    label = label,
+                                    selected = minRating == score,
+                                    onClick = { minRating = score }
+                                )
+                            }
+                            item {
+                                Text(
+                                    text = "Oy:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = KeyifTvColors.TextSecondary,
+                                    modifier = Modifier.padding(start = 6.dp, top = 12.dp, end = 4.dp)
+                                )
+                            }
+                            items(listOf(0 to "Tümü", 100 to "100+", 500 to "500+", 1000 to "1000+")) { (votes, label) ->
+                                TvFilterChipButton(
+                                    label = label,
+                                    selected = minVotes == votes,
+                                    onClick = { minVotes = votes }
+                                )
+                            }
+                            item {
+                                Text(
+                                    text = "Dil:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = KeyifTvColors.TextSecondary,
+                                    modifier = Modifier.padding(start = 6.dp, top = 12.dp, end = 4.dp)
+                                )
+                            }
+                            item {
+                                TvFilterChipButton(
+                                    label = "Tümü",
+                                    selected = languageCode == null,
+                                    onClick = { languageCode = null }
+                                )
+                            }
+                            items(
+                                listOf("en" to "EN", "tr" to "TR", "ko" to "KO", "ja" to "JA", "fr" to "FR", "de" to "DE", "es" to "ES", "it" to "IT")
+                            ) { (code, shortLabel) ->
+                                TvFilterChipButton(
+                                    label = shortLabel,
+                                    selected = languageCode == code,
+                                    onClick = { languageCode = if (languageCode == code) null else code }
+                                )
+                            }
+                        }
+
+                        // Multi-Person Filter + Search Modal Trigger
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.focusRestorer()
+                        ) {
+                            item {
+                                KeyifTvOutlinedButton(
+                                    onClick = { showPersonPickerModal = true },
+                                    borderColor = KeyifTvColors.PrimaryAmber,
+                                    focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PersonSearch,
+                                        contentDescription = null,
+                                        tint = KeyifTvColors.PrimaryAmber,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Kişi Ara",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.padding(start = 6.dp)
+                                    )
+                                }
+                            }
+                            if (selectedPeople.size > 1) {
+                                item {
+                                    TvFilterChipButton(
+                                        label = PeopleFilterMode.AND.labelTr,
+                                        selected = peopleMode == PeopleFilterMode.AND,
+                                        onClick = { peopleMode = PeopleFilterMode.AND }
+                                    )
+                                }
+                                item {
+                                    TvFilterChipButton(
+                                        label = PeopleFilterMode.OR.labelTr,
+                                        selected = peopleMode == PeopleFilterMode.OR,
+                                        onClick = { peopleMode = PeopleFilterMode.OR }
+                                    )
+                                }
+                            }
+                            if (selectedPeople.isNotEmpty()) {
+                                item {
+                                    TvFilterChipButton(
+                                        label = "Kişileri Sıfırla (${selectedPeople.size})",
+                                        selected = false,
+                                        onClick = {
+                                            selectedPeople = emptySet()
+                                            customSelectedPeople = emptyMap()
+                                        }
+                                    )
+                                }
+                            }
+                            items(selectablePeople, key = { it.id }) { person ->
+                                TvFilterChipButton(
+                                    label = person.name,
+                                    selected = person.id in selectedPeople,
+                                    onClick = {
+                                        selectedPeople = if (person.id in selectedPeople) {
+                                            selectedPeople - person.id
+                                        } else if (selectedPeople.size >= 4) {
+                                            (selectedPeople.drop(1) + person.id).toSet()
+                                        } else {
+                                            selectedPeople + person.id
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Results Grid or Empty State
+            if (evaluation.items.isEmpty() && !isEvaluating) {
+                item(key = "discover_empty_state", span = { GridItemSpan(maxLineSpan) }) {
+                    val isColdEmpty = !hasTmdbKey && snapshot.catalog.isEmpty()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp)
                             .background(KeyifTvColors.Surface, RoundedCornerShape(16.dp))
-                            .padding(32.dp),
+                            .padding(28.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
                             text = when {
@@ -536,7 +638,7 @@ fun DiscoverScreen(
                         )
                         val detailText = when {
                             isColdEmpty ->
-                                "Örnek başlangıç verisi bulunmuyor. Canlı film, dizi ve kişi keşfi için Ayarlar ekranından TMDB API anahtarınızı ekleyin."
+                                "Canlı film, dizi ve kişi keşfi için Ayarlar ekranından TMDB API anahtarınızı ekleyin."
                             evaluation.belowThresholdCount > 0 ->
                                 "${evaluation.belowThresholdCount} aday yapım %$minAffinity eşiğinin altında kaldığı için gizlendi (en yüksek uyum: %${evaluation.peakBelowThresholdPercent})."
                             selectedPeople.size > 1 && peopleMode == PeopleFilterMode.AND ->
@@ -546,7 +648,7 @@ fun DiscoverScreen(
                         }
                         Text(
                             text = detailText,
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = KeyifTvColors.TextSecondary
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -578,6 +680,7 @@ fun DiscoverScreen(
                                         minRating = 0f
                                         minVotes = 0
                                         languageCode = null
+                                        onlyUnwatched = true
                                     }
                                 ) {
                                     Text("Tüm Filtreleri Sıfırla")
@@ -587,32 +690,19 @@ fun DiscoverScreen(
                     }
                 }
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 165.dp),
-                    contentPadding = PaddingValues(
-                        start = TvOverscan.Horizontal,
-                        end = TvOverscan.Horizontal,
-                        top = 8.dp,
-                        bottom = TvOverscan.Vertical * 2
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap),
-                    verticalArrangement = Arrangement.spacedBy(24.dp),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .focusRestorer()
-                ) {
-                    items(evaluation.items, key = { it.media.mediaKey }) { ranked ->
-                        val creditHint = ranked.matchedCredits
+                items(evaluation.items, key = { it.media.mediaKey }) { ranked ->
+                    val creditHint = remember(ranked.media.mediaKey, ranked.matchedCredits) {
+                        ranked.matchedCredits
                             .takeIf { it.isNotEmpty() }
                             ?.joinToString(", ") { "${it.name} (${it.roleLabel})" }
-                        TvPosterCard(
-                            media = ranked.media,
-                            affinityPercent = ranked.tasteMatchPercent,
-                            subtitleOverride = creditHint,
-                            onClick = { onOpenMedia(ranked.media.id, ranked.media.mediaType) },
-                            cardWidth = 178.dp
-                        )
                     }
+                    TvPosterCard(
+                        media = ranked.media,
+                        affinityPercent = ranked.tasteMatchPercent,
+                        subtitleOverride = creditHint,
+                        onClick = { onOpenMedia(ranked.media.id, ranked.media.mediaType) },
+                        cardWidth = 164.dp
+                    )
                 }
             }
         }
@@ -629,11 +719,11 @@ fun DiscoverScreen(
                 Column(
                     modifier = Modifier
                         .width(640.dp)
-                        .height(520.dp)
+                        .height(500.dp)
                         .background(KeyifTvColors.Surface, RoundedCornerShape(18.dp))
                         .border(1.dp, KeyifTvColors.PrimaryAmber, RoundedCornerShape(18.dp))
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),

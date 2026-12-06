@@ -77,7 +77,7 @@ fun WatchedScreen(
     }
 
     val watchedRows = remember(watchedItems) {
-        watchedItems.chunked(5)
+        watchedItems.chunked(6)
     }
 
     val recentEpisodes = remember(snapshot.episodeHistories) {
@@ -91,7 +91,7 @@ fun WatchedScreen(
             .fillMaxSize()
             .background(KeyifTvColors.Background),
         contentPadding = PaddingValues(top = TvOverscan.Vertical, bottom = TvOverscan.Vertical * 2),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item(key = "watched_header") {
             Row(
@@ -101,18 +101,11 @@ fun WatchedScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "İzlediklerim (${watchedItems.size})",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = KeyifTvColors.TextPrimary
-                    )
-                    Text(
-                        text = "Tamamladığınız filmler, diziler ve bölüm izleme geçmişiniz",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = KeyifTvColors.PrimaryAmber
-                    )
-                }
+                Text(
+                    text = "İzlediklerim (${watchedItems.size})",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = KeyifTvColors.TextPrimary
+                )
 
                 Row(
                     modifier = Modifier.focusRestorer(),
@@ -239,7 +232,7 @@ fun WatchedScreen(
                             isWatched = true,
                             subtitleOverride = ratingSub,
                             onClick = { onOpenMedia(item.media.id, item.media.mediaType) },
-                            cardWidth = 178.dp
+                            cardWidth = 164.dp
                         )
                     }
                 }

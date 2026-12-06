@@ -65,7 +65,6 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
-import coil3.compose.SubcomposeAsyncImage
 import com.keyif.tv.data.repository.KeyifTvEngineSnapshot
 import com.keyif.tv.data.repository.KeyifTvRepository
 import com.keyif.tv.domain.model.AiReviewSummary
@@ -321,20 +320,22 @@ fun MediaDetailScreen(
                     .clip(RoundedCornerShape(18.dp))
                     .background(KeyifTvColors.Surface)
             ) {
-                val backdropUrl = tmdbImageUrl(media.backdropPath ?: media.posterPath, "w1280")
+                val backdropUrl = remember(media.backdropPath, media.posterPath) {
+                    tmdbImageUrl(media.backdropPath ?: media.posterPath, "w780")
+                }
                 AsyncImage(
                     model = backdropUrl,
                     contentDescription = media.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(445.dp)
+                        .height(316.dp)
                 )
 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(445.dp)
+                        .height(316.dp)
                         .background(
                             Brush.horizontalGradient(
                                 colors = listOf(
@@ -349,9 +350,9 @@ fun MediaDetailScreen(
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(32.dp)
-                        .fillMaxWidth(0.84f),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(22.dp)
+                        .fillMaxWidth(0.86f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1033,7 +1034,7 @@ fun MediaDetailScreen(
                 .padding(TvOverscan.Horizontal)
         ) {
             AsyncImage(
-                model = tmdbImageUrl(galleryImages[safeIdx], "original"),
+                model = tmdbImageUrl(galleryImages[safeIdx], "w1280"),
                 contentDescription = "${media.title} Görsel ${safeIdx + 1}",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
@@ -1111,43 +1112,30 @@ private fun TvEpisodeCard(
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                SubcomposeAsyncImage(
-                    model = tmdbImageUrl(episode.stillPath, "w500"),
-                    contentDescription = episode.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    loading = {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(KeyifTvColors.Surface),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                                tint = KeyifTvColors.TextMuted,
-                                modifier = Modifier.size(32.dp)
-                            )
-                        }
-                    },
-                    error = {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(KeyifTvColors.Surface),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                                tint = KeyifTvColors.TextMuted,
-                                modifier = Modifier.size(32.dp)
-                            )
-                        }
-                    }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(KeyifTvColors.Surface)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = KeyifTvColors.TextMuted,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .align(Alignment.Center)
                 )
+                val stillUrl = remember(episode.stillPath) {
+                    tmdbImageUrl(episode.stillPath, "w300")
+                }
+                if (stillUrl != null) {
+                    AsyncImage(
+                        model = stillUrl,
+                        contentDescription = episode.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
 
                 Box(
                     modifier = Modifier

@@ -43,7 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
 import com.keyif.tv.data.repository.KeyifTvEngineSnapshot
 import com.keyif.tv.data.repository.KeyifTvRepository
 import com.keyif.tv.domain.model.MediaItem
@@ -189,48 +189,43 @@ fun PersonDetailScreen(
                         end = TvOverscan.Horizontal,
                         top = TvOverscan.Vertical
                     )
-                    .background(KeyifTvColors.Surface, RoundedCornerShape(18.dp))
-                    .padding(28.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                    .background(KeyifTvColors.Surface, RoundedCornerShape(16.dp))
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(116.dp)
+                            .size(88.dp)
                             .clip(CircleShape)
                             .background(KeyifTvColors.Background),
                         contentAlignment = Alignment.Center
                     ) {
-                        SubcomposeAsyncImage(
-                            model = tmdbImageUrl(person.profilePath, "w300"),
-                            contentDescription = person.name,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                            loading = {
-                                Icon(
-                                    imageVector = Icons.Filled.Person,
-                                    contentDescription = null,
-                                    tint = KeyifTvColors.TextMuted,
-                                    modifier = Modifier.size(48.dp)
-                                )
-                            },
-                            error = {
-                                Icon(
-                                    imageVector = Icons.Filled.Person,
-                                    contentDescription = null,
-                                    tint = KeyifTvColors.TextMuted,
-                                    modifier = Modifier.size(48.dp)
-                                )
-                            }
+                        Icon(
+                            imageVector = Icons.Filled.Person,
+                            contentDescription = null,
+                            tint = KeyifTvColors.TextMuted,
+                            modifier = Modifier.size(40.dp)
                         )
+                        val profileUrl = remember(person.profilePath) {
+                            tmdbImageUrl(person.profilePath, "w185")
+                        }
+                        if (profileUrl != null) {
+                            AsyncImage(
+                                model = profileUrl,
+                                contentDescription = person.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
 
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         val subMeta = buildList {
                             add(primaryRole.labelTr)
@@ -247,7 +242,7 @@ fun PersonDetailScreen(
 
                         Text(
                             text = person.name,
-                            style = MaterialTheme.typography.displaySmall,
+                            style = MaterialTheme.typography.headlineMedium,
                             color = KeyifTvColors.TextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -256,9 +251,9 @@ fun PersonDetailScreen(
                         if (person.biography.isNotBlank()) {
                             Text(
                                 text = person.biography,
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = KeyifTvColors.TextSecondary,
-                                maxLines = 3,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }

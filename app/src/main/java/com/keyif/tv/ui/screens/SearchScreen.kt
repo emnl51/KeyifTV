@@ -106,26 +106,21 @@ fun SearchScreen(
                 horizontal = TvOverscan.Horizontal,
                 vertical = TvOverscan.Vertical
             ),
-        horizontalArrangement = Arrangement.spacedBy(28.dp)
+        horizontalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         // Left Column: Integrated D-Pad On-Screen Keyboard
         Column(
             modifier = Modifier
-                .weight(0.36f)
+                .weight(0.35f)
                 .fillMaxHeight()
-                .background(KeyifTvColors.Surface, RoundedCornerShape(16.dp))
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .background(KeyifTvColors.Surface, RoundedCornerShape(14.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "TMDB & Yerel Arama",
+                text = "Arama",
                 style = MaterialTheme.typography.titleLarge,
                 color = KeyifTvColors.TextPrimary
-            )
-            Text(
-                text = "TMDB ve yerel katalog üzerinden paralel arama",
-                style = MaterialTheme.typography.labelMedium,
-                color = KeyifTvColors.TextSecondary
             )
 
             TvTextInputBox(
@@ -202,12 +197,12 @@ fun SearchScreen(
         // Right Column: Live Results Split Into Yapımlar & Kişiler
         Column(
             modifier = Modifier
-                .weight(0.64f)
+                .weight(0.65f)
                 .fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 KeyifTvButton(
@@ -215,7 +210,8 @@ fun SearchScreen(
                     containerColor = if (activeTab == 0) KeyifTvColors.PrimaryAmber else KeyifTvColors.Surface,
                     contentColor = if (activeTab == 0) Color(0xFF0B0E14) else KeyifTvColors.TextSecondary,
                     focusedContainerColor = Color(0xFFFBBF24),
-                    focusedContentColor = Color(0xFF0B0E14)
+                    focusedContentColor = Color(0xFF0B0E14),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Text("Yapımlar (${mediaResults.size})")
                 }
@@ -224,7 +220,8 @@ fun SearchScreen(
                     containerColor = if (activeTab == 1) KeyifTvColors.PrimaryAmber else KeyifTvColors.Surface,
                     contentColor = if (activeTab == 1) Color(0xFF0B0E14) else KeyifTvColors.TextSecondary,
                     focusedContainerColor = Color(0xFFFBBF24),
-                    focusedContentColor = Color(0xFF0B0E14)
+                    focusedContentColor = Color(0xFF0B0E14),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Text("Kişiler & Künye (${personResults.size})")
                 }
@@ -242,9 +239,9 @@ fun SearchScreen(
                     SearchEmptyState(query = query, onClear = { query = "" })
                 } else {
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 155.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                        columns = GridCells.Adaptive(minSize = 148.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
                         modifier = Modifier
                             .fillMaxSize()
                             .focusRestorer()
@@ -256,7 +253,7 @@ fun SearchScreen(
                                 isWatched = inter?.isWatched == true,
                                 inWatchlist = inter?.inWatchlist == true,
                                 onClick = { onOpenMedia(item.id, item.mediaType) },
-                                cardWidth = 165.dp
+                                cardWidth = 156.dp
                             )
                         }
                     }

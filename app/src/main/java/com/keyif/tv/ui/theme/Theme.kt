@@ -30,10 +30,10 @@ object KeyifTvColors {
 }
 
 object TvOverscan {
-    val Horizontal = 48.dp
-    val Vertical = 27.dp
-    val SectionGap = 28.dp
-    val CardGap = 18.dp
+    val Horizontal = 36.dp
+    val Vertical = 16.dp
+    val SectionGap = 20.dp
+    val CardGap = 14.dp
 }
 
 private val KeyifTvDarkColorScheme = darkColorScheme(

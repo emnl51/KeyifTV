@@ -63,6 +63,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -73,6 +74,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -181,68 +184,147 @@ class KeyifTvRepository(
 
     val preferencesFlow: Flow<UserPreferences> = prefsRepo.preferencesFlow
 
-    private val localDbFlow = combine(
-        dao.observeAllMediaWithCredits(),
-        dao.observeAllPeople(),
-        dao.observeAllInteractions(),
-        dao.observeAllEpisodeHistories(),
-        dao.observeFavoritePeople()
-    ) { a, b, c, d, e ->
-        LocalDbBundle(a, b, c, d, e)
-    }
-
-    private data class LocalDbBundle(
-        val catalogRel: List<MediaWithCreditsRelation>,
-        val peopleRel: List<PersonEntity>,
-        val interactionsRel: List<UserInteractionEntity>,
-        val episodeHistoriesRel: List<EpisodeHistoryEntity>,
-        val favoritesRel: List<FavoritePersonEntity>
+    private data class ScoringPreferencesKey(
+        val directorWeight: Int,
+        val writerWeight: Int,
+        val actorWeight: Int,
+        val genreWeight: Int,
+        val negativePenaltyWeight: Int,
+        val discoveryMode: DiscoveryMode,
+        val minVoteAverage: Float,
+        val minVoteCount: Int,
+        val preferredEra: com.keyif.tv.domain.model.PreferredEra,
+        val showAnime: Boolean,
+        val hiddenGenreIds: Set<Int>
     )
 
-    private val baseEngineSnapshotFlow = combine(
-        localDbFlow,
-        dao.observeAllFeedback(),
+    private data class ScoringInputs(
+        val catalogRel: List<MediaWithCreditsRelation>,
+        val interactionsRel: List<UserInteractionEntity>,
+        val favoritesRel: List<FavoritePersonEntity>,
+        val feedbackRel: List<FeedbackEntity>,
+        val scoringPrefs: ScoringPreferencesKey,
+        val fullPreferencesForScoring: UserPreferences
+    )
+
+    private data class ComputedScoringBundle(
+        val catalog: List<MediaWithCredits>,
+        val interactions: List<UserMediaInteraction>,
+        val favorites: List<FavoritePerson>,
+        val feedbackMap: Map<String, FeedbackAction>,
+        val profile: BuiltUserProfile,
+        val personMediaIndex: Map<String, List<MatchedCreditReason>>,
+        val recommendations: List<AffinityRecommendation>
+    )
+
+    private data class AuxiliaryEngineBundle(
+        val allPeopleRel: List<PersonEntity>,
+        val episodeHistoriesRel: List<EpisodeHistoryEntity>,
+        val preferences: UserPreferences
+    )
+
+    private val scoringPrefsFlow: Flow<Pair<ScoringPreferencesKey, UserPreferences>> =
         prefsRepo.preferencesFlow
-    ) { dbBundle, feedbackRel, preferences ->
-        val catalog = dbBundle.catalogRel.map { it.toDomain() }
-        val allPeople = dbBundle.peopleRel.map { it.toDomain() }
-        val interactions = dbBundle.interactionsRel.map { it.toDomain() }
-        val episodeHistories = dbBundle.episodeHistoriesRel.map { it.toDomain() }
-        val favorites = dbBundle.favoritesRel.map { it.toDomain() }
-        val feedbackMap = feedbackRel.associate { it.mediaKey to it.toAction() }
+            .map { prefs ->
+                ScoringPreferencesKey(
+                    directorWeight = prefs.directorWeight,
+                    writerWeight = prefs.writerWeight,
+                    actorWeight = prefs.actorWeight,
+                    genreWeight = prefs.genreWeight,
+                    negativePenaltyWeight = prefs.negativePenaltyWeight,
+                    discoveryMode = prefs.discoveryMode,
+                    minVoteAverage = prefs.minVoteAverage,
+                    minVoteCount = prefs.minVoteCount,
+                    preferredEra = prefs.preferredEra,
+                    showAnime = prefs.showAnime,
+                    hiddenGenreIds = prefs.hiddenGenreIds
+                ) to prefs
+            }
+            .distinctUntilChanged { old, new -> old.first == new.first }
 
-        val profile = TasteProfiler.buildUserProfile(
-            catalog = catalog,
-            interactions = interactions,
-            favorites = favorites,
-            preferences = preferences
+    @OptIn(FlowPreview::class)
+    private val computedScoringFlow: Flow<ComputedScoringBundle> = combine(
+        dao.observeAllMediaWithCredits(),
+        dao.observeAllInteractions(),
+        dao.observeFavoritePeople(),
+        dao.observeAllFeedback(),
+        scoringPrefsFlow
+    ) { catalogRel, interactionsRel, favoritesRel, feedbackRel, prefsPair ->
+        ScoringInputs(
+            catalogRel = catalogRel,
+            interactionsRel = interactionsRel,
+            favoritesRel = favoritesRel,
+            feedbackRel = feedbackRel,
+            scoringPrefs = prefsPair.first,
+            fullPreferencesForScoring = prefsPair.second
         )
-        val personMediaIndex = DiscoverRanker.buildPersonMediaIndex(catalog, profile)
-        val excludedKeys = interactions
-            .filter { it.isWatched || it.inWatchlist }
-            .map { it.mediaKey }
-            .toSet()
+    }
+        .debounce(120)
+        .map { inputs ->
+            val catalog = inputs.catalogRel.map { it.toDomain() }
+            val interactions = inputs.interactionsRel.map { it.toDomain() }
+            val favorites = inputs.favoritesRel.map { it.toDomain() }
+            val feedbackMap = inputs.feedbackRel.associate { it.mediaKey to it.toAction() }
+            val preferences = inputs.fullPreferencesForScoring
 
-        val recommendations = CandidateScorer.scoreAndRankCandidates(
-            catalog = catalog,
-            profile = profile,
-            preferences = preferences,
-            excludedKeys = excludedKeys,
-            feedbackMap = feedbackMap
-        )
+            val profile = TasteProfiler.buildUserProfile(
+                catalog = catalog,
+                interactions = interactions,
+                favorites = favorites,
+                preferences = preferences
+            )
+            val personMediaIndex = DiscoverRanker.buildPersonMediaIndex(catalog, profile)
+            val excludedKeys = interactions
+                .filter { it.isWatched || it.inWatchlist }
+                .map { it.mediaKey }
+                .toSet()
 
+            val recommendations = CandidateScorer.scoreAndRankCandidates(
+                catalog = catalog,
+                profile = profile,
+                preferences = preferences,
+                excludedKeys = excludedKeys,
+                feedbackMap = feedbackMap
+            )
+
+            ComputedScoringBundle(
+                catalog = catalog,
+                interactions = interactions,
+                favorites = favorites,
+                feedbackMap = feedbackMap,
+                profile = profile,
+                personMediaIndex = personMediaIndex,
+                recommendations = recommendations
+            )
+        }
+
+    @OptIn(FlowPreview::class)
+    private val auxiliaryBundleFlow: Flow<AuxiliaryEngineBundle> = combine(
+        dao.observeAllPeople(),
+        dao.observeAllEpisodeHistories(),
+        prefsRepo.preferencesFlow
+    ) { peopleRel, episodeHistoriesRel, preferences ->
+        AuxiliaryEngineBundle(peopleRel, episodeHistoriesRel, preferences)
+    }.debounce(80)
+
+    private val baseEngineSnapshotFlow = combine(
+        computedScoringFlow,
+        auxiliaryBundleFlow
+    ) { scored, aux ->
+        val allPeople = aux.allPeopleRel.map { it.toDomain() }
+        val episodeHistories = aux.episodeHistoriesRel.map { it.toDomain() }
         KeyifTvEngineSnapshot(
             isReady = true,
-            catalog = catalog,
+            catalog = scored.catalog,
             allPeople = allPeople,
-            interactions = interactions,
+            interactions = scored.interactions,
             episodeHistories = episodeHistories,
-            favorites = favorites,
-            feedbackMap = feedbackMap,
-            preferences = preferences,
-            profile = profile,
-            personMediaIndex = personMediaIndex,
-            recommendations = recommendations
+            favorites = scored.favorites,
+            feedbackMap = scored.feedbackMap,
+            preferences = aux.preferences,
+            profile = scored.profile,
+            personMediaIndex = scored.personMediaIndex,
+            recommendations = scored.recommendations
         )
     }
 

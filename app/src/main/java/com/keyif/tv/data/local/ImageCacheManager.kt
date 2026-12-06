@@ -7,6 +7,7 @@ import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.request.CachePolicy
+import coil3.request.allowRgb565
 import coil3.request.crossfade
 import com.keyif.tv.domain.model.ImageCacheStats
 import java.io.File
@@ -16,7 +17,7 @@ import okio.Path.Companion.toOkioPath
 
 object ImageCacheManager {
     const val IMAGE_CACHE_DIR_NAME = "keyif_image_cache"
-    const val IMAGE_DISK_CACHE_MAX_BYTES: Long = 512L * 1024L * 1024L
+    const val IMAGE_DISK_CACHE_MAX_BYTES: Long = 192L * 1024L * 1024L
 
     fun cacheDirectory(context: Context): File {
         val dir = File(context.cacheDir, IMAGE_CACHE_DIR_NAME)
@@ -31,7 +32,7 @@ object ImageCacheManager {
         return ImageLoader.Builder(context)
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(appContext, 0.25)
+                    .maxSizePercent(appContext, 0.14)
                     .build()
             }
             .diskCache {
@@ -43,7 +44,8 @@ object ImageCacheManager {
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .networkCachePolicy(CachePolicy.ENABLED)
-            .crossfade(true)
+            .allowRgb565(true)
+            .crossfade(false)
             .build()
     }
 

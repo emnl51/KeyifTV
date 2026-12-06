@@ -7,7 +7,6 @@ package com.keyif.tv.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -66,68 +66,76 @@ fun LibraryScreen(
             .toList()
     }
 
-    Column(
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 152.dp),
+        contentPadding = PaddingValues(
+            start = TvOverscan.Horizontal,
+            end = TvOverscan.Horizontal,
+            top = TvOverscan.Vertical,
+            bottom = TvOverscan.Vertical * 2
+        ),
+        horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
         modifier = Modifier
             .fillMaxSize()
             .background(KeyifTvColors.Background)
-            .padding(top = TvOverscan.Vertical),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .focusRestorer()
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = TvOverscan.Horizontal),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "Kütüphanem & İzleme Listem",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = KeyifTvColors.TextPrimary
-                )
-                Text(
-                    text = "${watchlistEntries.size} yapım izlenmeyi bekliyor · Kişisel zevk profilinden izole tutulur",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = KeyifTvColors.PrimaryAmber
-                )
-            }
-
+        item(key = "library_compact_header", span = { GridItemSpan(maxLineSpan) }) {
             Row(
-                modifier = Modifier.focusRestorer(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                LibraryFilterChip(
-                    label = "Tümü",
-                    selected = filterType == null,
-                    onClick = { filterType = null }
-                )
-                LibraryFilterChip(
-                    label = "Filmler",
-                    selected = filterType == MediaType.MOVIE,
-                    onClick = { filterType = MediaType.MOVIE }
-                )
-                LibraryFilterChip(
-                    label = "Diziler",
-                    selected = filterType == MediaType.TV,
-                    onClick = { filterType = MediaType.TV }
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Kütüphanem",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = KeyifTvColors.TextPrimary
+                    )
+                    Text(
+                        text = "${watchlistEntries.size} yapım · İzleme Listem",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = KeyifTvColors.PrimaryAmber
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.focusRestorer(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LibraryFilterChip(
+                        label = "Tümü",
+                        selected = filterType == null,
+                        onClick = { filterType = null }
+                    )
+                    LibraryFilterChip(
+                        label = "Filmler",
+                        selected = filterType == MediaType.MOVIE,
+                        onClick = { filterType = MediaType.MOVIE }
+                    )
+                    LibraryFilterChip(
+                        label = "Diziler",
+                        selected = filterType == MediaType.TV,
+                        onClick = { filterType = MediaType.TV }
+                    )
+                }
             }
         }
 
         if (watchlistEntries.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = TvOverscan.Horizontal, vertical = 24.dp),
-                contentAlignment = Alignment.Center
-            ) {
+            item(key = "library_empty_state", span = { GridItemSpan(maxLineSpan) }) {
                 Column(
                     modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp)
                         .background(KeyifTvColors.Surface, RoundedCornerShape(16.dp))
-                        .padding(32.dp),
+                        .padding(28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
                         text = "İzleme listenizde henüz yapım bulunmuyor",
@@ -136,7 +144,7 @@ fun LibraryScreen(
                     )
                     Text(
                         text = "Keşfet veya Arama ekranından beğendiğiniz film ve dizileri listenize ekleyebilirsiniz.",
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = KeyifTvColors.TextSecondary
                     )
                     KeyifTvButton(
@@ -147,51 +155,36 @@ fun LibraryScreen(
                 }
             }
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 180.dp),
-                contentPadding = PaddingValues(
-                    start = TvOverscan.Horizontal,
-                    end = TvOverscan.Horizontal,
-                    top = 8.dp,
-                    bottom = TvOverscan.Vertical * 2
-                ),
-                horizontalArrangement = Arrangement.spacedBy(TvOverscan.CardGap),
-                verticalArrangement = Arrangement.spacedBy(24.dp),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .focusRestorer()
-            ) {
-                items(watchlistEntries, key = { it.mediaKey }) { media ->
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TvPosterCard(
-                            media = media,
-                            inWatchlist = true,
-                            onClick = { onOpenMedia(media.id, media.mediaType) },
-                            cardWidth = 185.dp
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            KeyifTvOutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        repository.toggleWatched(media.id, media.mediaType)
-                                    }
-                                },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                borderColor = KeyifTvColors.EmeraldWatched
-                            ) {
-                                Text("İzledim", style = MaterialTheme.typography.labelMedium)
-                            }
-                            KeyifTvOutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        repository.toggleWatchlist(media.id, media.mediaType)
-                                    }
-                                },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                focusedBorderColor = KeyifTvColors.CrimsonAlert
-                            ) {
-                                Text("Çıkar", style = MaterialTheme.typography.labelMedium)
-                            }
+            items(watchlistEntries, key = { it.mediaKey }) { media ->
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TvPosterCard(
+                        media = media,
+                        inWatchlist = true,
+                        onClick = { onOpenMedia(media.id, media.mediaType) },
+                        cardWidth = 164.dp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        KeyifTvOutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    repository.toggleWatched(media.id, media.mediaType)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            borderColor = KeyifTvColors.EmeraldWatched
+                        ) {
+                            Text("İzledim", style = MaterialTheme.typography.labelMedium)
+                        }
+                        KeyifTvOutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    repository.toggleWatchlist(media.id, media.mediaType)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            focusedBorderColor = KeyifTvColors.CrimsonAlert
+                        ) {
+                            Text("Çıkar", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }

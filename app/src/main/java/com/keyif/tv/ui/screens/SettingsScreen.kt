@@ -122,50 +122,38 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(KeyifTvColors.Background)
     ) {
-        // Fixed compact top header + horizontal 6-tab bar
-        Column(
+        // Compact single-row top header + horizontal tabs
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
                     start = TvOverscan.Horizontal,
                     end = TvOverscan.Horizontal,
                     top = TvOverscan.Vertical,
-                    bottom = 14.dp
+                    bottom = 10.dp
                 ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Ayarlar",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = KeyifTvColors.TextPrimary
-                    )
-                    Text(
-                        text = "Kategoriler arası geçiş yapmak için üst sekmeleri kullanın",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = KeyifTvColors.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            SettingsTopTabBar(
-                selectedTab = selectedTab,
-                onSelectTab = { selectedTab = it }
+            Text(
+                text = "Ayarlar",
+                style = MaterialTheme.typography.titleLarge,
+                color = KeyifTvColors.TextPrimary
             )
+
+            Box(modifier = Modifier.weight(1f)) {
+                SettingsTopTabBar(
+                    selectedTab = selectedTab,
+                    onSelectTab = { selectedTab = it }
+                )
+            }
         }
 
         // Focused single-category content area
         AnimatedContent(
             targetState = selectedTab,
             transitionSpec = {
-                fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(140))
+                fadeIn(animationSpec = tween(100)) togetherWith fadeOut(animationSpec = tween(80))
             },
             modifier = Modifier.weight(1f),
             label = "settingsTabContent"
@@ -185,7 +173,7 @@ fun SettingsScreen(
                     top = 4.dp,
                     bottom = TvOverscan.Vertical
                 ),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 when (activeTab) {
                     SettingsTab.ACCOUNT -> {

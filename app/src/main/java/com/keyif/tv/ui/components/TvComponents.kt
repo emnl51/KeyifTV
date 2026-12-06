@@ -6,10 +6,7 @@
 
 package com.keyif.tv.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
@@ -20,7 +17,7 @@ import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -86,8 +83,6 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
@@ -108,7 +103,7 @@ import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.ProvideTextStyle
 import androidx.tv.material3.Text
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
 import com.keyif.tv.domain.model.MediaItem
 import com.keyif.tv.domain.model.PersonRole
 import com.keyif.tv.ui.theme.KeyifTvColors
@@ -189,7 +184,7 @@ fun KeyifTvPlaySymbol(
     }
 }
 
-fun tmdbImageUrl(path: String?, size: String = "w500"): String? =
+fun tmdbImageUrl(path: String?, size: String = "w342"): String? =
     com.keyif.tv.config.ProjectApiConfig.tmdbImageUrl(path, size)
 
 /**
@@ -259,41 +254,52 @@ fun TvPosterCard(
     inWatchlist: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    cardWidth: Dp = 196.dp
+    cardWidth: Dp = 168.dp
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
+    val imageUrl = remember(media.posterPath) { tmdbImageUrl(media.posterPath, "w342") }
+    var isImageLoaded by remember(imageUrl) { mutableStateOf(false) }
+    val metaText = remember(media.mediaKey, media.releaseYear, media.voteAverage, affinityPercent) {
+        buildList {
+            if (media.releaseYear > 0) add(media.releaseYear.toString())
+            add(media.mediaType.turkishLabel)
+            add("★ ${String.format(Locale.US, "%.1f", media.voteAverage)}")
+            if (affinityPercent != null) add("%$affinityPercent Uyum")
+        }.joinToString(" · ")
+    }
+
     Column(
         modifier = modifier.width(cardWidth),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         KeyifTvCard(
             onClick = onClick,
             shape = shape,
-            focusedScale = 1.06f,
+            focusedScale = 1.05f,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                val imageUrl = tmdbImageUrl(media.posterPath, "w500")
-                SubcomposeAsyncImage(
-                    model = imageUrl,
-                    contentDescription = media.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    loading = {
-                        PosterFallbackBox(title = media.title)
-                    },
-                    error = {
-                        PosterFallbackBox(title = media.title)
-                    }
-                )
+                if (!isImageLoaded || imageUrl == null) {
+                    PosterFallbackBox(title = media.title)
+                }
+                if (imageUrl != null) {
+                    AsyncImage(
+                        model = imageUrl,
+                        contentDescription = media.title,
+                        contentScale = ContentScale.Crop,
+                        onSuccess = { isImageLoaded = true },
+                        onError = { isImageLoaded = false },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
 
                 // Measured dark scrim at bottom for legibility
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(76.dp)
+                        .height(64.dp)
                         .align(Alignment.BottomCenter)
                         .background(
                             Brush.verticalGradient(
@@ -310,8 +316,8 @@ fun TvPosterCard(
                         tint = if (isWatched) KeyifTvColors.EmeraldWatched else KeyifTvColors.PrimaryAmber,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(10.dp)
-                            .size(20.dp)
+                            .padding(8.dp)
+                            .size(18.dp)
                     )
                 }
 
@@ -344,14 +350,8 @@ fun TvPosterCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            val metaParts = buildList {
-                if (media.releaseYear > 0) add(media.releaseYear.toString())
-                add(media.mediaType.turkishLabel)
-                add("★ ${String.format(Locale.US, "%.1f", media.voteAverage)}")
-                if (affinityPercent != null) add("%$affinityPercent Uyum")
-            }
             Text(
-                text = metaParts.joinToString(" · "),
+                text = metaText,
                 style = MaterialTheme.typography.labelMedium,
                 color = if (affinityPercent != null) KeyifTvColors.PrimaryAmber else KeyifTvColors.TextSecondary,
                 maxLines = 1,
@@ -382,55 +382,55 @@ fun TvPersonCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(12.dp)
+    val avatarUrl = remember(profilePath) { tmdbImageUrl(profilePath, "w185") }
+    val sub = remember(id, role, affinityPercent, watchedCount) {
+        buildList {
+            add(role.labelTr)
+            if (affinityPercent != null) add("%$affinityPercent")
+            if (watchedCount > 0) add("$watchedCount yapım")
+        }.joinToString(" · ")
+    }
+
     KeyifTvCard(
         onClick = onClick,
         shape = shape,
-        focusedScale = 1.05f,
-        modifier = modifier.width(210.dp)
+        focusedScale = 1.04f,
+        modifier = modifier.width(196.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(56.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(KeyifTvColors.Background),
                 contentAlignment = Alignment.Center
             ) {
-                val avatarUrl = tmdbImageUrl(profilePath, "w185")
-                SubcomposeAsyncImage(
-                    model = avatarUrl,
-                    contentDescription = name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    loading = {
-                        Icon(
-                            imageVector = Icons.Filled.Person,
-                            contentDescription = null,
-                            tint = KeyifTvColors.TextMuted,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    },
-                    error = {
-                        Icon(
-                            imageVector = Icons.Filled.Person,
-                            contentDescription = null,
-                            tint = KeyifTvColors.TextMuted,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
+                Icon(
+                    imageVector = Icons.Filled.Person,
+                    contentDescription = null,
+                    tint = KeyifTvColors.TextMuted,
+                    modifier = Modifier.size(24.dp)
                 )
+                if (avatarUrl != null) {
+                    AsyncImage(
+                        model = avatarUrl,
+                        contentDescription = name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -453,11 +453,6 @@ fun TvPersonCard(
                         )
                     }
                 }
-                val sub = buildList {
-                    add(role.labelTr)
-                    if (affinityPercent != null) add("%$affinityPercent")
-                    if (watchedCount > 0) add("$watchedCount yapım")
-                }.joinToString(" · ")
                 Text(
                     text = sub,
                     style = MaterialTheme.typography.labelMedium,
@@ -508,7 +503,7 @@ fun TvHorizontalShelf(
     subtitle: String? = null,
     content: LazyListScope.() -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TvSectionHeader(title = title, subtitle = subtitle)
         TvHoverScrollableRow(content = content)
     }
@@ -523,30 +518,13 @@ fun TvHoverScrollableRow(
 ) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    var isShelfHovered by remember { mutableStateOf(false) }
+    val hoverSource = remember { MutableInteractionSource() }
+    val isShelfHovered by hoverSource.collectIsHoveredAsState()
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        when (event.type) {
-                            PointerEventType.Enter -> isShelfHovered = true
-                            PointerEventType.Exit -> isShelfHovered = false
-                            PointerEventType.Scroll -> {
-                                val deltaX = event.changes.firstOrNull()?.scrollDelta?.x ?: 0f
-                                if (deltaX != 0f) {
-                                    scope.launch {
-                                        listState.scrollBy(deltaX * 80f)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            .hoverable(hoverSource)
     ) {
         ProvideTvPivotScroll {
             LazyRow(
@@ -560,16 +538,11 @@ fun TvHoverScrollableRow(
             )
         }
 
-        AnimatedVisibility(
-            visible = isShelfHovered && listState.canScrollBackward,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 10.dp)
-        ) {
+        if (isShelfHovered && listState.canScrollBackward) {
             Box(
                 modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 10.dp)
                     .size(48.dp)
                     .clip(CircleShape)
                     .background(KeyifTvColors.Surface.copy(alpha = 0.92f))
@@ -591,16 +564,11 @@ fun TvHoverScrollableRow(
             }
         }
 
-        AnimatedVisibility(
-            visible = isShelfHovered && listState.canScrollForward,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 10.dp)
-        ) {
+        if (isShelfHovered && listState.canScrollForward) {
             Box(
                 modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 10.dp)
                     .size(48.dp)
                     .clip(CircleShape)
                     .background(KeyifTvColors.Surface.copy(alpha = 0.92f))
@@ -776,7 +744,7 @@ fun KeyifTvFilterChip(
     focusedContentColor: Color = KeyifTvColors.TextPrimary,
     focusedSelectedContentColor: Color = Color(0xFF0B0E14),
     selectedBorderColor: Color = KeyifTvColors.PrimaryAmber,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
     shape: Shape = RoundedCornerShape(10.dp),
     content: @Composable RowScope.() -> Unit
 ) {

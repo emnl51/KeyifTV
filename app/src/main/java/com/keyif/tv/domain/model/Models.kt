@@ -487,7 +487,7 @@ data class LocalDatabaseStats(
 
 data class ImageCacheStats(
     val usedBytes: Long = 0L,
-    val maxBytes: Long = 512L * 1024L * 1024L,
+    val maxBytes: Long = 192L * 1024L * 1024L,
     val fileCount: Int = 0
 )
 

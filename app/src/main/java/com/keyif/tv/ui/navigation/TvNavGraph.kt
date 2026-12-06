@@ -193,7 +193,7 @@ fun TvAppShell(
                             }
                         }
                     }
-                    .padding(start = 12.dp, end = 8.dp, top = 20.dp, bottom = 14.dp),
+                    .padding(start = 8.dp, end = 6.dp, top = 12.dp, bottom = 10.dp),
                 horizontalAlignment = Alignment.Start
             ) {
                 // Pinned top brand header
@@ -208,19 +208,19 @@ fun TvAppShell(
                 if (isExpanded) {
                     Row(
                         modifier = Modifier
-                            .width(204.dp)
+                            .width(196.dp)
                             .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable(onClick = toggleDrawer)
                             .semantics { contentDescription = headerDescription }
                             .testTag("drawer_brand_header")
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         KeyifTvPlaySymbol(
-                            modifier = Modifier.size(24.dp),
+                            modifier = Modifier.size(22.dp),
                             innerCutoutColor = KeyifTvColors.Surface
                         )
                         Text(
@@ -242,7 +242,7 @@ fun TvAppShell(
                         contentAlignment = Alignment.Center
                     ) {
                         KeyifTvPlaySymbol(
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(20.dp),
                             innerCutoutColor = KeyifTvColors.Surface
                         )
                     }
@@ -250,8 +250,8 @@ fun TvAppShell(
 
                 Box(
                     modifier = Modifier
-                        .then(if (isExpanded) Modifier.width(204.dp) else Modifier.width(48.dp))
-                        .padding(top = 6.dp, bottom = 8.dp)
+                        .then(if (isExpanded) Modifier.width(196.dp) else Modifier.width(48.dp))
+                        .padding(top = 4.dp, bottom = 6.dp)
                         .height(1.dp)
                         .background(KeyifTvColors.HairlineBorder)
                 )

@@ -46,7 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
 import com.keyif.tv.data.repository.KeyifTvEngineSnapshot
 import com.keyif.tv.data.repository.KeyifTvRepository
 import com.keyif.tv.domain.model.CalendarBucket
@@ -91,25 +91,16 @@ fun LazyListScope.homeCalendarItems(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(
+            Text(
+                text = "Dizi & Film Takvimi",
+                style = MaterialTheme.typography.titleLarge,
+                color = KeyifTvColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = "Dizi & Film Takvimi",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = KeyifTvColors.TextPrimary
-                )
-                Text(
-                    text = "İzlediğiniz ve listenizdeki dizilerin bölüm tarihleri ile filmlerin vizyon takvimi",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = KeyifTvColors.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+                    .padding(end = 12.dp)
+            )
 
             Row(
                 modifier = Modifier.focusRestorer(),
@@ -563,15 +554,19 @@ internal fun TvCalendarCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
+                    .background(KeyifTvColors.Background)
             ) {
-                SubcomposeAsyncImage(
-                    model = tmdbImageUrl(entry.backdropPath ?: entry.posterPath, "w500"),
-                    contentDescription = entry.showTitle,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    loading = { Box(Modifier.fillMaxSize().background(KeyifTvColors.Background)) },
-                    error = { Box(Modifier.fillMaxSize().background(KeyifTvColors.Background)) }
-                )
+                val imageUrl = remember(entry.backdropPath, entry.posterPath) {
+                    tmdbImageUrl(entry.backdropPath ?: entry.posterPath, "w342")
+                }
+                if (imageUrl != null) {
+                    AsyncImage(
+                        model = imageUrl,
+                        contentDescription = entry.showTitle,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -625,15 +620,19 @@ internal fun MovieCalendarCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
+                    .background(KeyifTvColors.Background)
             ) {
-                SubcomposeAsyncImage(
-                    model = tmdbImageUrl(entry.backdropPath ?: entry.posterPath, "w500"),
-                    contentDescription = entry.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    loading = { Box(Modifier.fillMaxSize().background(KeyifTvColors.Background)) },
-                    error = { Box(Modifier.fillMaxSize().background(KeyifTvColors.Background)) }
-                )
+                val imageUrl = remember(entry.backdropPath, entry.posterPath) {
+                    tmdbImageUrl(entry.backdropPath ?: entry.posterPath, "w342")
+                }
+                if (imageUrl != null) {
+                    AsyncImage(
+                        model = imageUrl,
+                        contentDescription = entry.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
             Column(
                 modifier = Modifier.padding(14.dp),

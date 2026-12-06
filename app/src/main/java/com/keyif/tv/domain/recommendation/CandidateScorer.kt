@@ -26,6 +26,12 @@ import kotlin.math.roundToInt
 object CandidateScorer {
 
     private const val TALK_SHOW_GENRE_ID = 10767
+    private const val MAX_MMR_POOL_SIZE = 140
+
+    private val CREDIT_BILLING_COMPARATOR =
+        compareBy<com.keyif.tv.domain.model.MediaCredit> {
+            if (it.role == PersonRole.ACTOR) it.billingOrder else -1
+        }.thenBy { it.personId }
 
     fun scoreAndRankCandidates(
         catalog: List<MediaWithCredits>,
@@ -50,11 +56,11 @@ object CandidateScorer {
             if (media.voteCount < (preferences.minVoteCount / 2)) continue
 
             // Sort actor credits by billing order ascending BEFORE evaluating top-billed roles
-            val sortedCredits = entry.credits.sortedWith(
-                compareBy<com.keyif.tv.domain.model.MediaCredit> {
-                    if (it.role == PersonRole.ACTOR) it.billingOrder else -1
-                }.thenBy { it.personId }
-            )
+            val sortedCredits = if (entry.credits.size > 1) {
+                entry.credits.sortedWith(CREDIT_BILLING_COMPARATOR)
+            } else {
+                entry.credits
+            }
 
             var creditScore = 0.0
             val matchedReasons = mutableListOf<MatchedCreditReason>()
@@ -164,8 +170,9 @@ object CandidateScorer {
         mode: DiscoveryMode
     ): List<AffinityRecommendation> {
         if (candidates.size <= 2) return candidates
-        val remaining = candidates.toMutableList()
-        val result = mutableListOf<AffinityRecommendation>()
+        val headLimit = min(candidates.size, MAX_MMR_POOL_SIZE)
+        val remaining = candidates.subList(0, headLimit).toMutableList()
+        val result = ArrayList<AffinityRecommendation>(candidates.size)
 
         val creatorPenaltyWeight = when (mode) {
             DiscoveryMode.FOCUSED -> 1.1
@@ -213,6 +220,9 @@ object CandidateScorer {
                 consecutiveTv += 1
                 consecutiveMovies = 0
             }
+        }
+        if (headLimit < candidates.size) {
+            result.addAll(candidates.subList(headLimit, candidates.size))
         }
         return result
     }

@@ -113,4 +113,41 @@ class CandidateScorerTest {
         assertTrue(recs.any { it.media.id == 7999 })
         assertEquals(7999, recs.first().media.id)
     }
+
+    @Test
+    fun `rerankWithDiversityMMR preserves all items beyond MMR pool limit`() {
+        val candidates = (1..180).map { idx ->
+            com.keyif.tv.domain.model.AffinityRecommendation(
+                media = MediaItem(
+                    id = idx,
+                    mediaType = if (idx % 2 == 0) MediaType.MOVIE else MediaType.TV,
+                    title = "Item $idx",
+                    originalTitle = "Item $idx",
+                    overview = "",
+                    posterPath = null,
+                    backdropPath = null,
+                    releaseDate = "2023-01-01",
+                    voteAverage = 8.0,
+                    voteCount = 500,
+                    popularity = 50.0,
+                    runtimeMinutes = 100,
+                    originalLanguage = "en",
+                    originCountry = "US",
+                    genreIds = listOf(18)
+                ),
+                affinityPercent = 90,
+                rawScore = 200.0 - idx,
+                matchedCredits = emptyList(),
+                reasonText = "Test"
+            )
+        }
+
+        val reranked = CandidateScorer.rerankWithDiversityMMR(
+            candidates = candidates,
+            mode = com.keyif.tv.domain.model.DiscoveryMode.BALANCED
+        )
+
+        assertEquals(180, reranked.size)
+        assertEquals(candidates.map { it.media.mediaKey }.toSet(), reranked.map { it.media.mediaKey }.toSet())
+    }
 }

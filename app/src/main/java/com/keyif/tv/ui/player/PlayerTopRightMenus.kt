@@ -53,7 +53,7 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
 import com.keyif.tv.domain.model.EmbedPlayerSource
 import com.keyif.tv.domain.model.EpisodeWatchHistory
 import com.keyif.tv.domain.model.TvEpisodeItem
@@ -458,14 +458,15 @@ private fun EpisodesFloatingCardContent(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(KeyifTvColors.Background)
                         ) {
-                            SubcomposeAsyncImage(
-                                model = tmdbImageUrl(imagePath, "w300"),
-                                contentDescription = ep.name,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                                loading = { EpisodeThumbnailPlaceholder() },
-                                error = { EpisodeThumbnailPlaceholder() }
-                            )
+                            EpisodeThumbnailPlaceholder()
+                            if (!imagePath.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = tmdbImageUrl(imagePath, "w300"),
+                                    contentDescription = ep.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
 
                             if (isCompleted) {
                                 Icon(

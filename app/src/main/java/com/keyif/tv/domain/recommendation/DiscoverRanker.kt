@@ -21,22 +21,26 @@ object DiscoverRanker {
 
     private const val TALK_SHOW_GENRE_ID = 10767
 
+    private val CREDIT_INDEX_COMPARATOR = compareBy<com.keyif.tv.domain.model.MediaCredit> {
+        if (it.role == PersonRole.ACTOR) it.billingOrder else -1
+    }
+
     fun buildPersonMediaIndex(
         catalog: List<MediaWithCredits>,
         profile: BuiltUserProfile
     ): Map<String, List<MatchedCreditReason>> {
+        if (profile.discoverySeedPeople.isEmpty()) return emptyMap()
         val seedIds = profile.discoverySeedPeople.map { it.id }.toSet()
         val index = mutableMapOf<String, MutableList<MatchedCreditReason>>()
 
         for (entry in catalog) {
-            val key = entry.media.mediaKey
-            val sortedCredits = entry.credits.sortedBy {
-                if (it.role == PersonRole.ACTOR) it.billingOrder else -1
+            val matchedRaw = entry.credits.filter { credit ->
+                credit.personId in seedIds && !(credit.role == PersonRole.ACTOR && credit.billingOrder > 14)
             }
-            for (credit in sortedCredits) {
-                if (credit.personId !in seedIds) continue
-                if (credit.role == PersonRole.ACTOR && credit.billingOrder > 14) continue
-                val list = index.getOrPut(key) { mutableListOf() }
+            if (matchedRaw.isEmpty()) continue
+            val ordered = if (matchedRaw.size > 1) matchedRaw.sortedWith(CREDIT_INDEX_COMPARATOR) else matchedRaw
+            val list = ArrayList<MatchedCreditReason>(ordered.size)
+            for (credit in ordered) {
                 if (list.none { it.personId == credit.personId }) {
                     list.add(
                         MatchedCreditReason(
@@ -47,6 +51,9 @@ object DiscoverRanker {
                         )
                     )
                 }
+            }
+            if (list.isNotEmpty()) {
+                index[entry.media.mediaKey] = list
             }
         }
         return index
@@ -97,10 +104,11 @@ object DiscoverRanker {
                 return@filter false
             }
             if (selectedPeopleIds.isNotEmpty()) {
-                val mediaPersonIds = entry.credits.map { it.personId }.toSet()
                 val matchesPeople = when (peopleFilterMode) {
-                    PeopleFilterMode.AND -> selectedPeopleIds.all { it in mediaPersonIds }
-                    PeopleFilterMode.OR -> selectedPeopleIds.any { it in mediaPersonIds }
+                    PeopleFilterMode.AND -> selectedPeopleIds.all { pid ->
+                        entry.credits.any { it.personId == pid }
+                    }
+                    PeopleFilterMode.OR -> entry.credits.any { it.personId in selectedPeopleIds }
                 }
                 if (!matchesPeople) return@filter false
             }
