@@ -74,7 +74,19 @@ fun SearchScreen(
     var personResults by remember { mutableStateOf<List<PersonItem>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
 
-    LaunchedEffect(query, snapshot.catalog.size, snapshot.allPeople.size, snapshot.preferences.tmdbApiKey) {
+    val enabledPluginCount = remember(snapshot.installedPlugins, snapshot.pluginSettings.safeModeEnabled) {
+        snapshot.installedPlugins.count {
+            it.isEnabled && (it.isBundled || !snapshot.pluginSettings.safeModeEnabled)
+        }
+    }
+
+    LaunchedEffect(
+        query,
+        snapshot.catalog.size,
+        snapshot.allPeople.size,
+        snapshot.preferences.tmdbApiKey,
+        enabledPluginCount
+    ) {
         if (query.isBlank()) {
             isSearching = false
             mediaResults = snapshot.catalog.map { it.media }.take(18)
@@ -113,9 +125,18 @@ fun SearchScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Canlı TMDB & Katalog Arama",
+                text = "TMDB & Eklenti Arama",
                 style = MaterialTheme.typography.titleLarge,
                 color = CinandroColors.TextPrimary
+            )
+            Text(
+                text = if (enabledPluginCount > 0) {
+                    "$enabledPluginCount etkin eklenti paralel aramaya dahil"
+                } else {
+                    "Etkin eklenti yok · Yalnızca TMDB ve yerel katalog"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = CinandroColors.TextSecondary
             )
 
             TvTextInputBox(
@@ -220,7 +241,7 @@ fun SearchScreen(
                 }
                 if (isSearching) {
                     Text(
-                        text = "TMDB aranıyor...",
+                        text = "TMDB & eklentiler aranıyor...",
                         style = MaterialTheme.typography.labelMedium,
                         color = CinandroColors.PrimaryAmber
                     )

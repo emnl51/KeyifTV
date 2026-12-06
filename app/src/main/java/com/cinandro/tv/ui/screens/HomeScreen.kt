@@ -62,6 +62,7 @@ import com.cinandro.tv.domain.model.MediaItem
 import com.cinandro.tv.domain.model.MediaType
 import com.cinandro.tv.domain.model.MovieCalendarEntry
 import com.cinandro.tv.domain.model.TvCalendarEntry
+import com.cinandro.tv.domain.model.formatWatchMinuteLabel
 import com.cinandro.tv.ui.components.CinandroButton
 import com.cinandro.tv.ui.components.CinandroFilterChip
 import com.cinandro.tv.ui.components.CinandroOutlinedButton
@@ -217,7 +218,10 @@ fun HomeScreen(
                 }
             },
             onOpenMedia = onOpenMedia,
-            onOpenSettings = onOpenSettings
+            onOpenSettings = onOpenSettings,
+            onPlayTvCalendarEntry = { showId, season, episode ->
+                onPlayMedia(showId, MediaType.TV, season, episode, "")
+            }
         )
 
         if (heroItems.isNotEmpty()) {
@@ -245,10 +249,15 @@ fun HomeScreen(
                         } else {
                             ""
                         }
+                        val minutePart = if (entry.positionMs >= 15_000L) {
+                            "${formatWatchMinuteLabel(entry.positionMs)} · "
+                        } else {
+                            ""
+                        }
                         TvPosterCard(
                             media = entry.media,
                             progressRatio = entry.progressRatio,
-                            subtitleOverride = "$epPrefix%${(entry.progressRatio * 100).toInt()} tamamlandı",
+                            subtitleOverride = "$epPrefix$minutePart%${(entry.progressRatio * 100).toInt()}",
                             onClick = {
                                 onPlayMedia(
                                     entry.media.id,

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -88,6 +89,7 @@ import com.cinandro.tv.ui.screens.HomeScreen
 import com.cinandro.tv.ui.screens.LibraryScreen
 import com.cinandro.tv.ui.screens.MediaDetailScreen
 import com.cinandro.tv.ui.screens.PersonDetailScreen
+import com.cinandro.tv.ui.screens.PluginsScreen
 import com.cinandro.tv.ui.screens.SearchScreen
 import com.cinandro.tv.ui.screens.SettingsScreen
 import com.cinandro.tv.ui.screens.WatchedScreen
@@ -101,6 +103,7 @@ object TvRoutes {
     const val WATCHED = "watched"
     const val CALENDAR = "calendar"
     const val AFFINITY = "affinity"
+    const val PLUGINS = "plugins"
     const val SETTINGS = "settings"
     const val MEDIA_DETAIL = "media/{type}/{id}"
     const val PERSON_DETAIL = "person/{id}"
@@ -139,6 +142,7 @@ private val TV_DRAWER_ITEMS = listOf(
     TvNavItem(TvRoutes.LIBRARY, "library", "Kütüphanem", Icons.Filled.Bookmark),
     TvNavItem(TvRoutes.WATCHED, "watched", "İzlediklerim", Icons.Filled.CheckCircle),
     TvNavItem(TvRoutes.AFFINITY, "affinity", "Künye Profilim", Icons.Filled.AutoAwesome),
+    TvNavItem(TvRoutes.PLUGINS, "plugins", "Eklentiler", Icons.Filled.Extension),
     TvNavItem(TvRoutes.SETTINGS, "settings", "Ayarlar", Icons.Filled.Settings)
 )
 
@@ -272,10 +276,22 @@ fun TvAppShell(
                     )
                 }
 
+                composable(TvRoutes.PLUGINS) {
+                    PluginsScreen(
+                        snapshot = currentSnapshot,
+                        repository = repository
+                    )
+                }
+
                 composable(TvRoutes.SETTINGS) {
                     SettingsScreen(
                         snapshot = currentSnapshot,
-                        repository = repository
+                        repository = repository,
+                        onOpenPlugins = {
+                            navController.navigate(TvRoutes.PLUGINS) {
+                                launchSingleTop = true
+                            }
+                        }
                     )
                 }
 

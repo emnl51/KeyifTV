@@ -7,8 +7,12 @@ package com.cinandro.tv.ui.player
 
 import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
+import android.net.Uri
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -27,38 +31,30 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,19 +76,29 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.cinandro.tv.data.repository.CinandroEngineSnapshot
 import com.cinandro.tv.data.repository.CinandroRepository
+import com.cinandro.tv.domain.model.MediaFullDetail
 import com.cinandro.tv.domain.model.MediaType
 import com.cinandro.tv.domain.model.TvEpisodeItem
 import com.cinandro.tv.domain.model.TvSeasonSummary
+import com.cinandro.tv.domain.model.formatWatchMinuteLabel
 import com.cinandro.tv.domain.player.EmbedPlayerCatalog
 import com.cinandro.tv.ui.components.CinandroButton
 import com.cinandro.tv.ui.components.CinandroFilterChip
@@ -101,6 +107,7 @@ import com.cinandro.tv.ui.theme.CinandroColors
 import com.cinandro.tv.ui.theme.TvOverscan
 import java.net.URI
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -128,6 +135,61 @@ private val ALLOWED_TOP_LEVEL_HOSTS = setOf(
     "youtu.be"
 )
 
+private val AUTO_UNMUTE_JS = """
+    (function() {
+        function unmuteMedia(root) {
+            if (!root || !root.querySelectorAll) return;
+            var els = root.querySelectorAll('video, audio');
+            for (var i = 0; i < els.length; i++) {
+                var el = els[i];
+                if (!el.dataset.cinandroUnmuted) {
+                    el.dataset.cinandroUnmuted = '1';
+                    try {
+                        el.defaultMuted = false;
+                        el.removeAttribute('muted');
+                        el.muted = false;
+                        if (typeof el.volume === 'number' && el.volume === 0) {
+                            el.volume = 1.0;
+                        }
+                    } catch (e) {}
+                }
+            }
+            var all = root.querySelectorAll('*');
+            for (var j = 0; j < all.length; j++) {
+                if (all[j].shadowRoot) {
+                    unmuteMedia(all[j].shadowRoot);
+                }
+            }
+        }
+        unmuteMedia(document);
+        if (!window.__cinandroPlayerApiUnmuted) {
+            window.__cinandroPlayerApiUnmuted = true;
+            try {
+                if (typeof jwplayer === 'function') {
+                    var jw = jwplayer();
+                    if (jw && typeof jw.setMute === 'function') jw.setMute(false);
+                    if (jw && typeof jw.setVolume === 'function') jw.setVolume(100);
+                }
+            } catch (e) {}
+            try {
+                if (window.player && typeof window.player.muted !== 'undefined') {
+                    window.player.muted = false;
+                    if (typeof window.player.volume === 'number' && window.player.volume === 0) {
+                        window.player.volume = 1.0;
+                    }
+                }
+            } catch (e) {}
+            try {
+                var muteBtns = document.querySelectorAll('[aria-label*="Unmute" i], [aria-label*="Sesi aç" i], .jw-icon-volume[aria-label*="Unmute" i], .plyr__control[data-plyr="mute"][aria-pressed="true"]');
+                for (var k = 0; k < muteBtns.length; k++) {
+                    muteBtns[k].click();
+                }
+            } catch (e) {}
+        }
+    })();
+""".trimIndent()
+
+@AndroidOptIn(UnstableApi::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun TvPlayerScreen(
@@ -155,8 +217,11 @@ fun TvPlayerScreen(
             initialSeason to initialEpisode
         } else {
             val latest = snapshot.episodeHistories
-                .filter { it.mediaKey == mediaKey }
+                .filter { it.mediaKey == mediaKey && !it.completed && it.positionMs >= 15_000L }
                 .maxByOrNull { it.updatedAtMs }
+                ?: snapshot.episodeHistories
+                    .filter { it.mediaKey == mediaKey }
+                    .maxByOrNull { it.updatedAtMs }
             if (latest != null) {
                 latest.seasonNumber.coerceAtLeast(1) to latest.episodeNumber.coerceAtLeast(1)
             } else {
@@ -176,40 +241,63 @@ fun TvPlayerScreen(
     var lastInteractionTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var elapsedWatchSec by remember(activeSeason, activeEpisode, isTrailerMode) { mutableLongStateOf(0L) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
+    var webViewGeneration by remember { mutableIntStateOf(0) }
 
-    // In-player Season & Episode Picker Drawer State
-    var episodeDrawerOpen by remember { mutableStateOf(false) }
+    // Top-right Floating Menus State (Sources & TV Season/Episode Picker)
+    var activeTopRightMenu by remember { mutableStateOf(PlayerTopRightMenu.NONE) }
     var seasons by remember(mediaKey) { mutableStateOf<List<TvSeasonSummary>>(emptyList()) }
     var drawerSeasonNumber by remember(defaultTvEpisode) { mutableIntStateOf(defaultTvEpisode.first.coerceAtLeast(1)) }
     var drawerEpisodes by remember(mediaKey) { mutableStateOf<List<TvEpisodeItem>>(emptyList()) }
     var drawerEpisodesLoading by remember(mediaKey) { mutableStateOf(false) }
+    var loadedDetail by remember(mediaKey) { mutableStateOf<MediaFullDetail?>(null) }
+    var showFallbackPosterPath by remember(mediaKey) {
+        mutableStateOf(
+            entry?.media?.posterPath?.takeIf { it.isNotBlank() }
+                ?: entry?.media?.backdropPath?.takeIf { it.isNotBlank() }
+        )
+    }
 
     LaunchedEffect(mediaId, mediaType) {
-        if (mediaType == MediaType.TV) {
-            val detail = repository.loadMediaFullDetail(mediaId, MediaType.TV)
-            seasons = detail?.seasons.orEmpty().sortedBy { it.seasonNumber }
+        if (mediaType == MediaType.TV || entry == null) {
+            val detail = repository.loadMediaFullDetail(mediaId, mediaType)
+            loadedDetail = detail
+            if (mediaType == MediaType.TV) {
+                seasons = detail?.seasons.orEmpty().sortedBy { it.seasonNumber }
+            }
+            showFallbackPosterPath = detail?.media?.posterPath?.takeIf { it.isNotBlank() }
+                ?: entry?.media?.posterPath?.takeIf { it.isNotBlank() }
+                ?: detail?.media?.backdropPath?.takeIf { it.isNotBlank() }
+                ?: entry?.media?.backdropPath?.takeIf { it.isNotBlank() }
         }
     }
 
-    LaunchedEffect(episodeDrawerOpen, drawerSeasonNumber, mediaType) {
-        if (mediaType == MediaType.TV && episodeDrawerOpen) {
+    LaunchedEffect(activeTopRightMenu, drawerSeasonNumber, mediaType) {
+        if (mediaType == MediaType.TV && activeTopRightMenu == PlayerTopRightMenu.EPISODES) {
             drawerEpisodesLoading = true
             drawerEpisodes = repository.loadTvSeasonEpisodes(mediaId, drawerSeasonNumber)
             drawerEpisodesLoading = false
         }
     }
 
-    val resumeBaseMs = remember(mediaKey, activeSeason, activeEpisode, snapshot.episodeHistories) {
+    val resumeBaseMs = remember(mediaKey, activeSeason, activeEpisode) {
         if (mediaType == MediaType.TV && activeSeason > 0 && activeEpisode > 0) {
             val ep = snapshot.episodeHistories.find {
                 it.mediaKey == mediaKey &&
                     it.seasonNumber == activeSeason &&
                     it.episodeNumber == activeEpisode
             }
-            if (ep != null && !ep.completed && ep.progressRatio in 0.02f..0.89f) ep.positionMs else 0L
+            if (ep != null && !ep.completed && ep.positionMs >= 15_000L && ep.progressRatio < 0.90f) {
+                ep.positionMs
+            } else {
+                0L
+            }
         } else {
             val saved = interaction
-            if (saved != null && !saved.isWatched && saved.progressRatio in 0.02f..0.89f) {
+            if (saved != null &&
+                !saved.isWatched &&
+                saved.progressPositionMs >= 15_000L &&
+                saved.progressRatio < 0.90f
+            ) {
                 saved.progressPositionMs
             } else {
                 0L
@@ -217,8 +305,10 @@ fun TvPlayerScreen(
         }
     }
 
-    val estimatedDurationMs = remember(entry, mediaType) {
-        val mins = entry?.media?.runtimeMinutes ?: 0
+    val estimatedDurationMs = remember(entry, loadedDetail, mediaType) {
+        val mins = loadedDetail?.media?.runtimeMinutes?.takeIf { it > 0 }
+            ?: entry?.media?.runtimeMinutes
+            ?: 0
         val resolvedMins = when {
             mins > 0 -> mins
             mediaType == MediaType.TV -> 45
@@ -227,8 +317,57 @@ fun TvPlayerScreen(
         resolvedMins * 60_000L
     }
 
-    val mediaTitle = entry?.media?.title.orEmpty()
-    val embedSources = remember(
+    val mediaTitle = loadedDetail?.media?.title ?: entry?.media?.title.orEmpty()
+    val effectiveSourcePluginId = loadedDetail?.media?.sourcePluginId ?: entry?.media?.sourcePluginId
+    val effectiveSourceDetailUrl = loadedDetail?.media?.sourceDetailUrl ?: entry?.media?.sourceDetailUrl
+    var pluginResolvedSources by remember(mediaKey, activeSeason, activeEpisode) {
+        mutableStateOf<List<com.cinandro.tv.domain.model.EmbedPlayerSource>>(emptyList())
+    }
+
+    LaunchedEffect(
+        mediaId,
+        mediaType,
+        mediaTitle,
+        activeSeason,
+        activeEpisode,
+        effectiveSourcePluginId,
+        effectiveSourceDetailUrl,
+        snapshot.installedPlugins
+    ) {
+        val localItemStreams = (loadedDetail?.media?.streamSources ?: entry?.media?.streamSources.orEmpty())
+            .map { stream ->
+                val direct = stream.isDirectStream || EmbedPlayerCatalog.isDirectStreamUrl(stream.url)
+                com.cinandro.tv.domain.model.EmbedPlayerSource(
+                    id = "item_stream_${stream.id}",
+                    title = if (stream.qualityLabel.isNotBlank()) "${stream.label} (${stream.qualityLabel})" else stream.label,
+                    sourceUrl = stream.url,
+                    recommended = direct,
+                    fast = direct,
+                    resumable = direct,
+                    isFromRepo = true,
+                    repoName = stream.pluginName.ifBlank { "Eklenti" },
+                    isDirectStream = direct,
+                    headers = stream.headers,
+                    cookies = stream.cookies,
+                    subtitles = stream.subtitles,
+                    drmConfig = stream.drmConfig,
+                    qualityLabel = stream.qualityLabel,
+                    pluginId = stream.pluginId
+                )
+            }
+        val dynamicSources = repository.resolvePluginStreamsForMedia(
+            mediaId = mediaId,
+            mediaType = mediaType,
+            title = mediaTitle,
+            season = activeSeason,
+            episode = activeEpisode,
+            sourcePluginId = effectiveSourcePluginId,
+            sourceDetailUrl = effectiveSourceDetailUrl
+        )
+        pluginResolvedSources = (dynamicSources + localItemStreams).distinctBy { it.sourceUrl }
+    }
+
+    val baseEmbedSources = remember(
         mediaId,
         mediaType,
         mediaTitle,
@@ -257,6 +396,10 @@ fun TvPlayerScreen(
         }
     }
 
+    val embedSources = remember(pluginResolvedSources, baseEmbedSources) {
+        (pluginResolvedSources + baseEmbedSources).distinctBy { it.id }
+    }
+
     val safeSourceIndex = selectedSourceIndex.coerceIn(0, (embedSources.size - 1).coerceAtLeast(0))
     val activeSource = embedSources[safeSourceIndex]
     val useDirectExoPlayer = !isTrailerMode && activeSource.isDirectStream && activeSource.sourceUrl.isNotBlank()
@@ -279,7 +422,16 @@ fun TvPlayerScreen(
     val fullscreenContainer = remember { FrameLayout(context) }
 
     val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context).build()
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        ExoPlayer.Builder(context)
+            .setAudioAttributes(audioAttributes, true)
+            .build()
+            .apply {
+                volume = 1f
+            }
     }
 
     DisposableEffect(exoPlayer) {
@@ -303,21 +455,25 @@ fun TvPlayerScreen(
         }
     }
 
-    val webView = remember(context) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var rendererAutoRecoverCount by remember(activeUrl) { mutableIntStateOf(0) }
+
+    val webView = remember(context, webViewGeneration) {
         WebView(context).apply {
             setBackgroundColor(AndroidColor.BLACK)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                databaseEnabled = true
                 mediaPlaybackRequiresUserGesture = false
                 allowContentAccess = true
                 useWideViewPort = true
                 loadWithOverviewMode = true
+                cacheMode = WebSettings.LOAD_DEFAULT
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 setSupportMultipleWindows(false)
                 javaScriptCanOpenWindowsAutomatically = false
@@ -331,6 +487,7 @@ fun TvPlayerScreen(
                     if (view == null) return
                     customCallback?.onCustomViewHidden()
                     customCallback = callback
+                    (view.parent as? ViewGroup)?.removeView(view)
                     fullscreenContainer.removeAllViews()
                     fullscreenContainer.addView(
                         view,
@@ -351,20 +508,36 @@ fun TvPlayerScreen(
             }
         }
     }
+    val webViewDestroyed = remember(webView) { AtomicBoolean(false) }
 
     DisposableEffect(webView, dynamicAllowedHosts, allowAllHttpRedirectsForActiveSource) {
         webView.webViewClient = object : WebViewClient() {
+            private var pageFinishGeneration = 0
+
             override fun onPageStarted(
                 view: WebView?,
                 url: String?,
                 favicon: android.graphics.Bitmap?
             ) {
+                pageFinishGeneration += 1
                 isPageLoading = true
                 playerErrorMessage = null
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 isPageLoading = false
+                if (view == null || url.isNullOrBlank() || url == "about:blank" || webViewDestroyed.get()) {
+                    return
+                }
+                val gen = ++pageFinishGeneration
+                val delays = longArrayOf(0L, 400L, 1_200L, 2_500L)
+                for (delayMs in delays) {
+                    view.postDelayed({
+                        if (pageFinishGeneration == gen && !webViewDestroyed.get()) {
+                            runCatching { view.evaluateJavascript(AUTO_UNMUTE_JS, null) }
+                        }
+                    }, delayMs)
+                }
             }
 
             override fun onReceivedError(
@@ -409,23 +582,129 @@ fun TvPlayerScreen(
                 }
                 return false
             }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                if (view !== webView) return true
+                val didCrash = detail?.didCrash() ?: true
+                Log.w("TvPlayerScreen", "WebView renderer gone (didCrash=$didCrash)")
+                isPageLoading = false
+                fullscreenContainer.removeAllViews()
+                customFullscreenView = null
+                if (webViewDestroyed.compareAndSet(false, true)) {
+                    (webView.parent as? ViewGroup)?.removeView(webView)
+                    runCatching {
+                        webView.stopLoading()
+                        webView.webChromeClient = null
+                        webView.removeAllViews()
+                        webView.destroy()
+                    }
+                }
+                webViewGeneration += 1
+                if (!didCrash && rendererAutoRecoverCount == 0) {
+                    rendererAutoRecoverCount += 1
+                    reloadNonce += 1
+                } else {
+                    playerErrorMessage =
+                        "Oynatıcı web motoru beklenmedik şekilde kapandı. Tekrar deneyebilir veya başka bir kaynağa geçebilirsiniz."
+                }
+                return true
+            }
         }
         onDispose { }
+    }
+
+    DisposableEffect(lifecycleOwner, webView, exoPlayer, useDirectExoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    exoPlayer.pause()
+                    if (!webViewDestroyed.get()) {
+                        runCatching { webView.onPause() }
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (!useDirectExoPlayer && !webViewDestroyed.get()) {
+                        runCatching { webView.onResume() }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     LaunchedEffect(activeUrl, useDirectExoPlayer, activeSource.requiresTemplateSetup, reloadNonce) {
         playerErrorMessage = null
         if (!isTrailerMode && activeSource.requiresTemplateSetup) {
             isPageLoading = false
-            webView.stopLoading()
+            if (!webViewDestroyed.get()) {
+                runCatching {
+                    webView.stopLoading()
+                    webView.onPause()
+                }
+            }
             exoPlayer.pause()
             return@LaunchedEffect
         }
         if (useDirectExoPlayer) {
-            webView.stopLoading()
-            webView.loadUrl("about:blank")
+            if (!webViewDestroyed.get()) {
+                runCatching {
+                    webView.stopLoading()
+                    webView.onPause()
+                    webView.loadUrl("about:blank")
+                }
+            }
             isPageLoading = true
-            exoPlayer.setMediaItem(ExoMediaItem.fromUri(activeUrl))
+            exoPlayer.volume = 1f
+
+            val requestHeaders = LinkedHashMap<String, String>(activeSource.headers)
+            activeSource.cookies?.takeIf { it.isNotBlank() }?.let { cookie ->
+                requestHeaders["Cookie"] = cookie
+            }
+            val userAgent = requestHeaders["User-Agent"] ?: requestHeaders["user-agent"] ?: "CinandroTV/1.0"
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setUserAgent(userAgent)
+                .setAllowCrossProtocolRedirects(true)
+            if (requestHeaders.isNotEmpty()) {
+                httpFactory.setDefaultRequestProperties(requestHeaders)
+            }
+
+            val mediaItemBuilder = ExoMediaItem.Builder().setUri(activeUrl)
+            if (activeSource.subtitles.isNotEmpty()) {
+                val subtitleConfigs = activeSource.subtitles.mapIndexed { idx, sub ->
+                    ExoMediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
+                        .setMimeType(sub.mimeType.ifBlank { "text/vtt" })
+                        .setLanguage(sub.language)
+                        .setLabel(sub.label)
+                        .setSelectionFlags(if (idx == 0) C.SELECTION_FLAG_DEFAULT else 0)
+                        .build()
+                }
+                mediaItemBuilder.setSubtitleConfigurations(subtitleConfigs)
+            }
+            activeSource.drmConfig?.let { drm ->
+                val schemeUuid = when (drm.scheme.trim().lowercase()) {
+                    "clearkey" -> C.CLEARKEY_UUID
+                    "playready" -> C.PLAYREADY_UUID
+                    else -> C.WIDEVINE_UUID
+                }
+                mediaItemBuilder.setDrmConfiguration(
+                    ExoMediaItem.DrmConfiguration.Builder(schemeUuid)
+                        .setLicenseUri(drm.licenseUrl)
+                        .setLicenseRequestHeaders(drm.headers)
+                        .setMultiSession(drm.multiSession)
+                        .build()
+                )
+            }
+
+            val mediaSource = DefaultMediaSourceFactory(httpFactory)
+                .createMediaSource(mediaItemBuilder.build())
+            exoPlayer.setMediaSource(mediaSource)
             if (resumeBaseMs > 0L) {
                 exoPlayer.seekTo(resumeBaseMs)
             }
@@ -435,7 +714,20 @@ fun TvPlayerScreen(
             exoPlayer.pause()
             if (activeUrl.isNotBlank()) {
                 isPageLoading = true
-                webView.loadUrl(activeUrl)
+                if (!webViewDestroyed.get()) {
+                    runCatching {
+                        activeSource.cookies?.takeIf { it.isNotBlank() }?.let { cookieStr ->
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setCookie(activeUrl, cookieStr)
+                        }
+                        webView.onResume()
+                        if (activeSource.headers.isNotEmpty()) {
+                            webView.loadUrl(activeUrl, activeSource.headers)
+                        } else {
+                            webView.loadUrl(activeUrl)
+                        }
+                    }
+                }
             } else {
                 isPageLoading = false
                 playerErrorMessage = "Bu kaynak için geçerli bir oynatma adresi bulunamadı."
@@ -443,19 +735,33 @@ fun TvPlayerScreen(
         }
     }
 
+    val currentPlaybackPosAndDurMs: () -> Pair<Long, Long> = {
+        val dur = if (useDirectExoPlayer && exoPlayer.duration > 0L) {
+            exoPlayer.duration
+        } else {
+            estimatedDurationMs
+        }
+        val pos = if (useDirectExoPlayer && exoPlayer.currentPosition > 0L) {
+            exoPlayer.currentPosition.coerceAtMost(dur)
+        } else {
+            (resumeBaseMs + elapsedWatchSec * 1000L).coerceAtMost(dur)
+        }
+        pos to dur
+    }
+
     // Track real playback elapsed time and persist watch progress every 15s (skip trailer mode)
-    LaunchedEffect(activeSeason, activeEpisode, isTrailerMode) {
+    LaunchedEffect(activeSeason, activeEpisode, isTrailerMode, useDirectExoPlayer) {
         if (isTrailerMode) return@LaunchedEffect
         while (true) {
             delay(1_000L)
             elapsedWatchSec += 1L
             if (elapsedWatchSec % 15L == 0L) {
-                val posMs = (resumeBaseMs + elapsedWatchSec * 1000L).coerceAtMost(estimatedDurationMs)
+                val (posMs, durMs) = currentPlaybackPosAndDurMs()
                 repository.saveWatchProgress(
                     mediaId = mediaId,
                     mediaType = mediaType,
                     positionMs = posMs,
-                    durationMs = estimatedDurationMs,
+                    durationMs = durMs,
                     seasonNumber = activeSeason,
                     episodeNumber = activeEpisode
                 )
@@ -463,54 +769,95 @@ fun TvPlayerScreen(
         }
     }
 
-    DisposableEffect(webView) {
+    val latestIsTrailerMode by rememberUpdatedState(isTrailerMode)
+    val latestElapsedWatchSec by rememberUpdatedState(elapsedWatchSec)
+    val latestActiveSeason by rememberUpdatedState(activeSeason)
+    val latestActiveEpisode by rememberUpdatedState(activeEpisode)
+    val latestPosAndDur by rememberUpdatedState(currentPlaybackPosAndDurMs())
+
+    DisposableEffect(Unit) {
         onDispose {
-            if (!isTrailerMode && elapsedWatchSec >= 5L) {
-                val finalPos = (resumeBaseMs + elapsedWatchSec * 1000L).coerceAtMost(estimatedDurationMs)
-                val seasonSnapshot = activeSeason
-                val episodeSnapshot = activeEpisode
+            if (!latestIsTrailerMode && latestElapsedWatchSec >= 5L) {
+                val (finalPos, finalDur) = latestPosAndDur
+                val seasonSnapshot = latestActiveSeason
+                val episodeSnapshot = latestActiveEpisode
                 CoroutineScope(Dispatchers.IO).launch {
                     withContext(NonCancellable) {
                         repository.saveWatchProgress(
                             mediaId = mediaId,
                             mediaType = mediaType,
                             positionMs = finalPos,
-                            durationMs = estimatedDurationMs,
+                            durationMs = finalDur,
                             seasonNumber = seasonSnapshot,
                             episodeNumber = episodeSnapshot
                         )
                     }
                 }
             }
-            webView.stopLoading()
-            webView.loadUrl("about:blank")
-            webView.destroy()
         }
     }
 
-    LaunchedEffect(controlsVisible, episodeDrawerOpen, lastInteractionTick) {
-        if (controlsVisible && !episodeDrawerOpen) {
+    DisposableEffect(webView) {
+        onDispose {
+            if (webViewDestroyed.compareAndSet(false, true)) {
+                (webView.parent as? ViewGroup)?.removeView(webView)
+                fullscreenContainer.removeAllViews()
+                customFullscreenView = null
+                runCatching {
+                    webView.stopLoading()
+                    webView.onPause()
+                    webView.webChromeClient = null
+                    webView.clearHistory()
+                    webView.removeAllViews()
+                    webView.destroy()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(controlsVisible, activeTopRightMenu, lastInteractionTick) {
+        if (controlsVisible && activeTopRightMenu == PlayerTopRightMenu.NONE) {
             delay(6_000L)
             controlsVisible = false
         }
     }
 
-    LaunchedEffect(controlsVisible) {
-        if (controlsVisible && !episodeDrawerOpen) {
+    LaunchedEffect(controlsVisible, activeTopRightMenu) {
+        if (controlsVisible && activeTopRightMenu == PlayerTopRightMenu.NONE) {
             runCatching { exitButtonFocus.requestFocus() }
+        }
+    }
+
+    val saveCurrentEpisodeIfStarted: () -> Unit = {
+        if (!isTrailerMode && elapsedWatchSec >= 5L) {
+            val (posMs, durMs) = currentPlaybackPosAndDurMs()
+            val seasonSnapshot = activeSeason
+            val episodeSnapshot = activeEpisode
+            scope.launch {
+                withContext(NonCancellable) {
+                    repository.saveWatchProgress(
+                        mediaId = mediaId,
+                        mediaType = mediaType,
+                        positionMs = posMs,
+                        durationMs = durMs,
+                        seasonNumber = seasonSnapshot,
+                        episodeNumber = episodeSnapshot
+                    )
+                }
+            }
         }
     }
 
     val exitAndSave: () -> Unit = {
         scope.launch {
             if (!isTrailerMode && elapsedWatchSec >= 5L) {
-                val finalPos = (resumeBaseMs + elapsedWatchSec * 1000L).coerceAtMost(estimatedDurationMs)
+                val (finalPos, finalDur) = currentPlaybackPosAndDurMs()
                 withContext(NonCancellable) {
                     repository.saveWatchProgress(
                         mediaId = mediaId,
                         mediaType = mediaType,
                         positionMs = finalPos,
-                        durationMs = estimatedDurationMs,
+                        durationMs = finalDur,
                         seasonNumber = activeSeason,
                         episodeNumber = activeEpisode
                     )
@@ -521,8 +868,9 @@ fun TvPlayerScreen(
     }
 
     BackHandler {
-        if (episodeDrawerOpen) {
-            episodeDrawerOpen = false
+        if (activeTopRightMenu != PlayerTopRightMenu.NONE) {
+            activeTopRightMenu = PlayerTopRightMenu.NONE
+            lastInteractionTick = System.currentTimeMillis()
         } else if (customFullscreenView != null) {
             webView.webChromeClient?.onHideCustomView()
         } else if (!controlsVisible) {
@@ -602,10 +950,15 @@ fun TvPlayerScreen(
                 modifier = Modifier.fillMaxSize()
             )
         } else {
-            AndroidView(
-                factory = { webView },
-                modifier = Modifier.fillMaxSize()
-            )
+            key(webViewGeneration) {
+                AndroidView(
+                    factory = { webView },
+                    onRelease = { view ->
+                        (view.parent as? ViewGroup)?.removeView(view)
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
 
         if (customFullscreenView != null && !useDirectExoPlayer) {
@@ -722,12 +1075,9 @@ fun TvPlayerScreen(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(
-                                CinandroColors.Background.copy(alpha = 0.92f),
-                                Color.Transparent,
-                                Color.Transparent,
-                                CinandroColors.Background.copy(alpha = 0.96f)
-                            )
+                            0.0f to CinandroColors.Background.copy(alpha = 0.90f),
+                            0.28f to Color.Transparent,
+                            1.0f to Color.Transparent
                         )
                     )
                     .padding(
@@ -745,10 +1095,12 @@ fun TvPlayerScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        val titlePrefix = entry?.media?.title ?: "Cinandro Oynatıcı"
+                        val titlePrefix = mediaTitle.ifBlank { "Cinandro Oynatıcı" }
                         val epSuffix = if (mediaType == MediaType.TV && !isTrailerMode && activeSeason > 0) {
                             " · S${activeSeason.toString().padStart(2, '0')} B${activeEpisode.toString().padStart(2, '0')}"
                         } else if (isTrailerMode) {
@@ -763,10 +1115,18 @@ fun TvPlayerScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val (livePosMs, _) = currentPlaybackPosAndDurMs()
+                        val resumeInfo = when {
+                            resumeBaseMs >= 15_000L && elapsedWatchSec < 10L ->
+                                " · ${formatWatchMinuteLabel(resumeBaseMs)}'dan devam"
+                            livePosMs >= 15_000L ->
+                                " · ${formatWatchMinuteLabel(livePosMs)}"
+                            else -> ""
+                        }
                         val sourceSummary = if (isTrailerMode) {
                             "YouTube Resmi Oynatıcı · Gizlemek için Geri/Bekleyin"
                         } else {
-                            "${activeSource.title} · Geçen süre: ${formatElapsedSeconds(elapsedWatchSec)} · Kontroller için Yukarı Tuş"
+                            "${activeSource.title}$resumeInfo · İzlenen: ${formatElapsedSeconds(elapsedWatchSec)} · Kontroller için Yukarı Tuş"
                         }
                         Text(
                             text = sourceSummary,
@@ -778,23 +1138,62 @@ fun TvPlayerScreen(
                     }
 
                     Row(
+                        modifier = Modifier.focusRestorer(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (!isTrailerMode) {
+                            val sourcesOpen = activeTopRightMenu == PlayerTopRightMenu.SOURCES
+                            CinandroOutlinedButton(
+                                onClick = {
+                                    lastInteractionTick = System.currentTimeMillis()
+                                    activeTopRightMenu = if (sourcesOpen) {
+                                        PlayerTopRightMenu.NONE
+                                    } else {
+                                        PlayerTopRightMenu.SOURCES
+                                    }
+                                },
+                                containerColor = if (sourcesOpen) CinandroColors.PrimaryAmber else Color.Transparent,
+                                contentColor = if (sourcesOpen) Color(0xFF0B0E14) else CinandroColors.TextPrimary,
+                                borderColor = CinandroColors.PrimaryAmber,
+                                focusedBorderColor = CinandroColors.PrimaryAmber,
+                                modifier = Modifier.testTag("player_sources_menu_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Tune,
+                                    contentDescription = null,
+                                    tint = if (sourcesOpen) Color(0xFF0B0E14) else CinandroColors.PrimaryAmber,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Kaynaklar (${embedSources.size})",
+                                    modifier = Modifier.padding(start = 6.dp)
+                                )
+                            }
+                        }
+
                         if (mediaType == MediaType.TV && !isTrailerMode) {
+                            val episodesOpen = activeTopRightMenu == PlayerTopRightMenu.EPISODES
                             CinandroOutlinedButton(
                                 onClick = {
                                     lastInteractionTick = System.currentTimeMillis()
                                     drawerSeasonNumber = activeSeason.coerceAtLeast(1)
-                                    episodeDrawerOpen = !episodeDrawerOpen
+                                    activeTopRightMenu = if (episodesOpen) {
+                                        PlayerTopRightMenu.NONE
+                                    } else {
+                                        PlayerTopRightMenu.EPISODES
+                                    }
                                 },
+                                containerColor = if (episodesOpen) CinandroColors.PrimaryAmber else Color.Transparent,
+                                contentColor = if (episodesOpen) Color(0xFF0B0E14) else CinandroColors.TextPrimary,
                                 borderColor = CinandroColors.PrimaryAmber,
-                                focusedBorderColor = CinandroColors.PrimaryAmber
+                                focusedBorderColor = CinandroColors.PrimaryAmber,
+                                modifier = Modifier.testTag("player_episodes_menu_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.List,
                                     contentDescription = null,
-                                    tint = CinandroColors.PrimaryAmber,
+                                    tint = if (episodesOpen) Color(0xFF0B0E14) else CinandroColors.PrimaryAmber,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
@@ -808,10 +1207,12 @@ fun TvPlayerScreen(
                             CinandroOutlinedButton(
                                 onClick = {
                                     lastInteractionTick = System.currentTimeMillis()
+                                    activeTopRightMenu = PlayerTopRightMenu.NONE
                                     isTrailerMode = !isTrailerMode
                                 },
                                 borderColor = CinandroColors.PrimaryAmber,
-                                focusedBorderColor = CinandroColors.PrimaryAmber
+                                focusedBorderColor = CinandroColors.PrimaryAmber,
+                                modifier = Modifier.testTag("player_trailer_toggle_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Movie,
@@ -848,7 +1249,8 @@ fun TvPlayerScreen(
                                     }
                                 },
                                 borderColor = CinandroColors.EmeraldWatched,
-                                focusedBorderColor = CinandroColors.PrimaryAmber
+                                focusedBorderColor = CinandroColors.PrimaryAmber,
+                                modifier = Modifier.testTag("player_mark_completed_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.CheckCircle,
@@ -880,256 +1282,70 @@ fun TvPlayerScreen(
                         }
                     }
                 }
-
-                // Bottom Source Switcher & Episode Navigation
-                if (!isTrailerMode) {
-                    val repoCount = embedSources.count { it.isFromRepo }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.BottomStart),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Tune,
-                                    contentDescription = null,
-                                    tint = CinandroColors.PrimaryAmber,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = if (repoCount > 0) {
-                                        "Oynatıcı Kaynakları ($repoCount Repo + ${embedSources.size - repoCount} Yerleşik)"
-                                    } else {
-                                        "Oynatıcı Kaynakları (${embedSources.size} Kaynak)"
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = CinandroColors.TextPrimary
-                                )
-                            }
-
-                            if (mediaType == MediaType.TV && activeSeason > 0) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    if (activeEpisode > 1) {
-                                        CinandroOutlinedButton(
-                                            onClick = {
-                                                lastInteractionTick = System.currentTimeMillis()
-                                                activeEpisode -= 1
-                                            },
-                                            borderColor = CinandroColors.HairlineBorder,
-                                            focusedBorderColor = CinandroColors.PrimaryAmber
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.SkipPrevious,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Text("Önceki Bölüm", modifier = Modifier.padding(start = 4.dp))
-                                        }
-                                    }
-
-                                    CinandroButton(
-                                        onClick = {
-                                            lastInteractionTick = System.currentTimeMillis()
-                                            scope.launch {
-                                                repository.markEpisodeCompleted(
-                                                    mediaId = mediaId,
-                                                    seasonNumber = activeSeason,
-                                                    episodeNumber = activeEpisode,
-                                                    completed = true
-                                                )
-                                            }
-                                            activeEpisode += 1
-                                        },
-                                        containerColor = CinandroColors.PrimaryAmber,
-                                        contentColor = Color(0xFF0B0E14),
-                                        focusedContainerColor = Color(0xFFFBBF24),
-                                        focusedContentColor = Color(0xFF0B0E14)
-                                    ) {
-                                        Text("Sonraki Bölüm (B${activeEpisode + 1})")
-                                        Icon(
-                                            imageVector = Icons.Filled.SkipNext,
-                                            contentDescription = null,
-                                            modifier = Modifier
-                                                .padding(start = 4.dp)
-                                                .size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            contentPadding = PaddingValues(end = 16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRestorer()
-                        ) {
-                            itemsIndexed(embedSources, key = { _, src -> src.id }) { idx, src ->
-                                val selected = idx == safeSourceIndex
-                                val tag = buildString {
-                                    if (src.isFromRepo) append(" [Repo]")
-                                    if (src.isDirectStream) append(" · Akış")
-                                    if (src.recommended) append(" ★")
-                                    else if (src.fast) append(" ⚡")
-                                }
-                                CinandroButton(
-                                    onClick = {
-                                        lastInteractionTick = System.currentTimeMillis()
-                                        selectedSourceIndex = idx
-                                    },
-                                    containerColor = if (selected) CinandroColors.PrimaryAmber else CinandroColors.Surface,
-                                    contentColor = if (selected) Color(0xFF0B0E14) else CinandroColors.TextPrimary,
-                                    focusedContainerColor = Color(0xFFFBBF24),
-                                    focusedContentColor = Color(0xFF0B0E14),
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                                    modifier = Modifier.testTag("player_source_${src.id}")
-                                ) {
-                                    Text(
-                                        text = "${src.title}$tag",
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
 
-        // Right-side D-Pad Season & Episode Picker Drawer
-        if (episodeDrawerOpen && mediaType == MediaType.TV) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .width(410.dp)
-                    .background(CinandroColors.Background.copy(alpha = 0.97f))
-                    .border(1.dp, CinandroColors.PrimaryAmber)
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Sezon & Bölümler",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = CinandroColors.TextPrimary
-                    )
-                    CinandroOutlinedButton(onClick = { episodeDrawerOpen = false }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Kapat", modifier = Modifier.size(16.dp))
-                        Text("Kapat", modifier = Modifier.padding(start = 4.dp))
-                    }
-                }
-
-                if (seasons.isNotEmpty()) {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.focusRestorer()
-                    ) {
-                        items(seasons, key = { it.id }) { s ->
-                            val selected = s.seasonNumber == drawerSeasonNumber
-                            CinandroFilterChip(
-                                selected = selected,
-                                onClick = { drawerSeasonNumber = s.seasonNumber }
-                            ) {
-                                Text(if (s.seasonNumber == 0) "Özel" else "${s.seasonNumber}. Sezon")
-                            }
-                        }
-                    }
-                }
-
-                if (drawerEpisodesLoading) {
-                    Text(
-                        text = "Bölümler yükleniyor...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = CinandroColors.TextSecondary
-                    )
-                } else if (drawerEpisodes.isEmpty()) {
-                    Text(
-                        text = "Bölüm listesi bulunamadı. TMDB API anahtarını kontrol edin veya doğrudan sonraki bölüm butonunu kullanın.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = CinandroColors.TextMuted
-                    )
-                } else {
-                    val episodeHistoryMap = remember(snapshot.episodeHistories, mediaKey) {
-                        snapshot.episodeHistories
-                            .filter { it.mediaKey == mediaKey }
-                            .associateBy { "${it.seasonNumber}_${it.episodeNumber}" }
-                    }
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .focusRestorer()
-                    ) {
-                        items(drawerEpisodes, key = { "${it.seasonNumber}_${it.episodeNumber}" }) { ep ->
-                            val isCurrent = ep.seasonNumber == activeSeason && ep.episodeNumber == activeEpisode
-                            val epHist = episodeHistoryMap["${ep.seasonNumber}_${ep.episodeNumber}"]
-                            CinandroButton(
-                                onClick = {
-                                    activeSeason = ep.seasonNumber
-                                    activeEpisode = ep.episodeNumber
-                                    episodeDrawerOpen = false
-                                    lastInteractionTick = System.currentTimeMillis()
-                                },
-                                containerColor = if (isCurrent) CinandroColors.PrimaryAmber else CinandroColors.Surface,
-                                contentColor = if (isCurrent) Color(0xFF0B0E14) else CinandroColors.TextPrimary,
-                                focusedContainerColor = Color(0xFFFBBF24),
-                                focusedContentColor = Color(0xFF0B0E14),
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "B${ep.episodeNumber.toString().padStart(2, '0')} · ${ep.name}",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (epHist?.completed == true) {
-                                            Text("✓", style = MaterialTheme.typography.labelMedium)
-                                        }
-                                    }
-                                    if (ep.runtimeMinutes > 0 || !ep.airDate.isNullOrBlank()) {
-                                        Text(
-                                            text = listOfNotNull(
-                                                ep.airDate?.takeIf { it.isNotBlank() },
-                                                ep.runtimeMinutes.takeIf { it > 0 }?.let { "$it dk" }
-                                            ).joinToString(" · "),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+        // Top-right Floating Compact Menus (Sources / Seasons & Episodes)
+        if (!isTrailerMode && activeTopRightMenu != PlayerTopRightMenu.NONE) {
+            val episodeHistoryMap = remember(snapshot.episodeHistories, mediaKey) {
+                snapshot.episodeHistories
+                    .filter { it.mediaKey == mediaKey }
+                    .associateBy { "${it.seasonNumber}_${it.episodeNumber}" }
             }
+            PlayerTopRightMenuHost(
+                activeMenu = activeTopRightMenu,
+                sources = embedSources,
+                selectedSourceIndex = safeSourceIndex,
+                onSelectSource = { idx ->
+                    lastInteractionTick = System.currentTimeMillis()
+                    selectedSourceIndex = idx
+                    activeTopRightMenu = PlayerTopRightMenu.NONE
+                },
+                seasons = seasons,
+                drawerSeasonNumber = drawerSeasonNumber,
+                onSelectSeason = { seasonNum ->
+                    lastInteractionTick = System.currentTimeMillis()
+                    drawerSeasonNumber = seasonNum
+                },
+                episodes = drawerEpisodes,
+                episodesLoading = drawerEpisodesLoading,
+                fallbackShowPosterPath = showFallbackPosterPath,
+                activeSeason = activeSeason,
+                activeEpisode = activeEpisode,
+                episodeHistoryMap = episodeHistoryMap,
+                onSelectEpisode = { seasonNum, episodeNum ->
+                    saveCurrentEpisodeIfStarted()
+                    activeSeason = seasonNum
+                    activeEpisode = episodeNum
+                    activeTopRightMenu = PlayerTopRightMenu.NONE
+                    lastInteractionTick = System.currentTimeMillis()
+                },
+                onPreviousEpisode = {
+                    if (activeEpisode > 1) {
+                        saveCurrentEpisodeIfStarted()
+                        activeEpisode -= 1
+                    }
+                    activeTopRightMenu = PlayerTopRightMenu.NONE
+                    lastInteractionTick = System.currentTimeMillis()
+                },
+                onNextEpisode = {
+                    lastInteractionTick = System.currentTimeMillis()
+                    scope.launch {
+                        repository.markEpisodeCompleted(
+                            mediaId = mediaId,
+                            seasonNumber = activeSeason,
+                            episodeNumber = activeEpisode,
+                            completed = true
+                        )
+                    }
+                    activeEpisode += 1
+                    activeTopRightMenu = PlayerTopRightMenu.NONE
+                },
+                onDismiss = {
+                    lastInteractionTick = System.currentTimeMillis()
+                    activeTopRightMenu = PlayerTopRightMenu.NONE
+                }
+            )
         }
     }
 }

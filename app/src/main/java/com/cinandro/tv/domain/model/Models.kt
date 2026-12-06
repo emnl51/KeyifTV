@@ -2,41 +2,6 @@ package com.cinandro.tv.domain.model
 
 import kotlinx.serialization.Serializable
 
-@Serializable
-enum class MediaType(val apiValue: String, val turkishLabel: String) {
-    MOVIE("movie", "Film"),
-    TV("tv", "Dizi");
-
-    companion object {
-        fun fromRaw(raw: String?): MediaType =
-            if (raw.equals("tv", ignoreCase = true)) TV else MOVIE
-    }
-}
-
-@Serializable
-enum class PersonRole(val labelTr: String) {
-    DIRECTOR("Yönetmen"),
-    WRITER("Senarist"),
-    CREATOR("Yaratıcı"),
-    ACTOR("Oyuncu");
-
-    companion object {
-        fun fromJobOrDepartment(job: String?, department: String?, isCast: Boolean): PersonRole {
-            if (isCast) return ACTOR
-            val normalized = (job ?: department ?: "").trim().lowercase()
-            return when {
-                normalized.contains("creator") || normalized.contains("showrunner") -> CREATOR
-                normalized.contains("director") -> DIRECTOR
-                normalized.contains("writer") ||
-                    normalized.contains("screenplay") ||
-                    normalized.contains("story") ||
-                    normalized.contains("teleplay") -> WRITER
-                else -> WRITER
-            }
-        }
-    }
-}
-
 enum class InteractionSource {
     WATCHED,
     RATING,
@@ -91,27 +56,6 @@ enum class RecommendationPreset(val labelTr: String, val descriptionTr: String) 
 }
 
 @Serializable
-data class MediaStreamSource(
-    val id: String,
-    val label: String,
-    val qualityLabel: String,
-    val url: String
-)
-
-@Serializable
-data class MediaCredit(
-    val mediaId: Int,
-    val mediaType: MediaType,
-    val personId: Int,
-    val personName: String,
-    val profilePath: String?,
-    val role: PersonRole,
-    val jobTitle: String,
-    val characterName: String? = null,
-    val billingOrder: Int = 99
-)
-
-@Serializable
 data class PersonItem(
     val id: Int,
     val name: String,
@@ -121,30 +65,6 @@ data class PersonItem(
     val birthDate: String? = null,
     val placeOfBirth: String? = null
 )
-
-@Serializable
-data class MediaItem(
-    val id: Int,
-    val mediaType: MediaType,
-    val title: String,
-    val originalTitle: String,
-    val overview: String,
-    val posterPath: String?,
-    val backdropPath: String?,
-    val releaseDate: String,
-    val voteAverage: Double,
-    val voteCount: Int,
-    val popularity: Double,
-    val runtimeMinutes: Int,
-    val originalLanguage: String,
-    val originCountry: String,
-    val genreIds: List<Int>,
-    val adult: Boolean = false,
-    val streamSources: List<MediaStreamSource> = emptyList()
-) {
-    val mediaKey: String get() = "${mediaType.apiValue}_$id"
-    val releaseYear: Int get() = releaseDate.take(4).toIntOrNull() ?: 0
-}
 
 @Serializable
 data class MediaWithCredits(
@@ -317,42 +237,59 @@ data class DiscoverEvaluationResult(
 object GenreCatalog {
     val namesTr: Map<Int, String> = mapOf(
         28 to "Aksiyon",
-        12 to "Macera",
-        16 to "Animasyon",
-        35 to "Komedi",
-        80 to "Suç",
-        99 to "Belgesel",
-        18 to "Dram",
-        10751 to "Aile",
-        14 to "Fantastik",
-        36 to "Tarih",
-        27 to "Korku",
-        10402 to "Müzik",
-        9648 to "Gizem",
-        10749 to "Romantik",
-        878 to "Bilim Kurgu",
-        53 to "Gerilim",
-        10752 to "Savaş",
-        37 to "Vahşi Batı",
         10759 to "Aksiyon & Macera",
+        10751 to "Aile",
+        16 to "Animasyon",
+        99 to "Belgesel",
+        878 to "Bilim Kurgu",
         10765 to "Bilim Kurgu & Fantazi",
+        10762 to "Çocuk",
+        18 to "Dram",
+        14 to "Fantastik",
+        53 to "Gerilim",
+        9648 to "Gizem",
+        10763 to "Haber",
+        35 to "Komedi",
+        27 to "Korku",
+        12 to "Macera",
+        10402 to "Müzik",
+        10766 to "Pembe Dizi",
+        10764 to "Reality",
+        10749 to "Romantik",
+        10752 to "Savaş",
         10768 to "Savaş & Politik",
-        10767 to "Talk Show"
+        80 to "Suç",
+        10767 to "Talk Show",
+        36 to "Tarih",
+        10770 to "TV Filmi",
+        37 to "Vahşi Batı"
     )
 
-    val filterableGenres: List<Pair<Int, String>> = listOf(
-        878 to "Bilim Kurgu",
-        18 to "Dram",
-        53 to "Gerilim",
-        80 to "Suç",
-        9648 to "Gizem",
-        28 to "Aksiyon",
-        35 to "Komedi",
-        14 to "Fantastik",
-        36 to "Tarih",
-        27 to "Korku",
-        10765 to "Bilim Kurgu & Fantazi"
-    )
+    fun sortGenresTr(genres: Collection<Pair<Int, String>>): List<Pair<Int, String>> {
+        val collator = java.text.Collator.getInstance(java.util.Locale("tr", "TR")).apply {
+            strength = java.text.Collator.PRIMARY
+        }
+        return genres
+            .distinctBy { it.first }
+            .sortedWith { a, b -> collator.compare(a.second, b.second) }
+    }
+
+    val allTmdbGenres: List<Pair<Int, String>> =
+        sortGenresTr(namesTr.entries.map { it.key to it.value })
+
+    val filterableGenres: List<Pair<Int, String>> = allTmdbGenres
+
+    fun mergeWithRemoteGenres(remoteGenres: List<GenreEntry>): List<Pair<Int, String>> {
+        if (remoteGenres.isEmpty()) return allTmdbGenres
+        val merged = LinkedHashMap<Int, String>(namesTr)
+        for (remote in remoteGenres) {
+            val trimmedName = remote.name.trim()
+            if (remote.id > 0 && trimmedName.isNotEmpty() && !merged.containsKey(remote.id)) {
+                merged[remote.id] = trimmedName
+            }
+        }
+        return sortGenresTr(merged.entries.map { it.key to it.value })
+    }
 
     val languageLabelsTr: Map<String, String> = mapOf(
         "en" to "İngilizce",
@@ -383,7 +320,13 @@ data class EmbedPlayerSource(
     val languagesLabel: String = "",
     val isDirectStream: Boolean = false,
     val requiresTemplateSetup: Boolean = false,
-    val isSearchFallback: Boolean = false
+    val isSearchFallback: Boolean = false,
+    val headers: Map<String, String> = emptyMap(),
+    val cookies: String? = null,
+    val subtitles: List<StreamSubtitle> = emptyList(),
+    val drmConfig: StreamDrmConfig? = null,
+    val qualityLabel: String = "",
+    val pluginId: String = ""
 )
 
 data class SourceRepository(
@@ -393,7 +336,60 @@ data class SourceRepository(
     val name: String,
     val description: String,
     val lastSyncedAtMs: Long,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val manifestVersion: Int = 1,
+    val isConnected: Boolean = lastError.isNullOrBlank(),
+    val pluginCount: Int = 0
+)
+
+data class InstalledPluginInfo(
+    val pluginId: String,
+    val repoId: String,
+    val repoName: String,
+    val name: String,
+    val version: Int,
+    val apiVersion: Int,
+    val description: String,
+    val authorsLabel: String,
+    val language: String,
+    val iconUrl: String?,
+    val pluginUrl: String,
+    val fileSize: Long,
+    val fileHash: String?,
+    val localPackagePath: String?,
+    val isBundled: Boolean,
+    val isEnabled: Boolean,
+    val statusCode: Int,
+    val failureCount: Int,
+    val autoDisabledBySafeMode: Boolean,
+    val lastError: String?,
+    val installedAtMs: Long,
+    val updatedAtMs: Long
+)
+
+data class PluginSettings(
+    val safeModeEnabled: Boolean = false,
+    val httpsOnly: Boolean = true,
+    val maxPackageBytes: Long = 2L * 1024L * 1024L,
+    val requestTimeoutMs: Long = 10_000L,
+    val autoDisableThreshold: Int = 3
+)
+
+sealed interface PluginInstallState {
+    data object Idle : PluginInstallState
+    data class Downloading(val pluginId: String, val progressPercent: Int) : PluginInstallState
+    data class Verifying(val pluginId: String) : PluginInstallState
+    data class Installed(val pluginId: String) : PluginInstallState
+    data class Failed(val pluginId: String, val message: String) : PluginInstallState
+}
+
+data class RepoConnectionTestResult(
+    val success: Boolean,
+    val latencyMs: Long,
+    val resolvedUrl: String,
+    val repoName: String = "",
+    val pluginCount: Int = 0,
+    val errorMessage: String? = null
 )
 
 data class RepoSourceItem(
@@ -452,51 +448,6 @@ data class RepoSourceItem(
     val isPlayableNow: Boolean
         get() = effectiveTemplate.isNotBlank()
 }
-
-@Serializable
-data class MediaVideoItem(
-    val id: String,
-    val key: String,
-    val name: String,
-    val site: String,
-    val type: String,
-    val official: Boolean
-)
-
-@Serializable
-data class TvSeasonSummary(
-    val id: Int,
-    val seasonNumber: Int,
-    val name: String,
-    val episodeCount: Int,
-    val airDate: String?,
-    val posterPath: String?,
-    val overview: String
-)
-
-@Serializable
-data class TvEpisodeItem(
-    val id: Int,
-    val seasonNumber: Int,
-    val episodeNumber: Int,
-    val name: String,
-    val overview: String,
-    val stillPath: String?,
-    val airDate: String?,
-    val runtimeMinutes: Int,
-    val voteAverage: Double
-)
-
-@Serializable
-data class MediaFullDetail(
-    val media: MediaItem,
-    val credits: List<MediaCredit>,
-    val seasons: List<TvSeasonSummary> = emptyList(),
-    val videos: List<MediaVideoItem> = emptyList(),
-    val backdropImages: List<String> = emptyList(),
-    val relatedMedia: List<MediaItem> = emptyList(),
-    val status: String = ""
-)
 
 @Serializable
 data class PersonCreditWork(
@@ -562,8 +513,28 @@ data class TvCalendarEntry(
     val episodeName: String,
     val airDate: String,
     val bucket: CalendarBucket,
-    val sourceLabel: String
+    val sourceLabel: String,
+    val latestAiredSeason: Int = 0,
+    val latestAiredEpisode: Int = 0
 )
+
+fun TvCalendarEntry.targetPlayableEpisode(): Pair<Int, Int> {
+    return if (bucket == CalendarBucket.UPCOMING && latestAiredEpisode > 0) {
+        latestAiredSeason.coerceAtLeast(1) to latestAiredEpisode.coerceAtLeast(1)
+    } else {
+        seasonNumber.coerceAtLeast(1) to episodeNumber.coerceAtLeast(1)
+    }
+}
+
+fun formatWatchMinuteLabel(positionMs: Long): String {
+    if (positionMs <= 0L) return "0. dk"
+    val mins = positionMs / 60_000L
+    return if (mins >= 1L) {
+        "${mins}. dk"
+    } else {
+        "${(positionMs / 1_000L).coerceAtLeast(1L)} sn"
+    }
+}
 
 @Serializable
 data class MovieCalendarEntry(

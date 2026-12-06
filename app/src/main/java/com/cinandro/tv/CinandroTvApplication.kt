@@ -7,6 +7,10 @@ import coil3.SingletonImageLoader
 import com.cinandro.tv.data.local.CinandroDatabase
 import com.cinandro.tv.data.local.ImageCacheManager
 import com.cinandro.tv.data.local.UserPreferencesRepository
+import com.cinandro.tv.data.plugin.PluginInstaller
+import com.cinandro.tv.data.plugin.PluginManager
+import com.cinandro.tv.data.plugin.RepositoryManager
+import com.cinandro.tv.data.plugin.SourceRegistry
 import com.cinandro.tv.data.remote.CinandroAiClient
 import com.cinandro.tv.data.remote.CloudStreamRepoClient
 import com.cinandro.tv.data.remote.RottenTomatoesClient
@@ -25,6 +29,31 @@ class AppContainer(application: Application) {
     private val rottenTomatoesClient by lazy { RottenTomatoesClient() }
     private val cloudStreamRepoClient by lazy { CloudStreamRepoClient() }
 
+    val pluginInstaller by lazy {
+        PluginInstaller(
+            context = application,
+            repoClient = cloudStreamRepoClient
+        )
+    }
+
+    val repositoryManager by lazy {
+        RepositoryManager(
+            dao = database.dao(),
+            repoClient = cloudStreamRepoClient
+        )
+    }
+
+    val pluginManager by lazy {
+        PluginManager(
+            dao = database.dao(),
+            installer = pluginInstaller
+        )
+    }
+
+    val sourceRegistry by lazy {
+        SourceRegistry(pluginManager = pluginManager)
+    }
+
     val repository: CinandroRepository by lazy {
         CinandroRepository(
             dao = database.dao(),
@@ -32,7 +61,10 @@ class AppContainer(application: Application) {
             tmdbClient = tmdbClient,
             aiClient = aiClient,
             rottenTomatoesClient = rottenTomatoesClient,
-            cloudStreamRepoClient = cloudStreamRepoClient
+            cloudStreamRepoClient = cloudStreamRepoClient,
+            repositoryManager = repositoryManager,
+            pluginManager = pluginManager,
+            sourceRegistry = sourceRegistry
         )
     }
 }
@@ -51,6 +83,7 @@ class CinandroTvApplication : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         container = AppContainer(this)
         appScope.launch {
+            container.pluginManager.initialize()
             container.repository.pruneExpiredCache()
             container.repository.syncWithTmdbIfConfigured()
             container.repository.syncTmdbAccountData()

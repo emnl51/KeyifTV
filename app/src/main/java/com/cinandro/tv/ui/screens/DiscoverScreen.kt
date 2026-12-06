@@ -129,6 +129,14 @@ fun DiscoverScreen(
     }
 
     val hasTmdbKey = snapshot.preferences.tmdbApiKey.isNotBlank()
+    var allGenres by remember { mutableStateOf(GenreCatalog.allTmdbGenres) }
+
+    LaunchedEffect(hasTmdbKey, snapshot.installedPlugins) {
+        val baseGenres = repository.loadAllTmdbGenres()
+        val pluginCats = repository.loadPluginCategories()
+            .map { it.id to it.name }
+        allGenres = GenreCatalog.sortGenresTr(baseGenres + pluginCats)
+    }
 
     LaunchedEffect(
         hasTmdbKey,
@@ -331,7 +339,7 @@ fun DiscoverScreen(
                         )
                     }
                 }
-                items(GenreCatalog.filterableGenres) { (gid, gName) ->
+                items(allGenres, key = { it.first }) { (gid, gName) ->
                     TvFilterChipButton(
                         label = gName,
                         selected = selectedGenreId == gid,

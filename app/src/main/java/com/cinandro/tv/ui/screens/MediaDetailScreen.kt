@@ -80,6 +80,7 @@ import com.cinandro.tv.domain.model.MediaVideoItem
 import com.cinandro.tv.domain.model.PersonRole
 import com.cinandro.tv.domain.model.RottenTomatoesScores
 import com.cinandro.tv.domain.model.TvEpisodeItem
+import com.cinandro.tv.domain.model.formatWatchMinuteLabel
 import com.cinandro.tv.ui.components.CinandroButton
 import com.cinandro.tv.ui.components.CinandroCard
 import com.cinandro.tv.ui.components.CinandroFilterChip
@@ -165,7 +166,10 @@ fun MediaDetailScreen(
 
     LaunchedEffect(availableSeasons, episodeHistories) {
         if (mediaType == MediaType.TV && availableSeasons.isNotEmpty()) {
-            val latestEp = episodeHistories.maxByOrNull { it.updatedAtMs }
+            val latestEp = episodeHistories
+                .filter { !it.completed && it.positionMs >= 15_000L }
+                .maxByOrNull { it.updatedAtMs }
+                ?: episodeHistories.maxByOrNull { it.updatedAtMs }
             if (latestEp != null && availableSeasons.any { it.seasonNumber == latestEp.seasonNumber }) {
                 selectedSeasonNumber = latestEp.seasonNumber
             } else if (availableSeasons.none { it.seasonNumber == selectedSeasonNumber }) {
@@ -279,13 +283,19 @@ fun MediaDetailScreen(
         if (mediaType != MediaType.TV) {
             0 to 0
         } else {
-            val latest = episodeHistories.maxByOrNull { it.updatedAtMs }
+            val inProgress = episodeHistories
+                .filter { !it.completed && it.positionMs >= 15_000L }
+                .maxByOrNull { it.updatedAtMs }
+            val latest = inProgress ?: episodeHistories.maxByOrNull { it.updatedAtMs }
             if (latest != null) {
                 latest.seasonNumber.coerceAtLeast(1) to latest.episodeNumber.coerceAtLeast(1)
             } else {
                 selectedSeasonNumber.coerceAtLeast(1) to 1
             }
         }
+    }
+    val resumeHistoryForTarget = remember(episodeHistoryMap, resumeTargetEpisode) {
+        episodeHistoryMap["${resumeTargetEpisode.first}_${resumeTargetEpisode.second}"]
     }
 
     Box(
@@ -371,6 +381,8 @@ fun MediaDetailScreen(
                             if (media.runtimeMinutes > 0) add("${media.runtimeMinutes} dk")
                             if (genres.isNotEmpty()) add(genres)
                             add("★ ${String.format(Locale.US, "%.1f", media.voteAverage)}")
+                            if (!media.sourcePluginName.isNullOrBlank()) add("Eklenti: ${media.sourcePluginName}")
+                            if (media.streamSources.isNotEmpty()) add("${media.streamSources.size} Akış")
                             if (recommendation != null) add("%${recommendation.affinityPercent} Kişisel Uyum")
                         }.joinToString(" · ")
 
@@ -413,12 +425,18 @@ fun MediaDetailScreen(
                     ) {
                         val hasProgress = interaction != null &&
                             !interaction.isWatched &&
-                            interaction.progressRatio > 0.02f
+                            (interaction.progressRatio > 0.01f || interaction.progressPositionMs >= 15_000L)
                         val playLabel = when {
-                            mediaType == MediaType.TV && resumeTargetEpisode.first > 0 ->
-                                "Oynat (S${resumeTargetEpisode.first} B${resumeTargetEpisode.second})"
+                            mediaType == MediaType.TV && resumeTargetEpisode.first > 0 -> {
+                                val epHist = resumeHistoryForTarget
+                                if (epHist != null && !epHist.completed && epHist.positionMs >= 15_000L) {
+                                    "Devam Et (S${resumeTargetEpisode.first} B${resumeTargetEpisode.second} · ${formatWatchMinuteLabel(epHist.positionMs)})"
+                                } else {
+                                    "Oynat (S${resumeTargetEpisode.first} B${resumeTargetEpisode.second})"
+                                }
+                            }
                             hasProgress ->
-                                "Devam Et (%${(interaction!!.progressRatio * 100).toInt()})"
+                                "Devam Et (${formatWatchMinuteLabel(interaction!!.progressPositionMs)} · %${(interaction.progressRatio * 100).toInt()})"
                             else -> "Hemen Oynat"
                         }
 
@@ -1191,6 +1209,9 @@ private fun TvEpisodeCard(
                 overflow = TextOverflow.Ellipsis
             )
             val meta = buildList {
+                if (history != null && !isCompleted && history.positionMs >= 15_000L) {
+                    add("${formatWatchMinuteLabel(history.positionMs)}'da kaldı")
+                }
                 if (!episode.airDate.isNullOrBlank()) add(episode.airDate)
                 if (episode.runtimeMinutes > 0) add("${episode.runtimeMinutes} dk")
                 if (episode.voteAverage > 0.0) add("★ ${String.format(Locale.US, "%.1f", episode.voteAverage)}")

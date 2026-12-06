@@ -25,8 +25,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -74,7 +76,8 @@ fun LazyListScope.cloudStreamRepoSettingsItems(
     editingTemplateSourceId: String?,
     onSetEditingTemplateSourceId: (String?) -> Unit,
     repoStatusMessage: String?,
-    onSetRepoStatusMessage: (String?) -> Unit
+    onSetRepoStatusMessage: (String?) -> Unit,
+    onOpenPluginsManager: () -> Unit = {}
 ) {
     val allOrderedSources = snapshot.repoSources
         .sortedWith(compareBy<RepoSourceItem> { it.sortOrder }.thenBy { it.name })
@@ -100,13 +103,33 @@ fun LazyListScope.cloudStreamRepoSettingsItems(
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "CloudStream Kaynak Repoları",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = CinandroColors.TextPrimary
+                )
+                CinandroOutlinedButton(
+                    onClick = onOpenPluginsManager,
+                    modifier = Modifier.testTag("settings_open_plugins_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Extension,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Eklentiler (${snapshot.installedPlugins.size})",
+                        modifier = Modifier.padding(start = 6.dp)
+                    )
+                }
+            }
             Text(
-                text = "CloudStream Kaynak Repoları",
-                style = MaterialTheme.typography.titleLarge,
-                color = CinandroColors.TextPrimary
-            )
-            Text(
-                text = "CloudStream repo.json / plugins.json URL'si, cloudstreamrepo:// bağlantısı veya repo kısa kodu (ör. cutt.ly kısa kodu) ekleyerek kaynak listesi içe aktarın. Etkin kaynaklar yerleşik 16 oynatıcı kaynağıyla birlikte listelenir.",
+                text = "HTTPS CloudStream repo.json / plugins.json URL'si veya kısa kodu ekleyerek kaynak listesi içe aktarın. Kurulu ve etkin eklentileri Eklentiler ekranından tek tek yönetebilirsiniz.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = CinandroColors.TextSecondary
             )
@@ -148,6 +171,31 @@ fun LazyListScope.cloudStreamRepoSettingsItems(
                         onSubmit = submitAddRepo,
                         modifier = Modifier.testTag("repo_input_field")
                     )
+                }
+                CinandroOutlinedButton(
+                    enabled = !isAddingRepo && repoInputDraft.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            onSetRepoStatusMessage("Bağlantı test ediliyor...")
+                            val test = repository.testCloudStreamRepository(repoInputDraft)
+                            onSetRepoStatusMessage(
+                                if (test.success) {
+                                    "Bağlantı başarılı (${test.latencyMs} ms): ${test.repoName} · ${test.pluginCount} eklenti"
+                                } else {
+                                    "Bağlantı hatası: ${test.errorMessage ?: "Erişilemedi"}"
+                                }
+                            )
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    modifier = Modifier.testTag("settings_test_repo_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.NetworkCheck,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text("Test Et", modifier = Modifier.padding(start = 6.dp))
                 }
                 CinandroButton(
                     enabled = !isAddingRepo && repoInputDraft.isNotBlank(),

@@ -77,7 +77,8 @@ object DiscoverRanker {
         // Apply hard metadata & multi-person (AND vs OR) filtering first
         val filtered = catalog.filter { entry ->
             val media = entry.media
-            if (media.adult || media.genreIds.contains(TALK_SHOW_GENRE_ID)) return@filter false
+            if (media.adult) return@filter false
+            if (media.genreIds.contains(TALK_SHOW_GENRE_ID) && TALK_SHOW_GENRE_ID !in selectedGenreIds) return@filter false
             if (!showAnime && 16 in media.genreIds && media.originalLanguage.equals("ja", ignoreCase = true)) {
                 return@filter false
             }

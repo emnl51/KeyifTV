@@ -15,6 +15,13 @@ import com.cinandro.tv.domain.model.MediaWithCredits
 import com.cinandro.tv.domain.model.PersonItem
 import com.cinandro.tv.domain.model.PersonRole
 import com.cinandro.tv.domain.model.UserMediaInteraction
+import com.cinandro.tv.domain.model.InstalledPluginInfo
+import com.cinandro.tv.domain.model.PluginSettings
+import com.cinandro.tv.domain.model.SourceRepository
+import com.cinandro.tv.domain.model.StreamDrmConfig
+import com.cinandro.tv.domain.model.StreamSubtitle
+import com.cinandro.tv.plugin.api.PluginCatalogEntry
+import com.cinandro.tv.plugin.api.PluginApiConstants
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -24,7 +31,14 @@ data class StreamSourceDto(
     val id: String,
     val label: String,
     val qualityLabel: String,
-    val url: String
+    val url: String,
+    val headers: Map<String, String> = emptyMap(),
+    val cookies: String? = null,
+    val subtitles: List<StreamSubtitle> = emptyList(),
+    val drmConfig: StreamDrmConfig? = null,
+    val isDirectStream: Boolean = false,
+    val pluginId: String = "",
+    val pluginName: String = ""
 )
 
 private val dbJson = Json { ignoreUnknownKeys = true }
@@ -58,7 +72,19 @@ data class MediaEntity(
         val sources = runCatching {
             dbJson.decodeFromString<List<StreamSourceDto>>(streamSourcesJson)
         }.getOrDefault(emptyList()).map {
-            MediaStreamSource(id = it.id, label = it.label, qualityLabel = it.qualityLabel, url = it.url)
+            MediaStreamSource(
+                id = it.id,
+                label = it.label,
+                qualityLabel = it.qualityLabel,
+                url = it.url,
+                headers = it.headers,
+                cookies = it.cookies,
+                subtitles = it.subtitles,
+                drmConfig = it.drmConfig,
+                isDirectStream = it.isDirectStream,
+                pluginId = it.pluginId,
+                pluginName = it.pluginName
+            )
         }
         return MediaItem(
             id = id,
@@ -84,7 +110,19 @@ data class MediaEntity(
     companion object {
         fun fromDomain(item: MediaItem, nowMs: Long = System.currentTimeMillis()): MediaEntity {
             val dtoList = item.streamSources.map {
-                StreamSourceDto(id = it.id, label = it.label, qualityLabel = it.qualityLabel, url = it.url)
+                StreamSourceDto(
+                    id = it.id,
+                    label = it.label,
+                    qualityLabel = it.qualityLabel,
+                    url = it.url,
+                    headers = it.headers,
+                    cookies = it.cookies,
+                    subtitles = it.subtitles,
+                    drmConfig = it.drmConfig,
+                    isDirectStream = it.isDirectStream,
+                    pluginId = it.pluginId,
+                    pluginName = it.pluginName
+                )
             }
             return MediaEntity(
                 mediaKey = item.mediaKey,
@@ -449,4 +487,185 @@ data class CacheCategoryCount(
     val category: String,
     val count: Int
 )
+
+@Entity(tableName = "repositories")
+data class RepositoryEntity(
+    @PrimaryKey val repoId: String,
+    val inputOrShortcode: String,
+    val resolvedRepoUrl: String,
+    val name: String,
+    val description: String,
+    val manifestVersion: Int,
+    val pluginListsJson: String,
+    val lastSyncedAtMs: Long,
+    val lastError: String? = null,
+    val isConnected: Boolean = true,
+    val pluginCount: Int = 0
+) {
+    fun toDomain(): SourceRepository = SourceRepository(
+        repoId = repoId,
+        inputOrShortcode = inputOrShortcode,
+        resolvedRepoUrl = resolvedRepoUrl,
+        name = name,
+        description = description,
+        lastSyncedAtMs = lastSyncedAtMs,
+        lastError = lastError,
+        manifestVersion = manifestVersion,
+        isConnected = isConnected,
+        pluginCount = pluginCount
+    )
+}
+
+@Entity(
+    tableName = "repo_catalog_plugins",
+    primaryKeys = ["pluginId", "repoId"],
+    indices = [Index("repoId")]
+)
+data class RepoCatalogPluginEntity(
+    val pluginId: String,
+    val repoId: String,
+    val repoName: String,
+    val name: String,
+    val version: Int,
+    val description: String,
+    val authorsJson: String,
+    val language: String,
+    val iconUrl: String?,
+    val pluginUrl: String,
+    val fileSize: Long,
+    val fileHash: String?,
+    val apiVersion: Int,
+    val status: Int,
+    val tvTypesCsv: String,
+    val derivedSiteUrl: String?
+) {
+    fun toDomain(): PluginCatalogEntry {
+        val authors = runCatching { dbJson.decodeFromString<List<String>>(authorsJson) }
+            .getOrDefault(emptyList())
+        val tvTypes = tvTypesCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }
+        return PluginCatalogEntry(
+            id = pluginId,
+            repoId = repoId,
+            repoName = repoName,
+            name = name,
+            version = version,
+            description = description,
+            authors = authors,
+            language = language,
+            iconUrl = iconUrl,
+            pluginUrl = pluginUrl,
+            fileSize = fileSize,
+            fileHash = fileHash,
+            apiVersion = apiVersion,
+            status = status,
+            tvTypes = tvTypes,
+            derivedSiteUrl = derivedSiteUrl
+        )
+    }
+
+    companion object {
+        fun fromDomain(entry: PluginCatalogEntry): RepoCatalogPluginEntity = RepoCatalogPluginEntity(
+            pluginId = entry.id,
+            repoId = entry.repoId,
+            repoName = entry.repoName,
+            name = entry.name,
+            version = entry.version,
+            description = entry.description,
+            authorsJson = dbJson.encodeToString(entry.authors),
+            language = entry.language,
+            iconUrl = entry.iconUrl,
+            pluginUrl = entry.pluginUrl,
+            fileSize = entry.fileSize,
+            fileHash = entry.fileHash,
+            apiVersion = entry.apiVersion,
+            status = entry.status,
+            tvTypesCsv = entry.tvTypes.joinToString(","),
+            derivedSiteUrl = entry.derivedSiteUrl
+        )
+    }
+}
+
+@Entity(
+    tableName = "installed_plugins",
+    indices = [Index("repoId"), Index("isEnabled")]
+)
+data class InstalledPluginEntity(
+    @PrimaryKey val pluginId: String,
+    val repoId: String,
+    val repoName: String,
+    val name: String,
+    val version: Int,
+    val apiVersion: Int,
+    val description: String,
+    val authorsLabel: String,
+    val language: String,
+    val iconUrl: String?,
+    val pluginUrl: String,
+    val fileSize: Long,
+    val fileHash: String?,
+    val localPackagePath: String?,
+    val isBundled: Boolean,
+    val isEnabled: Boolean,
+    val statusCode: Int,
+    val failureCount: Int,
+    val autoDisabledBySafeMode: Boolean,
+    val lastError: String?,
+    val installedAtMs: Long,
+    val updatedAtMs: Long
+) {
+    fun toDomain(): InstalledPluginInfo = InstalledPluginInfo(
+        pluginId = pluginId,
+        repoId = repoId,
+        repoName = repoName,
+        name = name,
+        version = version,
+        apiVersion = apiVersion,
+        description = description,
+        authorsLabel = authorsLabel,
+        language = language,
+        iconUrl = iconUrl,
+        pluginUrl = pluginUrl,
+        fileSize = fileSize,
+        fileHash = fileHash,
+        localPackagePath = localPackagePath,
+        isBundled = isBundled,
+        isEnabled = isEnabled,
+        statusCode = statusCode,
+        failureCount = failureCount,
+        autoDisabledBySafeMode = autoDisabledBySafeMode,
+        lastError = lastError,
+        installedAtMs = installedAtMs,
+        updatedAtMs = updatedAtMs
+    )
+}
+
+@Entity(tableName = "plugin_settings")
+data class PluginSettingsEntity(
+    @PrimaryKey val id: Int = 1,
+    val safeModeEnabled: Boolean = false,
+    val httpsOnly: Boolean = true,
+    val maxPackageBytes: Long = PluginApiConstants.MAX_PLUGIN_PACKAGE_BYTES,
+    val requestTimeoutMs: Long = PluginApiConstants.DEFAULT_REQUEST_TIMEOUT_MS,
+    val autoDisableThreshold: Int = PluginApiConstants.SAFE_MODE_FAILURE_THRESHOLD
+) {
+    fun toDomain(): PluginSettings = PluginSettings(
+        safeModeEnabled = safeModeEnabled,
+        httpsOnly = httpsOnly,
+        maxPackageBytes = maxPackageBytes,
+        requestTimeoutMs = requestTimeoutMs,
+        autoDisableThreshold = autoDisableThreshold
+    )
+
+    companion object {
+        fun fromDomain(settings: PluginSettings): PluginSettingsEntity = PluginSettingsEntity(
+            id = 1,
+            safeModeEnabled = settings.safeModeEnabled,
+            httpsOnly = settings.httpsOnly,
+            maxPackageBytes = settings.maxPackageBytes,
+            requestTimeoutMs = settings.requestTimeoutMs,
+            autoDisableThreshold = settings.autoDisableThreshold
+        )
+    }
+}
+
 

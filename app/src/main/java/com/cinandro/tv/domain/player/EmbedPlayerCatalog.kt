@@ -371,6 +371,6 @@ object EmbedPlayerCatalog {
 
     fun getYouTubeTrailerEmbedUrl(videoKey: String): String {
         val safeKey = videoKey.trim()
-        return "https://www.youtube.com/embed/$safeKey?autoplay=1&rel=0&modestbranding=1&playsinline=1"
+        return "https://www.youtube.com/embed/$safeKey?autoplay=1&mute=0&rel=0&modestbranding=1&playsinline=1"
     }
 }

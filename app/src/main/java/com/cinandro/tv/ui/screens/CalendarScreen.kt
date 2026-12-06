@@ -53,6 +53,7 @@ import com.cinandro.tv.domain.model.CalendarBucket
 import com.cinandro.tv.domain.model.MediaType
 import com.cinandro.tv.domain.model.MovieCalendarEntry
 import com.cinandro.tv.domain.model.TvCalendarEntry
+import com.cinandro.tv.domain.model.targetPlayableEpisode
 import com.cinandro.tv.ui.components.CinandroButton
 import com.cinandro.tv.ui.components.CinandroCard
 import com.cinandro.tv.ui.components.CinandroFilterChip
@@ -75,7 +76,8 @@ fun LazyListScope.homeCalendarItems(
     totalMovieCount: Int,
     onRefresh: () -> Unit,
     onOpenMedia: (Int, MediaType) -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onPlayTvCalendarEntry: ((showId: Int, season: Int, episode: Int) -> Unit)? = null
 ) {
     item(key = "home_calendar_header") {
         Row(
@@ -283,7 +285,14 @@ fun LazyListScope.homeCalendarItems(
                         ) { entry ->
                             TvCalendarCard(
                                 entry = entry,
-                                onClick = { onOpenMedia(entry.showId, MediaType.TV) },
+                                onClick = {
+                                    if (onPlayTvCalendarEntry != null) {
+                                        val (targetSeason, targetEpisode) = entry.targetPlayableEpisode()
+                                        onPlayTvCalendarEntry(entry.showId, targetSeason, targetEpisode)
+                                    } else {
+                                        onOpenMedia(entry.showId, MediaType.TV)
+                                    }
+                                },
                                 modifier = Modifier.testTag("calendar_tv_card_${entry.showId}")
                             )
                         }

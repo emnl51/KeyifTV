@@ -19,9 +19,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         EpisodeHistoryEntity::class,
         SourceRepositoryEntity::class,
         RepoSourceEntity::class,
-        TmdbResponseCacheEntity::class
+        TmdbResponseCacheEntity::class,
+        RepositoryEntity::class,
+        RepoCatalogPluginEntity::class,
+        InstalledPluginEntity::class,
+        PluginSettingsEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class CinandroDatabase : RoomDatabase() {
@@ -128,6 +132,97 @@ abstract class CinandroDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `repositories` (
+                        `repoId` TEXT NOT NULL,
+                        `inputOrShortcode` TEXT NOT NULL,
+                        `resolvedRepoUrl` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `manifestVersion` INTEGER NOT NULL,
+                        `pluginListsJson` TEXT NOT NULL,
+                        `lastSyncedAtMs` INTEGER NOT NULL,
+                        `lastError` TEXT,
+                        `isConnected` INTEGER NOT NULL,
+                        `pluginCount` INTEGER NOT NULL,
+                        PRIMARY KEY(`repoId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `repo_catalog_plugins` (
+                        `pluginId` TEXT NOT NULL,
+                        `repoId` TEXT NOT NULL,
+                        `repoName` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `version` INTEGER NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `authorsJson` TEXT NOT NULL,
+                        `language` TEXT NOT NULL,
+                        `iconUrl` TEXT,
+                        `pluginUrl` TEXT NOT NULL,
+                        `fileSize` INTEGER NOT NULL,
+                        `fileHash` TEXT,
+                        `apiVersion` INTEGER NOT NULL,
+                        `status` INTEGER NOT NULL,
+                        `tvTypesCsv` TEXT NOT NULL,
+                        `derivedSiteUrl` TEXT,
+                        PRIMARY KEY(`pluginId`, `repoId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_repo_catalog_plugins_repoId` ON `repo_catalog_plugins` (`repoId`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `installed_plugins` (
+                        `pluginId` TEXT NOT NULL,
+                        `repoId` TEXT NOT NULL,
+                        `repoName` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `version` INTEGER NOT NULL,
+                        `apiVersion` INTEGER NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `authorsLabel` TEXT NOT NULL,
+                        `language` TEXT NOT NULL,
+                        `iconUrl` TEXT,
+                        `pluginUrl` TEXT NOT NULL,
+                        `fileSize` INTEGER NOT NULL,
+                        `fileHash` TEXT,
+                        `localPackagePath` TEXT,
+                        `isBundled` INTEGER NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `statusCode` INTEGER NOT NULL,
+                        `failureCount` INTEGER NOT NULL,
+                        `autoDisabledBySafeMode` INTEGER NOT NULL,
+                        `lastError` TEXT,
+                        `installedAtMs` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`pluginId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_installed_plugins_repoId` ON `installed_plugins` (`repoId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_installed_plugins_isEnabled` ON `installed_plugins` (`isEnabled`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `plugin_settings` (
+                        `id` INTEGER NOT NULL,
+                        `safeModeEnabled` INTEGER NOT NULL,
+                        `httpsOnly` INTEGER NOT NULL,
+                        `maxPackageBytes` INTEGER NOT NULL,
+                        `requestTimeoutMs` INTEGER NOT NULL,
+                        `autoDisableThreshold` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): CinandroDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -135,7 +230,7 @@ abstract class CinandroDatabase : RoomDatabase() {
                     CinandroDatabase::class.java,
                     "cinandro_tv_offline.db"
                 )
-                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

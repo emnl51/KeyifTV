@@ -3,6 +3,7 @@ package com.cinandro.tv.data.remote
 import com.cinandro.tv.domain.model.CalendarBucket
 import com.cinandro.tv.domain.model.DiscoverSortOption
 import com.cinandro.tv.domain.model.GenreCatalog
+import com.cinandro.tv.domain.model.GenreEntry
 import com.cinandro.tv.domain.model.HomeRailsBundle
 import com.cinandro.tv.domain.model.MediaCredit
 import com.cinandro.tv.domain.model.MediaFullDetail
@@ -104,6 +105,11 @@ private data class TmdbMediaDto(
 private data class TmdbGenreDto(
     val id: Int,
     val name: String = ""
+)
+
+@Serializable
+private data class TmdbGenresListResponse(
+    val genres: List<TmdbGenreDto> = emptyList()
 )
 
 @Serializable
@@ -1029,6 +1035,11 @@ class TmdbTvClient {
                         epDate.isAfter(today) -> CalendarBucket.UPCOMING
                         else -> CalendarBucket.AIRED_OR_RECENT
                     }
+                    val latestAired = dto.lastEpisodeToAir?.takeIf { it.episodeNumber > 0 }
+                    val latestAiredSeason = latestAired?.seasonNumber
+                        ?: if (bucket != CalendarBucket.UPCOMING) ep.seasonNumber else 0
+                    val latestAiredEpisode = latestAired?.episodeNumber
+                        ?: if (bucket != CalendarBucket.UPCOMING) ep.episodeNumber else 0
                     TvCalendarEntry(
                         showId = dto.id,
                         showTitle = dto.name ?: dto.originalName ?: "Dizi #$tvId",
@@ -1039,7 +1050,9 @@ class TmdbTvClient {
                         episodeName = ep.name,
                         airDate = ep.airDate,
                         bucket = bucket,
-                        sourceLabel = trackedTvSources[tvId] ?: "İzleniyor"
+                        sourceLabel = trackedTvSources[tvId] ?: "İzleniyor",
+                        latestAiredSeason = latestAiredSeason,
+                        latestAiredEpisode = latestAiredEpisode
                     )
                 }.getOrNull()
             }
@@ -1537,6 +1550,26 @@ class TmdbTvClient {
                 content = cleaned
             )
         }
+    }
+
+    suspend fun fetchAllTmdbGenres(apiKey: String): List<GenreEntry> = coroutineScope {
+        if (apiKey.isBlank()) return@coroutineScope emptyList()
+
+        suspend fun fetchForType(pathType: String): List<TmdbGenreDto> = runCatching {
+            client.get("https://api.themoviedb.org/3/genre/$pathType/list") {
+                parameter("api_key", apiKey)
+                parameter("language", "tr-TR")
+            }.body<TmdbGenresListResponse>().genres
+        }.getOrDefault(emptyList())
+
+        val movieDef = async { fetchForType("movie") }
+        val tvDef = async { fetchForType("tv") }
+        (movieDef.await() + tvDef.await())
+            .asSequence()
+            .filter { it.id > 0 && it.name.isNotBlank() }
+            .distinctBy { it.id }
+            .map { GenreEntry(id = it.id, name = it.name.trim()) }
+            .toList()
     }
 
     private fun mapMediaDto(dto: TmdbMediaDto, type: MediaType): MediaItem = MediaItem(

@@ -22,3 +22,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Cinandro"
 include(":app")
+include(":plugin-api")

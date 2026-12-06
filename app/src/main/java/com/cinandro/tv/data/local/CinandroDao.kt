@@ -197,4 +197,72 @@ interface CinandroDao {
 
     @Query("SELECT category, COUNT(*) AS count FROM tmdb_response_cache GROUP BY category")
     suspend fun getCachedResponseCategoryCounts(): List<CacheCategoryCount>
+
+    // Plugin Repository Management
+    @Query("SELECT * FROM repositories ORDER BY lastSyncedAtMs DESC")
+    fun observeRepositories(): Flow<List<RepositoryEntity>>
+
+    @Query("SELECT * FROM repositories ORDER BY lastSyncedAtMs DESC")
+    suspend fun getRepositoriesOnce(): List<RepositoryEntity>
+
+    @Query("SELECT * FROM repositories WHERE repoId = :repoId LIMIT 1")
+    suspend fun getRepositoryById(repoId: String): RepositoryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRepository(repo: RepositoryEntity)
+
+    @Query("DELETE FROM repositories WHERE repoId = :repoId")
+    suspend fun deleteRepository(repoId: String)
+
+    // Repository Plugin Catalog
+    @Query("SELECT * FROM repo_catalog_plugins ORDER BY name ASC")
+    fun observeAllCatalogPlugins(): Flow<List<RepoCatalogPluginEntity>>
+
+    @Query("SELECT * FROM repo_catalog_plugins WHERE repoId = :repoId ORDER BY name ASC")
+    suspend fun getCatalogPluginsForRepoOnce(repoId: String): List<RepoCatalogPluginEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCatalogPlugins(plugins: List<RepoCatalogPluginEntity>)
+
+    @Query("DELETE FROM repo_catalog_plugins WHERE repoId = :repoId")
+    suspend fun deleteCatalogPluginsByRepo(repoId: String)
+
+    // Installed Plugins
+    @Query("SELECT * FROM installed_plugins ORDER BY isBundled DESC, name ASC")
+    fun observeInstalledPlugins(): Flow<List<InstalledPluginEntity>>
+
+    @Query("SELECT * FROM installed_plugins ORDER BY isBundled DESC, name ASC")
+    suspend fun getInstalledPluginsOnce(): List<InstalledPluginEntity>
+
+    @Query("SELECT * FROM installed_plugins WHERE pluginId = :pluginId LIMIT 1")
+    suspend fun getInstalledPluginById(pluginId: String): InstalledPluginEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertInstalledPlugin(plugin: InstalledPluginEntity)
+
+    @Query("DELETE FROM installed_plugins WHERE pluginId = :pluginId")
+    suspend fun deleteInstalledPlugin(pluginId: String)
+
+    @Query("UPDATE installed_plugins SET isEnabled = :enabled, updatedAtMs = :updatedAtMs WHERE pluginId = :pluginId")
+    suspend fun updateInstalledPluginEnabled(pluginId: String, enabled: Boolean, updatedAtMs: Long)
+
+    @Query("UPDATE installed_plugins SET failureCount = :failureCount, autoDisabledBySafeMode = :autoDisabled, isEnabled = :enabled, lastError = :lastError, updatedAtMs = :updatedAtMs WHERE pluginId = :pluginId")
+    suspend fun updateInstalledPluginHealth(
+        pluginId: String,
+        failureCount: Int,
+        autoDisabled: Boolean,
+        enabled: Boolean,
+        lastError: String?,
+        updatedAtMs: Long
+    )
+
+    // Plugin Security & Safe Mode Settings
+    @Query("SELECT * FROM plugin_settings WHERE id = 1 LIMIT 1")
+    fun observePluginSettings(): Flow<PluginSettingsEntity?>
+
+    @Query("SELECT * FROM plugin_settings WHERE id = 1 LIMIT 1")
+    suspend fun getPluginSettingsOnce(): PluginSettingsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPluginSettings(settings: PluginSettingsEntity)
 }
