@@ -28,6 +28,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import com.cinandro.tv.config.ProjectApiConfig
 import com.cinandro.tv.data.repository.CinandroEngineSnapshot
 import com.cinandro.tv.data.repository.CinandroRepository
 import com.cinandro.tv.domain.model.AppCacheStats
@@ -43,6 +44,7 @@ import kotlinx.coroutines.launch
 
 fun LazyListScope.apiConnectionSettingsItems(
     context: Context,
+    prefs: UserPreferences,
     repository: CinandroRepository,
     scope: CoroutineScope,
     apiKeyDraft: String,
@@ -68,20 +70,51 @@ fun LazyListScope.apiConnectionSettingsItems(
                 color = CinandroColors.TextPrimary
             )
             Text(
-                text = "Gerçek TMDB verileri (arama, keşfet, sezon/bölümler, takvim, kişi filmografisi ve inceleme kaynakları) için TMDB API anahtarınızı kaydedin.",
+                text = "TMDB API anahtarı proje yapılandırmasından (.env / BuildConfig) otomatik yüklenir; dilerseniz aşağıdan farklı bir anahtar tanımlayabilirsiniz.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = CinandroColors.TextSecondary
             )
 
+            val sourceSummaryText = when {
+                prefs.tmdbApiKey.isBlank() ->
+                    "Etkin Kaynak: Tanımlı TMDB anahtarı bulunamadı (.env dosyasına veya aşağıya ekleyin)"
+                prefs.isUsingCustomApiKeyOverride ->
+                    "Etkin Kaynak: Ayarlar Özel Anahtarı (Proje dosyasındaki varsayılan yerine kullanılıyor)"
+                else ->
+                    "Etkin Kaynak: Proje Yapılandırması (.env / BuildConfig) — Otomatik Yüklendi"
+            }
+            val sourceBadgeColor = when {
+                prefs.tmdbApiKey.isBlank() -> CinandroColors.CrimsonAlert
+                prefs.isUsingCustomApiKeyOverride -> CinandroColors.PrimaryAmber
+                else -> CinandroColors.EmeraldWatched
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(CinandroColors.Background, RoundedCornerShape(10.dp))
+                    .border(1.dp, sourceBadgeColor.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = sourceSummaryText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = sourceBadgeColor
+                )
+            }
+
             val saveAndSyncConnections: () -> Unit = {
                 if (!isSyncing) {
                     scope.launch {
+                        val entered = apiKeyDraft.trim()
                         repository.updatePreferences {
-                            it.copy(
-                                tmdbApiKey = apiKeyDraft.trim()
-                            )
+                            it.copy(tmdbApiKey = entered)
                         }
-                        if (apiKeyDraft.isNotBlank()) {
+                        val effectiveKey = ProjectApiConfig.resolveActiveTmdbApiKey(entered)
+                        if (entered.isBlank() && effectiveKey.isNotBlank()) {
+                            onApiKeyDraftChange(effectiveKey)
+                        }
+                        if (effectiveKey.isNotBlank()) {
                             onSetSyncing(true)
                             val res = repository.syncWithTmdbIfConfigured()
                             val accountSummary = repository.syncTmdbAccountData().getOrNull()
@@ -132,6 +165,26 @@ fun LazyListScope.apiConnectionSettingsItems(
                     Text(if (isSyncing) "Senkronize Ediliyor..." else "Ayarları Kaydet ve Senkronize Et")
                 }
 
+                if (ProjectApiConfig.hasProjectDefaultTmdbKey && prefs.isUsingCustomApiKeyOverride) {
+                    CinandroOutlinedButton(
+                        enabled = !isSyncing,
+                        onClick = {
+                            scope.launch {
+                                repository.updatePreferences { it.copy(tmdbApiKey = "") }
+                                onApiKeyDraftChange(ProjectApiConfig.defaultTmdbApiKey)
+                                onSetSyncing(true)
+                                repository.syncWithTmdbIfConfigured()
+                                onSetSyncing(false)
+                                onRefreshStats()
+                                onSetStatusMessage("Proje yapılandırmasındaki (.env) varsayılan TMDB anahtarına dönüldü.")
+                            }
+                        },
+                        modifier = Modifier.testTag("revert_project_api_key_button")
+                    ) {
+                        Text("Proje Varsayılanına Dön")
+                    }
+                }
+
                 CinandroOutlinedButton(
                     onClick = {
                         scope.launch {
@@ -174,6 +227,52 @@ fun LazyListScope.apiConnectionSettingsItems(
                     style = MaterialTheme.typography.labelMedium,
                     color = CinandroColors.PrimaryAmber
                 )
+            }
+        }
+    }
+
+    item(key = "central_project_endpoints_summary") {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(CinandroColors.Surface, RoundedCornerShape(16.dp))
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Merkezi Harici Servis Adresleri",
+                style = MaterialTheme.typography.titleLarge,
+                color = CinandroColors.TextPrimary
+            )
+            Text(
+                text = "Tüm harici veri, görsel, fragman ve oynatıcı uç noktaları proje içi tek yapılandırmadan (ProjectApiConfig) okunur.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = CinandroColors.TextSecondary
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ProjectApiConfig.coreEndpointsSummary.forEach { (serviceName, endpointUrl) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(CinandroColors.Background, RoundedCornerShape(10.dp))
+                            .border(1.dp, CinandroColors.HairlineBorder, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = serviceName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = CinandroColors.TextPrimary
+                        )
+                        Text(
+                            text = endpointUrl,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CinandroColors.TextSecondary
+                        )
+                    }
+                }
             }
         }
     }

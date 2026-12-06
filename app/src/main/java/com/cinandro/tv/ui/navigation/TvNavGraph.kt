@@ -38,7 +38,6 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -61,9 +60,14 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -81,6 +85,7 @@ import kotlinx.coroutines.launch
 import com.cinandro.tv.data.repository.CinandroEngineSnapshot
 import com.cinandro.tv.data.repository.CinandroRepository
 import com.cinandro.tv.domain.model.MediaType
+import com.cinandro.tv.ui.components.KeyifTvPlaySymbol
 import com.cinandro.tv.ui.player.TvPlayerScreen
 import com.cinandro.tv.ui.screens.AffinityScreen
 import com.cinandro.tv.ui.screens.CalendarScreen
@@ -89,7 +94,6 @@ import com.cinandro.tv.ui.screens.HomeScreen
 import com.cinandro.tv.ui.screens.LibraryScreen
 import com.cinandro.tv.ui.screens.MediaDetailScreen
 import com.cinandro.tv.ui.screens.PersonDetailScreen
-import com.cinandro.tv.ui.screens.PluginsScreen
 import com.cinandro.tv.ui.screens.SearchScreen
 import com.cinandro.tv.ui.screens.SettingsScreen
 import com.cinandro.tv.ui.screens.WatchedScreen
@@ -103,7 +107,6 @@ object TvRoutes {
     const val WATCHED = "watched"
     const val CALENDAR = "calendar"
     const val AFFINITY = "affinity"
-    const val PLUGINS = "plugins"
     const val SETTINGS = "settings"
     const val MEDIA_DETAIL = "media/{type}/{id}"
     const val PERSON_DETAIL = "person/{id}"
@@ -142,7 +145,6 @@ private val TV_DRAWER_ITEMS = listOf(
     TvNavItem(TvRoutes.LIBRARY, "library", "Kütüphanem", Icons.Filled.Bookmark),
     TvNavItem(TvRoutes.WATCHED, "watched", "İzlediklerim", Icons.Filled.CheckCircle),
     TvNavItem(TvRoutes.AFFINITY, "affinity", "Künye Profilim", Icons.Filled.AutoAwesome),
-    TvNavItem(TvRoutes.PLUGINS, "plugins", "Eklentiler", Icons.Filled.Extension),
     TvNavItem(TvRoutes.SETTINGS, "settings", "Ayarlar", Icons.Filled.Settings)
 )
 
@@ -276,22 +278,10 @@ fun TvAppShell(
                     )
                 }
 
-                composable(TvRoutes.PLUGINS) {
-                    PluginsScreen(
-                        snapshot = currentSnapshot,
-                        repository = repository
-                    )
-                }
-
                 composable(TvRoutes.SETTINGS) {
                     SettingsScreen(
                         snapshot = currentSnapshot,
-                        repository = repository,
-                        onOpenPlugins = {
-                            navController.navigate(TvRoutes.PLUGINS) {
-                                launchSingleTop = true
-                            }
-                        }
+                        repository = repository
                     )
                 }
 
@@ -417,22 +407,61 @@ fun TvAppShell(
                     horizontalAlignment = Alignment.Start
                 ) {
                     // Pinned top brand header
-                    Text(
-                        text = if (isExpanded) "CINANDRO" else "CND",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = CinandroColors.PrimaryAmber,
-                        modifier = Modifier
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable {
-                                val next = if (isExpanded) {
-                                    DrawerValue.Closed
-                                } else {
-                                    DrawerValue.Open
-                                }
-                                drawerState.setValue(next)
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
+                    val toggleDrawer = {
+                        val next = if (isExpanded) {
+                            DrawerValue.Closed
+                        } else {
+                            DrawerValue.Open
+                        }
+                        drawerState.setValue(next)
+                    }
+                    val headerDescription = if (isExpanded) {
+                        "Keyif TV menüsünü daralt"
+                    } else {
+                        "Keyif TV menüsünü genişlet"
+                    }
+                    if (isExpanded) {
+                        Row(
+                            modifier = Modifier
+                                .width(204.dp)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(onClick = toggleDrawer)
+                                .semantics { contentDescription = headerDescription }
+                                .testTag("drawer_brand_header")
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            KeyifTvPlaySymbol(
+                                modifier = Modifier.size(24.dp),
+                                innerCutoutColor = CinandroColors.Surface
+                            )
+                            Text(
+                                text = "KEYİF TV",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = CinandroColors.PrimaryAmber
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .width(48.dp)
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(onClick = toggleDrawer)
+                                .semantics { contentDescription = headerDescription }
+                                .testTag("drawer_brand_header"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            KeyifTvPlaySymbol(
+                                modifier = Modifier.size(22.dp),
+                                innerCutoutColor = CinandroColors.Surface
+                            )
+                        }
+                    }
 
                     Box(
                         modifier = Modifier

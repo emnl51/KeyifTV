@@ -17,10 +17,10 @@ typealias StreamResult = MediaStreamSource
 object PluginApiConstants {
     const val CURRENT_API_VERSION = 1
     const val MIN_SUPPORTED_API_VERSION = 1
-    const val MAX_PLUGIN_PACKAGE_BYTES = 2L * 1024L * 1024L
-    const val DEFAULT_REQUEST_TIMEOUT_MS = 10_000L
-    const val DEFAULT_DOWNLOAD_TIMEOUT_MS = 18_000L
-    const val SAFE_MODE_FAILURE_THRESHOLD = 3
+    const val MAX_PLUGIN_PACKAGE_BYTES = Long.MAX_VALUE
+    const val DEFAULT_REQUEST_TIMEOUT_MS = 15_000L
+    const val DEFAULT_DOWNLOAD_TIMEOUT_MS = 45_000L
+    const val SAFE_MODE_FAILURE_THRESHOLD = 0
 }
 
 enum class PluginStatus(val code: Int, val labelTr: String) {
@@ -97,11 +97,8 @@ data class PluginCatalogEntry(
 
 /**
  * Common plugin interface shared between the host application, bundled in-app
- * source modules, and verified declarative HTTPS JSON source packages.
- *
- * Google Play System Integrity note: arbitrary remote DEX/JAR bytecode loading is
- * intentionally unsupported; plugins run either as compiled in-app modules or via
- * validated declarative JSON endpoints.
+ * source modules, declarative JSON source packages, and dynamically loaded
+ * CloudStream (.cs3) / .dex / .jar plugins.
  */
 interface ContentSourcePlugin {
     val id: String

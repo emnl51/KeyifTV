@@ -1,5 +1,6 @@
 package com.cinandro.tv.data.remote
 
+import com.cinandro.tv.config.ProjectApiConfig
 import com.cinandro.tv.domain.model.CalendarBucket
 import com.cinandro.tv.domain.model.DiscoverSortOption
 import com.cinandro.tv.domain.model.GenreCatalog
@@ -468,7 +469,7 @@ class TmdbTvClient {
 
         val trendingMoviesDef = async {
             runCatching {
-                client.get("https://api.themoviedb.org/3/trending/movie/week") {
+                client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/trending/movie/week") {
                     parameter("api_key", apiKey)
                     parameter("language", "tr-TR")
                 }.body<TmdbPagedResponse>().results
@@ -476,7 +477,7 @@ class TmdbTvClient {
         }
         val topMoviesDef = async {
             runCatching {
-                client.get("https://api.themoviedb.org/3/movie/top_rated") {
+                client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/movie/top_rated") {
                     parameter("api_key", apiKey)
                     parameter("language", "tr-TR")
                 }.body<TmdbPagedResponse>().results
@@ -484,7 +485,7 @@ class TmdbTvClient {
         }
         val trendingTvDef = async {
             runCatching {
-                client.get("https://api.themoviedb.org/3/trending/tv/week") {
+                client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/trending/tv/week") {
                     parameter("api_key", apiKey)
                     parameter("language", "tr-TR")
                 }.body<TmdbPagedResponse>().results
@@ -492,7 +493,7 @@ class TmdbTvClient {
         }
         val onTheAirTvDef = async {
             runCatching {
-                client.get("https://api.themoviedb.org/3/tv/on_the_air") {
+                client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/tv/on_the_air") {
                     parameter("api_key", apiKey)
                     parameter("language", "tr-TR")
                 }.body<TmdbPagedResponse>().results
@@ -528,7 +529,7 @@ class TmdbTvClient {
         type: MediaType
     ): Pair<MediaWithCredits, List<PersonItem>> {
         val creditsResp = runCatching {
-            client.get("https://api.themoviedb.org/3/${type.apiValue}/${dto.id}/credits") {
+            client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/${type.apiValue}/${dto.id}/credits") {
                 parameter("api_key", apiKey)
                 parameter("language", "tr-TR")
             }.body<TmdbCreditsResponse>()
@@ -556,7 +557,7 @@ class TmdbTvClient {
             )
         }
         suspend fun fetchEndpoint(path: String): List<MediaItem> = runCatching {
-            client.get("https://api.themoviedb.org/3/$path") {
+            client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/$path") {
                 parameter("api_key", apiKey)
                 parameter("language", "tr-TR")
             }.body<TmdbPagedResponse>().results.take(18).map { mapMediaDto(it, mediaType) }
@@ -598,7 +599,7 @@ class TmdbTvClient {
     ): List<PersonItem> {
         if (apiKey.isBlank() || query.trim().length < 2) return emptyList()
         return runCatching {
-            client.get("https://api.themoviedb.org/3/search/person") {
+            client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/search/person") {
                 parameter("api_key", apiKey)
                 parameter("language", "tr-TR")
                 parameter("query", query.trim())
@@ -664,7 +665,7 @@ class TmdbTvClient {
             return@coroutineScope personWorks.map { tvMedia ->
                 async {
                     val creditsResp = runCatching {
-                        client.get("https://api.themoviedb.org/3/tv/${tvMedia.id}/credits") {
+                        client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/tv/${tvMedia.id}/credits") {
                             parameter("api_key", apiKey)
                             parameter("language", "tr-TR")
                         }.body<TmdbCreditsResponse>()
@@ -679,7 +680,7 @@ class TmdbTvClient {
         val dateGteParam = if (mediaType == MediaType.MOVIE) "primary_release_date.gte" else "first_air_date.gte"
         val dateLteParam = if (mediaType == MediaType.MOVIE) "primary_release_date.lte" else "first_air_date.lte"
 
-        val paged = client.get("https://api.themoviedb.org/3/discover/${mediaType.apiValue}") {
+        val paged = client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/discover/${mediaType.apiValue}") {
             parameter("api_key", apiKey)
             parameter("language", "tr-TR")
             parameter("sort_by", tmdbSort)
@@ -715,7 +716,7 @@ class TmdbTvClient {
         query: String
     ): Pair<List<MediaItem>, List<PersonItem>> {
         if (apiKey.isBlank() || query.isBlank()) return emptyList<MediaItem>() to emptyList()
-        val resp = client.get("https://api.themoviedb.org/3/search/multi") {
+        val resp = client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/search/multi") {
             parameter("api_key", apiKey)
             parameter("language", "tr-TR")
             parameter("query", query.trim())
@@ -771,7 +772,7 @@ class TmdbTvClient {
         mediaType: MediaType
     ): MediaFullDetail? {
         if (apiKey.isBlank()) return null
-        val dto = client.get("https://api.themoviedb.org/3/${mediaType.apiValue}/$mediaId") {
+        val dto = client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/${mediaType.apiValue}/$mediaId") {
             parameter("api_key", apiKey)
             parameter("language", "tr-TR")
             parameter("append_to_response", "credits,videos,images,recommendations,similar")
@@ -782,7 +783,7 @@ class TmdbTvClient {
         // Fallback to English videos if Turkish videos came back empty
         val rawVideos = dto.videos?.results.orEmpty().ifEmpty {
             runCatching {
-                client.get("https://api.themoviedb.org/3/${mediaType.apiValue}/$mediaId/videos") {
+                client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/${mediaType.apiValue}/$mediaId/videos") {
                     parameter("api_key", apiKey)
                     parameter("language", "en-US")
                 }.body<TmdbVideosContainerDto>().results
@@ -873,7 +874,7 @@ class TmdbTvClient {
         seasonNumber: Int
     ): List<TvEpisodeItem> {
         if (apiKey.isBlank()) return emptyList()
-        val detail = client.get("https://api.themoviedb.org/3/tv/$tvId/season/$seasonNumber") {
+        val detail = client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/tv/$tvId/season/$seasonNumber") {
             parameter("api_key", apiKey)
             parameter("language", "tr-TR")
         }.body<TmdbSeasonDetailDto>()
@@ -898,7 +899,7 @@ class TmdbTvClient {
         personId: Int
     ): PersonFullDetail? {
         if (apiKey.isBlank()) return null
-        val dto = client.get("https://api.themoviedb.org/3/person/$personId") {
+        val dto = client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/person/$personId") {
             parameter("api_key", apiKey)
             parameter("language", "tr-TR")
             parameter("append_to_response", "combined_credits")
@@ -906,7 +907,7 @@ class TmdbTvClient {
 
         val bio = dto.biography.ifBlank {
             runCatching {
-                client.get("https://api.themoviedb.org/3/person/$personId") {
+                client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/person/$personId") {
                     parameter("api_key", apiKey)
                     parameter("language", "en-US")
                 }.body<TmdbPersonDetailDto>().biography
@@ -1015,7 +1016,7 @@ class TmdbTvClient {
         val tvDefs = trackedTvSources.keys.take(40).map { tvId ->
             async {
                 runCatching {
-                    val dto = client.get("https://api.themoviedb.org/3/tv/$tvId") {
+                    val dto = client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/tv/$tvId") {
                         parameter("api_key", apiKey)
                         parameter("language", "tr-TR")
                     }.body<TmdbDetailDto>()
@@ -1061,7 +1062,7 @@ class TmdbTvClient {
         val movieDefs = trackedMovieIds.take(40).map { movieId ->
             async {
                 runCatching {
-                    val dto = client.get("https://api.themoviedb.org/3/movie/$movieId") {
+                    val dto = client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/movie/$movieId") {
                         parameter("api_key", apiKey)
                         parameter("language", "tr-TR")
                     }.body<TmdbDetailDto>()
@@ -1136,13 +1137,13 @@ class TmdbTvClient {
         require(apiKey.isNotBlank()) { "TMDB hesabı bağlamak için TMDB API anahtarı gerekli." }
         require(username.isNotBlank() && password.isNotBlank()) { "Kullanıcı adı ve şifre boş bırakılamaz." }
 
-        val tokenResp = client.get("https://api.themoviedb.org/3/authentication/token/new") {
+        val tokenResp = client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/authentication/token/new") {
             parameter("api_key", apiKey)
         }.body<TmdbTokenResponseDto>()
         val reqToken = tokenResp.requestToken
             ?: throw IllegalStateException(tokenResp.statusMessage ?: "TMDB istek anahtarı alınamadı.")
 
-        val validateRes = client.post("https://api.themoviedb.org/3/authentication/token/validate_with_login") {
+        val validateRes = client.post("${ProjectApiConfig.TMDB_API_BASE_URL}/authentication/token/validate_with_login") {
             parameter("api_key", apiKey)
             contentType(ContentType.Application.Json)
             setBody(
@@ -1159,7 +1160,7 @@ class TmdbTvClient {
             throw IllegalStateException(validated?.statusMessage ?: "TMDB kullanıcı adı veya şifre hatalı.")
         }
 
-        val sessionRes = client.post("https://api.themoviedb.org/3/authentication/session/new") {
+        val sessionRes = client.post("${ProjectApiConfig.TMDB_API_BASE_URL}/authentication/session/new") {
             parameter("api_key", apiKey)
             contentType(ContentType.Application.Json)
             setBody(buildJsonObject { put("request_token", validated.requestToken) })
@@ -1168,7 +1169,7 @@ class TmdbTvClient {
         val sessionId = sessionRes.sessionId
             ?: throw IllegalStateException(sessionRes.statusMessage ?: "TMDB oturumu başlatılamadı.")
 
-        val account = client.get("https://api.themoviedb.org/3/account") {
+        val account = client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/account") {
             parameter("api_key", apiKey)
             parameter("session_id", sessionId)
         }.body<TmdbAccountDto>()
@@ -1185,7 +1186,7 @@ class TmdbTvClient {
     suspend fun logoutTmdbSession(apiKey: String, sessionId: String) {
         if (apiKey.isBlank() || sessionId.isBlank()) return
         runCatching {
-            client.delete("https://api.themoviedb.org/3/authentication/session") {
+            client.delete("${ProjectApiConfig.TMDB_API_BASE_URL}/authentication/session") {
                 parameter("api_key", apiKey)
                 contentType(ContentType.Application.Json)
                 setBody(buildJsonObject { put("session_id", sessionId) })
@@ -1203,14 +1204,16 @@ class TmdbTvClient {
     ): Int? {
         watchedListIdCache[accountId]?.let { return it }
         val listsResp = runCatching {
-            client.get("https://api.themoviedb.org/3/account/$accountId/lists") {
+            client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/account/$accountId/lists") {
                 parameter("api_key", apiKey)
                 parameter("session_id", sessionId)
                 parameter("page", 1)
             }.body<TmdbAccountListsOverviewResponse>()
         }.getOrNull()
         val existing = listsResp?.results?.firstOrNull {
-            it.name.equals("Cinandro Watched", ignoreCase = true) ||
+            it.name.equals("Keyif TV Watched", ignoreCase = true) ||
+                it.name.equals("Keyif TV İzlendi", ignoreCase = true) ||
+                it.name.equals("Cinandro Watched", ignoreCase = true) ||
                 it.name.equals("Cinandro İzlendi", ignoreCase = true)
         }
         if (existing != null && existing.id > 0) {
@@ -1219,14 +1222,14 @@ class TmdbTvClient {
         }
         if (!createIfMissing) return null
         val created = runCatching {
-            client.post("https://api.themoviedb.org/3/list") {
+            client.post("${ProjectApiConfig.TMDB_API_BASE_URL}/list") {
                 parameter("api_key", apiKey)
                 parameter("session_id", sessionId)
                 contentType(ContentType.Application.Json)
                 setBody(
                     buildJsonObject {
-                        put("name", "Cinandro Watched")
-                        put("description", "Cinandro TV otomatik izlenen filmler listesi")
+                        put("name", "Keyif TV Watched")
+                        put("description", "Keyif TV otomatik izlenen filmler listesi")
                         put("language", "tr")
                     }
                 )
@@ -1257,7 +1260,7 @@ class TmdbTvClient {
 
             suspend fun fetchPagedList(subpath: String): List<TmdbAccountRatedDto> {
                 val first = withRetry {
-                    client.get("https://api.themoviedb.org/3/account/$accountId/$subpath") {
+                    client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/account/$accountId/$subpath") {
                         parameter("api_key", apiKey)
                         parameter("session_id", sessionId)
                         parameter("language", "tr-TR")
@@ -1274,7 +1277,7 @@ class TmdbTvClient {
                     val pageResults = chunk.map { p ->
                         async {
                             withRetry {
-                                client.get("https://api.themoviedb.org/3/account/$accountId/$subpath") {
+                                client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/account/$accountId/$subpath") {
                                     parameter("api_key", apiKey)
                                     parameter("session_id", sessionId)
                                     parameter("language", "tr-TR")
@@ -1294,7 +1297,7 @@ class TmdbTvClient {
                 val listId = resolveWatchedListId(apiKey, accountId, sessionId, createIfMissing = false)
                     ?: return emptyList()
                 val first = withRetry {
-                    client.get("https://api.themoviedb.org/3/list/$listId") {
+                    client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/list/$listId") {
                         parameter("api_key", apiKey)
                         parameter("language", "tr-TR")
                         parameter("page", 1)
@@ -1309,7 +1312,7 @@ class TmdbTvClient {
                     val pageResults = chunk.map { p ->
                         async {
                             withRetry {
-                                client.get("https://api.themoviedb.org/3/list/$listId") {
+                                client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/list/$listId") {
                                     parameter("api_key", apiKey)
                                     parameter("language", "tr-TR")
                                     parameter("page", p)
@@ -1325,7 +1328,7 @@ class TmdbTvClient {
 
             suspend fun fetchRatedEpisodes(): List<TmdbRatedEpisodeEntry> {
                 val first = withRetry {
-                    client.get("https://api.themoviedb.org/3/account/$accountId/rated/tv/episodes") {
+                    client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/account/$accountId/rated/tv/episodes") {
                         parameter("api_key", apiKey)
                         parameter("session_id", sessionId)
                         parameter("language", "tr-TR")
@@ -1344,7 +1347,7 @@ class TmdbTvClient {
                         val pageResults = chunk.map { p ->
                             async {
                                 withRetry {
-                                    client.get("https://api.themoviedb.org/3/account/$accountId/rated/tv/episodes") {
+                                    client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/account/$accountId/rated/tv/episodes") {
                                         parameter("api_key", apiKey)
                                         parameter("session_id", sessionId)
                                         parameter("language", "tr-TR")
@@ -1434,7 +1437,7 @@ class TmdbTvClient {
         inWatchlist: Boolean
     ): Boolean = runCatching {
         if (apiKey.isBlank() || sessionId.isBlank() || accountId <= 0) return false
-        val res = client.post("https://api.themoviedb.org/3/account/$accountId/watchlist") {
+        val res = client.post("${ProjectApiConfig.TMDB_API_BASE_URL}/account/$accountId/watchlist") {
             parameter("api_key", apiKey)
             parameter("session_id", sessionId)
             contentType(ContentType.Application.Json)
@@ -1464,7 +1467,7 @@ class TmdbTvClient {
             createIfMissing = watched
         ) ?: return false
         val action = if (watched) "add_item" else "remove_item"
-        val res = client.post("https://api.themoviedb.org/3/list/$listId/$action") {
+        val res = client.post("${ProjectApiConfig.TMDB_API_BASE_URL}/list/$listId/$action") {
             parameter("api_key", apiKey)
             parameter("session_id", sessionId)
             contentType(ContentType.Application.Json)
@@ -1481,7 +1484,7 @@ class TmdbTvClient {
         rating: Float
     ): Boolean = runCatching {
         if (apiKey.isBlank() || sessionId.isBlank()) return false
-        val res = client.post("https://api.themoviedb.org/3/${mediaType.apiValue}/$mediaId/rating") {
+        val res = client.post("${ProjectApiConfig.TMDB_API_BASE_URL}/${mediaType.apiValue}/$mediaId/rating") {
             parameter("api_key", apiKey)
             parameter("session_id", sessionId)
             contentType(ContentType.Application.Json)
@@ -1497,7 +1500,7 @@ class TmdbTvClient {
         mediaType: MediaType
     ): Boolean = runCatching {
         if (apiKey.isBlank() || sessionId.isBlank()) return false
-        val res = client.delete("https://api.themoviedb.org/3/${mediaType.apiValue}/$mediaId/rating") {
+        val res = client.delete("${ProjectApiConfig.TMDB_API_BASE_URL}/${mediaType.apiValue}/$mediaId/rating") {
             parameter("api_key", apiKey)
             parameter("session_id", sessionId)
         }
@@ -1510,7 +1513,7 @@ class TmdbTvClient {
         mediaType: MediaType
     ): Pair<List<MediaCredit>, List<PersonItem>> = runCatching {
         if (apiKey.isBlank()) return emptyList<MediaCredit>() to emptyList()
-        val creditsResp = client.get("https://api.themoviedb.org/3/${mediaType.apiValue}/$mediaId/credits") {
+        val creditsResp = client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/${mediaType.apiValue}/$mediaId/credits") {
             parameter("api_key", apiKey)
             parameter("language", "tr-TR")
         }.body<TmdbCreditsResponse>()
@@ -1525,7 +1528,7 @@ class TmdbTvClient {
         if (apiKey.isBlank()) return@coroutineScope emptyList()
 
         suspend fun loadForLanguage(lang: String): List<TmdbReviewDto> = runCatching {
-            client.get("https://api.themoviedb.org/3/${mediaType.apiValue}/$mediaId/reviews") {
+            client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/${mediaType.apiValue}/$mediaId/reviews") {
                 parameter("api_key", apiKey)
                 parameter("language", lang)
                 parameter("page", 1)
@@ -1556,7 +1559,7 @@ class TmdbTvClient {
         if (apiKey.isBlank()) return@coroutineScope emptyList()
 
         suspend fun fetchForType(pathType: String): List<TmdbGenreDto> = runCatching {
-            client.get("https://api.themoviedb.org/3/genre/$pathType/list") {
+            client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/genre/$pathType/list") {
                 parameter("api_key", apiKey)
                 parameter("language", "tr-TR")
             }.body<TmdbGenresListResponse>().genres

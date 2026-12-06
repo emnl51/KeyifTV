@@ -7,11 +7,9 @@ package com.cinandro.tv.ui.player
 
 import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
-import android.net.Uri
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -22,7 +20,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
-import androidx.annotation.OptIn as AndroidOptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -79,16 +76,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem as ExoMediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -105,7 +92,6 @@ import com.cinandro.tv.ui.components.CinandroFilterChip
 import com.cinandro.tv.ui.components.CinandroOutlinedButton
 import com.cinandro.tv.ui.theme.CinandroColors
 import com.cinandro.tv.ui.theme.TvOverscan
-import java.net.URI
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -189,7 +175,6 @@ private val AUTO_UNMUTE_JS = """
     })();
 """.trimIndent()
 
-@AndroidOptIn(UnstableApi::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun TvPlayerScreen(
@@ -318,91 +303,31 @@ fun TvPlayerScreen(
     }
 
     val mediaTitle = loadedDetail?.media?.title ?: entry?.media?.title.orEmpty()
-    val effectiveSourcePluginId = loadedDetail?.media?.sourcePluginId ?: entry?.media?.sourcePluginId
-    val effectiveSourceDetailUrl = loadedDetail?.media?.sourceDetailUrl ?: entry?.media?.sourceDetailUrl
-    var pluginResolvedSources by remember(mediaKey, activeSeason, activeEpisode) {
-        mutableStateOf<List<com.cinandro.tv.domain.model.EmbedPlayerSource>>(emptyList())
-    }
-
-    LaunchedEffect(
+    val embedSources = remember(
         mediaId,
         mediaType,
-        mediaTitle,
         activeSeason,
         activeEpisode,
-        effectiveSourcePluginId,
-        effectiveSourceDetailUrl,
-        snapshot.installedPlugins
-    ) {
-        val localItemStreams = (loadedDetail?.media?.streamSources ?: entry?.media?.streamSources.orEmpty())
-            .map { stream ->
-                val direct = stream.isDirectStream || EmbedPlayerCatalog.isDirectStreamUrl(stream.url)
-                com.cinandro.tv.domain.model.EmbedPlayerSource(
-                    id = "item_stream_${stream.id}",
-                    title = if (stream.qualityLabel.isNotBlank()) "${stream.label} (${stream.qualityLabel})" else stream.label,
-                    sourceUrl = stream.url,
-                    recommended = direct,
-                    fast = direct,
-                    resumable = direct,
-                    isFromRepo = true,
-                    repoName = stream.pluginName.ifBlank { "Eklenti" },
-                    isDirectStream = direct,
-                    headers = stream.headers,
-                    cookies = stream.cookies,
-                    subtitles = stream.subtitles,
-                    drmConfig = stream.drmConfig,
-                    qualityLabel = stream.qualityLabel,
-                    pluginId = stream.pluginId
-                )
-            }
-        val dynamicSources = repository.resolvePluginStreamsForMedia(
-            mediaId = mediaId,
-            mediaType = mediaType,
-            title = mediaTitle,
-            season = activeSeason,
-            episode = activeEpisode,
-            sourcePluginId = effectiveSourcePluginId,
-            sourceDetailUrl = effectiveSourceDetailUrl
-        )
-        pluginResolvedSources = (dynamicSources + localItemStreams).distinctBy { it.sourceUrl }
-    }
-
-    val baseEmbedSources = remember(
-        mediaId,
-        mediaType,
-        mediaTitle,
-        activeSeason,
-        activeEpisode,
-        resumeBaseMs,
-        snapshot.repoSources
+        resumeBaseMs
     ) {
         val startAtSec = (resumeBaseMs / 1000L).toInt()
         if (mediaType == MediaType.TV) {
-            EmbedPlayerCatalog.getAllTvShowPlayers(
+            EmbedPlayerCatalog.getTvShowPlayers(
                 id = mediaId,
-                mediaTitle = mediaTitle,
                 season = activeSeason,
                 episode = activeEpisode,
-                repoSources = snapshot.repoSources,
                 startAtSec = startAtSec
             )
         } else {
-            EmbedPlayerCatalog.getAllMoviePlayers(
+            EmbedPlayerCatalog.getMoviePlayers(
                 id = mediaId,
-                mediaTitle = mediaTitle,
-                repoSources = snapshot.repoSources,
                 startAtSec = startAtSec
             )
         }
     }
 
-    val embedSources = remember(pluginResolvedSources, baseEmbedSources) {
-        (pluginResolvedSources + baseEmbedSources).distinctBy { it.id }
-    }
-
     val safeSourceIndex = selectedSourceIndex.coerceIn(0, (embedSources.size - 1).coerceAtLeast(0))
     val activeSource = embedSources[safeSourceIndex]
-    val useDirectExoPlayer = !isTrailerMode && activeSource.isDirectStream && activeSource.sourceUrl.isNotBlank()
     val activeUrl = remember(isTrailerMode, initialTrailerKey, activeSource) {
         if (isTrailerMode && initialTrailerKey.isNotBlank()) {
             EmbedPlayerCatalog.getYouTubeTrailerEmbedUrl(initialTrailerKey)
@@ -410,50 +335,9 @@ fun TvPlayerScreen(
             activeSource.sourceUrl
         }
     }
-    val dynamicAllowedHosts = remember(embedSources) {
-        val repoHosts = embedSources.mapNotNull { src ->
-            runCatching { URI(src.sourceUrl).host?.lowercase()?.removePrefix("www.") }.getOrNull()
-        }.filter { it.isNotBlank() }
-        ALLOWED_TOP_LEVEL_HOSTS + repoHosts
-    }
-    val allowAllHttpRedirectsForActiveSource = !isTrailerMode && activeSource.isFromRepo
 
     val exitButtonFocus = remember { FocusRequester() }
     val fullscreenContainer = remember { FrameLayout(context) }
-
-    val exoPlayer = remember(context) {
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-            .build()
-        ExoPlayer.Builder(context)
-            .setAudioAttributes(audioAttributes, true)
-            .build()
-            .apply {
-                volume = 1f
-            }
-    }
-
-    DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                isPageLoading = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_READY) {
-                    playerErrorMessage = null
-                }
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                isPageLoading = false
-                playerErrorMessage = "Akış oynatılamadı (${error.errorCodeName}). Başka bir kaynak deneyin."
-            }
-        }
-        exoPlayer.addListener(listener)
-        onDispose {
-            exoPlayer.removeListener(listener)
-            exoPlayer.release()
-        }
-    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var rendererAutoRecoverCount by remember(activeUrl) { mutableIntStateOf(0) }
@@ -510,7 +394,7 @@ fun TvPlayerScreen(
     }
     val webViewDestroyed = remember(webView) { AtomicBoolean(false) }
 
-    DisposableEffect(webView, dynamicAllowedHosts, allowAllHttpRedirectsForActiveSource) {
+    DisposableEffect(webView) {
         webView.webViewClient = object : WebViewClient() {
             private var pageFinishGeneration = 0
 
@@ -573,11 +457,11 @@ fun TvPlayerScreen(
                     return true
                 }
                 if (request.isForMainFrame) {
-                    if (allowAllHttpRedirectsForActiveSource || request.isRedirect) {
+                    if (request.isRedirect) {
                         return false
                     }
                     val host = reqUri.host?.lowercase()?.removePrefix("www.") ?: ""
-                    val allowed = dynamicAllowedHosts.any { host == it || host.endsWith(".$it") }
+                    val allowed = ALLOWED_TOP_LEVEL_HOSTS.any { host == it || host.endsWith(".$it") }
                     return !allowed
                 }
                 return false
@@ -616,17 +500,16 @@ fun TvPlayerScreen(
         onDispose { }
     }
 
-    DisposableEffect(lifecycleOwner, webView, exoPlayer, useDirectExoPlayer) {
+    DisposableEffect(lifecycleOwner, webView) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
-                    exoPlayer.pause()
                     if (!webViewDestroyed.get()) {
                         runCatching { webView.onPause() }
                     }
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    if (!useDirectExoPlayer && !webViewDestroyed.get()) {
+                    if (!webViewDestroyed.get()) {
                         runCatching { webView.onResume() }
                     }
                 }
@@ -639,118 +522,30 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(activeUrl, useDirectExoPlayer, activeSource.requiresTemplateSetup, reloadNonce) {
+    LaunchedEffect(activeUrl, reloadNonce) {
         playerErrorMessage = null
-        if (!isTrailerMode && activeSource.requiresTemplateSetup) {
-            isPageLoading = false
-            if (!webViewDestroyed.get()) {
-                runCatching {
-                    webView.stopLoading()
-                    webView.onPause()
-                }
-            }
-            exoPlayer.pause()
-            return@LaunchedEffect
-        }
-        if (useDirectExoPlayer) {
-            if (!webViewDestroyed.get()) {
-                runCatching {
-                    webView.stopLoading()
-                    webView.onPause()
-                    webView.loadUrl("about:blank")
-                }
-            }
+        if (activeUrl.isNotBlank()) {
             isPageLoading = true
-            exoPlayer.volume = 1f
-
-            val requestHeaders = LinkedHashMap<String, String>(activeSource.headers)
-            activeSource.cookies?.takeIf { it.isNotBlank() }?.let { cookie ->
-                requestHeaders["Cookie"] = cookie
-            }
-            val userAgent = requestHeaders["User-Agent"] ?: requestHeaders["user-agent"] ?: "CinandroTV/1.0"
-            val httpFactory = DefaultHttpDataSource.Factory()
-                .setUserAgent(userAgent)
-                .setAllowCrossProtocolRedirects(true)
-            if (requestHeaders.isNotEmpty()) {
-                httpFactory.setDefaultRequestProperties(requestHeaders)
-            }
-
-            val mediaItemBuilder = ExoMediaItem.Builder().setUri(activeUrl)
-            if (activeSource.subtitles.isNotEmpty()) {
-                val subtitleConfigs = activeSource.subtitles.mapIndexed { idx, sub ->
-                    ExoMediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
-                        .setMimeType(sub.mimeType.ifBlank { "text/vtt" })
-                        .setLanguage(sub.language)
-                        .setLabel(sub.label)
-                        .setSelectionFlags(if (idx == 0) C.SELECTION_FLAG_DEFAULT else 0)
-                        .build()
+            if (!webViewDestroyed.get()) {
+                runCatching {
+                    webView.onResume()
+                    webView.loadUrl(activeUrl)
                 }
-                mediaItemBuilder.setSubtitleConfigurations(subtitleConfigs)
             }
-            activeSource.drmConfig?.let { drm ->
-                val schemeUuid = when (drm.scheme.trim().lowercase()) {
-                    "clearkey" -> C.CLEARKEY_UUID
-                    "playready" -> C.PLAYREADY_UUID
-                    else -> C.WIDEVINE_UUID
-                }
-                mediaItemBuilder.setDrmConfiguration(
-                    ExoMediaItem.DrmConfiguration.Builder(schemeUuid)
-                        .setLicenseUri(drm.licenseUrl)
-                        .setLicenseRequestHeaders(drm.headers)
-                        .setMultiSession(drm.multiSession)
-                        .build()
-                )
-            }
-
-            val mediaSource = DefaultMediaSourceFactory(httpFactory)
-                .createMediaSource(mediaItemBuilder.build())
-            exoPlayer.setMediaSource(mediaSource)
-            if (resumeBaseMs > 0L) {
-                exoPlayer.seekTo(resumeBaseMs)
-            }
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
         } else {
-            exoPlayer.pause()
-            if (activeUrl.isNotBlank()) {
-                isPageLoading = true
-                if (!webViewDestroyed.get()) {
-                    runCatching {
-                        activeSource.cookies?.takeIf { it.isNotBlank() }?.let { cookieStr ->
-                            CookieManager.getInstance().setAcceptCookie(true)
-                            CookieManager.getInstance().setCookie(activeUrl, cookieStr)
-                        }
-                        webView.onResume()
-                        if (activeSource.headers.isNotEmpty()) {
-                            webView.loadUrl(activeUrl, activeSource.headers)
-                        } else {
-                            webView.loadUrl(activeUrl)
-                        }
-                    }
-                }
-            } else {
-                isPageLoading = false
-                playerErrorMessage = "Bu kaynak için geçerli bir oynatma adresi bulunamadı."
-            }
+            isPageLoading = false
+            playerErrorMessage = "Bu kaynak için geçerli bir oynatma adresi bulunamadı."
         }
     }
 
     val currentPlaybackPosAndDurMs: () -> Pair<Long, Long> = {
-        val dur = if (useDirectExoPlayer && exoPlayer.duration > 0L) {
-            exoPlayer.duration
-        } else {
-            estimatedDurationMs
-        }
-        val pos = if (useDirectExoPlayer && exoPlayer.currentPosition > 0L) {
-            exoPlayer.currentPosition.coerceAtMost(dur)
-        } else {
-            (resumeBaseMs + elapsedWatchSec * 1000L).coerceAtMost(dur)
-        }
+        val dur = estimatedDurationMs
+        val pos = (resumeBaseMs + elapsedWatchSec * 1000L).coerceAtMost(dur)
         pos to dur
     }
 
     // Track real playback elapsed time and persist watch progress every 15s (skip trailer mode)
-    LaunchedEffect(activeSeason, activeEpisode, isTrailerMode, useDirectExoPlayer) {
+    LaunchedEffect(activeSeason, activeEpisode, isTrailerMode) {
         if (isTrailerMode) return@LaunchedEffect
         while (true) {
             delay(1_000L)
@@ -930,79 +725,24 @@ fun TvPlayerScreen(
                 }
             }
     ) {
-        if (useDirectExoPlayer) {
+        key(webViewGeneration) {
             AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = true
-                        player = exoPlayer
-                        layoutParams = FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                    }
-                },
-                update = { view ->
-                    if (view.player !== exoPlayer) {
-                        view.player = exoPlayer
-                    }
+                factory = { webView },
+                onRelease = { view ->
+                    (view.parent as? ViewGroup)?.removeView(view)
                 },
                 modifier = Modifier.fillMaxSize()
             )
-        } else {
-            key(webViewGeneration) {
-                AndroidView(
-                    factory = { webView },
-                    onRelease = { view ->
-                        (view.parent as? ViewGroup)?.removeView(view)
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
         }
 
-        if (customFullscreenView != null && !useDirectExoPlayer) {
+        if (customFullscreenView != null) {
             AndroidView(
                 factory = { fullscreenContainer },
                 modifier = Modifier.fillMaxSize()
             )
         }
 
-        if (!isTrailerMode && activeSource.requiresTemplateSetup) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .width(560.dp)
-                    .background(CinandroColors.Surface.copy(alpha = 0.96f), RoundedCornerShape(16.dp))
-                    .border(1.dp, CinandroColors.PrimaryAmber, RoundedCornerShape(16.dp))
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "${activeSource.title} için Oynatma Şablonu Gerekli",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = CinandroColors.PrimaryAmber
-                )
-                Text(
-                    text = "Bu CloudStream repo kaynağı yalnızca eklenti meta verisi içeriyor. Güvenlik politikası gereği harici .cs3 kodları çalıştırılmaz; Ayarlar → CloudStream Kaynak Repoları bölümünden bu kaynak için bir web/embed veya .m3u8 akış şablonu tanımlayabilirsiniz.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = CinandroColors.TextSecondary
-                )
-                if (embedSources.size > 1) {
-                    CinandroButton(
-                        onClick = {
-                            lastInteractionTick = System.currentTimeMillis()
-                            selectedSourceIndex = (safeSourceIndex + 1) % embedSources.size
-                        },
-                        containerColor = CinandroColors.PrimaryAmber,
-                        contentColor = Color(0xFF0B0E14),
-                        modifier = Modifier.testTag("player_next_source_button")
-                    ) {
-                        Text("Sonraki Kaynağa Geç")
-                    }
-                }
-            }
-        } else if (playerErrorMessage != null) {
+        if (playerErrorMessage != null) {
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -1100,7 +840,7 @@ fun TvPlayerScreen(
                             .padding(end = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        val titlePrefix = mediaTitle.ifBlank { "Cinandro Oynatıcı" }
+                        val titlePrefix = mediaTitle.ifBlank { "Keyif TV Oynatıcı" }
                         val epSuffix = if (mediaType == MediaType.TV && !isTrailerMode && activeSeason > 0) {
                             " · S${activeSeason.toString().padStart(2, '0')} B${activeEpisode.toString().padStart(2, '0')}"
                         } else if (isTrailerMode) {
@@ -1108,13 +848,21 @@ fun TvPlayerScreen(
                         } else {
                             ""
                         }
-                        Text(
-                            text = titlePrefix + epSuffix,
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = CinandroColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            com.cinandro.tv.ui.components.KeyifTvPlaySymbol(
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = titlePrefix + epSuffix,
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = CinandroColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         val (livePosMs, _) = currentPlaybackPosAndDurMs()
                         val resumeInfo = when {
                             resumeBaseMs >= 15_000L && elapsedWatchSec < 10L ->

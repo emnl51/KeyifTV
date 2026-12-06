@@ -3,13 +3,47 @@
     android:height="180dp"
     android:viewportWidth="320"
     android:viewportHeight="180">
+    <!-- Deep midnight navy backdrop -->
     <path
         android:fillColor="#0B0E14"
         android:pathData="M0,0h320v180h-320z" />
+    <!-- Elevated dark slate panel with hairline border -->
     <path
         android:fillColor="#141923"
-        android:pathData="M16,16h288v148h-288z" />
+        android:pathData="M32,16H288A16,16 0 0 1 304,32V148A16,16 0 0 1 288,164H32A16,16 0 0 1 16,148V32A16,16 0 0 1 32,16Z"
+        android:strokeWidth="1.5"
+        android:strokeColor="#262F40" />
+    <!-- Subtle warm amber aura -->
+    <path
+        android:fillColor="#14F59E0B"
+        android:pathData="M160,36A54,54 0 1 1 159.9,36Z" />
+    <path
+        android:fillColor="#1FF59E0B"
+        android:pathData="M160,52A38,38 0 1 1 159.9,52Z" />
+    <!-- Rounded outer Play silhouette stroke -->
     <path
         android:fillColor="#F59E0B"
-        android:pathData="M126,56L194,90L126,124Z" />
+        android:pathData="M129.2,54.7L190.5,90.0L129.2,125.3Z"
+        android:strokeWidth="6"
+        android:strokeColor="#F59E0B"
+        android:strokeLineJoin="round" />
+    <!-- Top luminous amber gold facet -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M129.2,54.7L190.5,90.0L170.4,90.0L142.6,74.0Z" />
+    <!-- Left primary amber gold facet -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M129.2,54.7L142.6,74.0L142.6,106.0L129.2,125.3Z" />
+    <!-- Bottom deep amber gold facet -->
+    <path
+        android:fillColor="#D97706"
+        android:pathData="M129.2,125.3L142.6,106.0L170.4,90.0L190.5,90.0Z" />
+    <!-- Inner midnight navy Play cutout -->
+    <path
+        android:fillColor="#0B0F18"
+        android:pathData="M142.6,74.0L170.4,90.0L142.6,106.0Z"
+        android:strokeWidth="2.5"
+        android:strokeColor="#0B0F18"
+        android:strokeLineJoin="round" />
 </vector>

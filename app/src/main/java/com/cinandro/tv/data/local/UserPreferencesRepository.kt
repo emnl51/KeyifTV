@@ -9,7 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.cinandro.tv.BuildConfig
+import com.cinandro.tv.config.ProjectApiConfig
 import com.cinandro.tv.domain.model.DiscoveryMode
 import com.cinandro.tv.domain.model.PreferredEra
 import com.cinandro.tv.domain.model.TmdbAccountSession
@@ -54,6 +54,10 @@ class UserPreferencesRepository(private val context: Context) {
             .mapNotNull { it.trim().toIntOrNull() }
             .toSet()
 
+        val customApiKey = ProjectApiConfig.sanitizeSecret(prefs[Keys.TMDB_API_KEY].orEmpty())
+        val activeApiKey = ProjectApiConfig.resolveActiveTmdbApiKey(customApiKey)
+        val isCustomOverride = customApiKey.isNotBlank() && customApiKey != ProjectApiConfig.defaultTmdbApiKey
+
         return UserPreferences(
             directorWeight = (prefs[Keys.DIRECTOR_WEIGHT] ?: 85).coerceIn(20, 100),
             writerWeight = (prefs[Keys.WRITER_WEIGHT] ?: 75).coerceIn(20, 100),
@@ -67,17 +71,13 @@ class UserPreferencesRepository(private val context: Context) {
             preferredEra = era,
             showAnime = prefs[Keys.SHOW_ANIME] ?: true,
             hiddenGenreIds = hiddenGenres,
-            tmdbApiKey = (prefs[Keys.TMDB_API_KEY] ?: "").ifBlank { sanitizePlaceholder(BuildConfig.TMDB_API_KEY) },
+            tmdbApiKey = activeApiKey,
+            isUsingCustomApiKeyOverride = isCustomOverride,
             tmdbSessionId = prefs[Keys.TMDB_SESSION_ID].orEmpty(),
             tmdbAccountId = prefs[Keys.TMDB_ACCOUNT_ID] ?: 0,
             tmdbUsername = prefs[Keys.TMDB_USERNAME].orEmpty(),
             tmdbAvatarPath = prefs[Keys.TMDB_AVATAR_PATH]?.takeIf { it.isNotBlank() }
         )
-    }
-
-    private fun sanitizePlaceholder(value: String): String {
-        val trimmed = value.trim()
-        return if (trimmed.startsWith("your_") && trimmed.endsWith("_here")) "" else trimmed
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.userPrefsDataStore.data.map(::decodePreferences)
@@ -118,7 +118,12 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[Keys.PREFERRED_ERA] = updated.preferredEra.name
             prefs[Keys.SHOW_ANIME] = updated.showAnime
             prefs[Keys.HIDDEN_GENRE_IDS] = updated.hiddenGenreIds.sorted().joinToString(",")
-            prefs[Keys.TMDB_API_KEY] = updated.tmdbApiKey.trim()
+            val sanitizedKey = ProjectApiConfig.sanitizeSecret(updated.tmdbApiKey)
+            if (sanitizedKey.isBlank() || sanitizedKey == ProjectApiConfig.defaultTmdbApiKey) {
+                prefs.remove(Keys.TMDB_API_KEY)
+            } else {
+                prefs[Keys.TMDB_API_KEY] = sanitizedKey
+            }
         }
     }
 }

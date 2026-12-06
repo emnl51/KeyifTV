@@ -74,18 +74,11 @@ fun SearchScreen(
     var personResults by remember { mutableStateOf<List<PersonItem>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
 
-    val enabledPluginCount = remember(snapshot.installedPlugins, snapshot.pluginSettings.safeModeEnabled) {
-        snapshot.installedPlugins.count {
-            it.isEnabled && (it.isBundled || !snapshot.pluginSettings.safeModeEnabled)
-        }
-    }
-
     LaunchedEffect(
         query,
         snapshot.catalog.size,
         snapshot.allPeople.size,
-        snapshot.preferences.tmdbApiKey,
-        enabledPluginCount
+        snapshot.preferences.tmdbApiKey
     ) {
         if (query.isBlank()) {
             isSearching = false
@@ -125,16 +118,12 @@ fun SearchScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "TMDB & Eklenti Arama",
+                text = "TMDB & Yerel Arama",
                 style = MaterialTheme.typography.titleLarge,
                 color = CinandroColors.TextPrimary
             )
             Text(
-                text = if (enabledPluginCount > 0) {
-                    "$enabledPluginCount etkin eklenti paralel aramaya dahil"
-                } else {
-                    "Etkin eklenti yok · Yalnızca TMDB ve yerel katalog"
-                },
+                text = "TMDB ve yerel katalog üzerinden paralel arama",
                 style = MaterialTheme.typography.labelMedium,
                 color = CinandroColors.TextSecondary
             )

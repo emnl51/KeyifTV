@@ -381,7 +381,6 @@ fun MediaDetailScreen(
                             if (media.runtimeMinutes > 0) add("${media.runtimeMinutes} dk")
                             if (genres.isNotEmpty()) add(genres)
                             add("★ ${String.format(Locale.US, "%.1f", media.voteAverage)}")
-                            if (!media.sourcePluginName.isNullOrBlank()) add("Eklenti: ${media.sourcePluginName}")
                             if (media.streamSources.isNotEmpty()) add("${media.streamSources.size} Akış")
                             if (recommendation != null) add("%${recommendation.affinityPercent} Kişisel Uyum")
                         }.joinToString(" · ")
@@ -1270,7 +1269,7 @@ private fun TvVideoCard(
                     .aspectRatio(16f / 9f)
             ) {
                 AsyncImage(
-                    model = "https://img.youtube.com/vi/${video.key}/hqdefault.jpg",
+                    model = com.cinandro.tv.config.ProjectApiConfig.youtubeThumbnailUrl(video.key),
                     contentDescription = video.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

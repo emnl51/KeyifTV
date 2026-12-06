@@ -7,18 +7,14 @@ import coil3.SingletonImageLoader
 import com.cinandro.tv.data.local.CinandroDatabase
 import com.cinandro.tv.data.local.ImageCacheManager
 import com.cinandro.tv.data.local.UserPreferencesRepository
-import com.cinandro.tv.data.plugin.PluginInstaller
-import com.cinandro.tv.data.plugin.PluginManager
-import com.cinandro.tv.data.plugin.RepositoryManager
-import com.cinandro.tv.data.plugin.SourceRegistry
 import com.cinandro.tv.data.remote.CinandroAiClient
-import com.cinandro.tv.data.remote.CloudStreamRepoClient
 import com.cinandro.tv.data.remote.RottenTomatoesClient
 import com.cinandro.tv.data.remote.TmdbTvClient
 import com.cinandro.tv.data.repository.CinandroRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class AppContainer(application: Application) {
@@ -27,32 +23,6 @@ class AppContainer(application: Application) {
     private val tmdbClient by lazy { TmdbTvClient() }
     private val aiClient by lazy { CinandroAiClient() }
     private val rottenTomatoesClient by lazy { RottenTomatoesClient() }
-    private val cloudStreamRepoClient by lazy { CloudStreamRepoClient() }
-
-    val pluginInstaller by lazy {
-        PluginInstaller(
-            context = application,
-            repoClient = cloudStreamRepoClient
-        )
-    }
-
-    val repositoryManager by lazy {
-        RepositoryManager(
-            dao = database.dao(),
-            repoClient = cloudStreamRepoClient
-        )
-    }
-
-    val pluginManager by lazy {
-        PluginManager(
-            dao = database.dao(),
-            installer = pluginInstaller
-        )
-    }
-
-    val sourceRegistry by lazy {
-        SourceRegistry(pluginManager = pluginManager)
-    }
 
     val repository: CinandroRepository by lazy {
         CinandroRepository(
@@ -60,11 +30,7 @@ class AppContainer(application: Application) {
             prefsRepo = preferencesRepo,
             tmdbClient = tmdbClient,
             aiClient = aiClient,
-            rottenTomatoesClient = rottenTomatoesClient,
-            cloudStreamRepoClient = cloudStreamRepoClient,
-            repositoryManager = repositoryManager,
-            pluginManager = pluginManager,
-            sourceRegistry = sourceRegistry
+            rottenTomatoesClient = rottenTomatoesClient
         )
     }
 }
@@ -83,7 +49,7 @@ class CinandroTvApplication : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         container = AppContainer(this)
         appScope.launch {
-            container.pluginManager.initialize()
+            delay(1_500L)
             container.repository.pruneExpiredCache()
             container.repository.syncWithTmdbIfConfigured()
             container.repository.syncTmdbAccountData()

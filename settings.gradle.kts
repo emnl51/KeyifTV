@@ -20,6 +20,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Cinandro"
+rootProject.name = "Keyif TV"
 include(":app")
 include(":plugin-api")

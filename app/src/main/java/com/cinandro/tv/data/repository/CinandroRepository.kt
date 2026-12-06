@@ -10,16 +10,10 @@ import com.cinandro.tv.data.local.MediaEntity
 import com.cinandro.tv.data.local.MediaPersonCreditEntity
 import com.cinandro.tv.data.local.MediaWithCreditsRelation
 import com.cinandro.tv.data.local.PersonEntity
-import com.cinandro.tv.data.local.RepoSourceEntity
-import com.cinandro.tv.data.local.SourceRepositoryEntity
 import com.cinandro.tv.data.local.TmdbResponseCacheEntity
 import com.cinandro.tv.data.local.UserInteractionEntity
 import com.cinandro.tv.data.local.UserPreferencesRepository
-import com.cinandro.tv.data.plugin.PluginManager
-import com.cinandro.tv.data.plugin.RepositoryManager
-import com.cinandro.tv.data.plugin.SourceRegistry
 import com.cinandro.tv.data.remote.CinandroAiClient
-import com.cinandro.tv.data.remote.CloudStreamRepoClient
 import com.cinandro.tv.data.remote.RottenTomatoesClient
 import com.cinandro.tv.data.remote.TmdbReviewEntry
 import com.cinandro.tv.data.remote.TmdbTvClient
@@ -32,14 +26,12 @@ import com.cinandro.tv.domain.model.DiscoverEvaluationResult
 import com.cinandro.tv.domain.model.DiscoverFilterState
 import com.cinandro.tv.domain.model.DiscoverSortOption
 import com.cinandro.tv.domain.model.DiscoveryMode
-import com.cinandro.tv.domain.model.EmbedPlayerSource
 import com.cinandro.tv.domain.model.EpisodeWatchHistory
 import com.cinandro.tv.domain.model.FavoritePerson
 import com.cinandro.tv.domain.model.FeedbackAction
 import com.cinandro.tv.domain.model.GenreCatalog
 import com.cinandro.tv.domain.model.GenreEntry
 import com.cinandro.tv.domain.model.HomeRailsBundle
-import com.cinandro.tv.domain.model.InstalledPluginInfo
 import com.cinandro.tv.domain.model.LocalDatabaseStats
 import com.cinandro.tv.domain.model.MatchedCreditReason
 import com.cinandro.tv.domain.model.MediaCredit
@@ -52,13 +44,8 @@ import com.cinandro.tv.domain.model.PeopleFilterMode
 import com.cinandro.tv.domain.model.PersonCreditWork
 import com.cinandro.tv.domain.model.PersonFullDetail
 import com.cinandro.tv.domain.model.PersonItem
-import com.cinandro.tv.domain.model.PluginInstallState
-import com.cinandro.tv.domain.model.PluginSettings
 import com.cinandro.tv.domain.model.RecommendationPreset
-import com.cinandro.tv.domain.model.RepoConnectionTestResult
-import com.cinandro.tv.domain.model.RepoSourceItem
 import com.cinandro.tv.domain.model.RottenTomatoesScores
-import com.cinandro.tv.domain.model.SourceRepository
 import com.cinandro.tv.domain.model.TmdbAccountSession
 import com.cinandro.tv.domain.model.TmdbAccountSyncSummary
 import com.cinandro.tv.domain.model.TmdbDataCacheStats
@@ -69,7 +56,6 @@ import com.cinandro.tv.domain.model.UserPreferences
 import com.cinandro.tv.domain.recommendation.CandidateScorer
 import com.cinandro.tv.domain.recommendation.DiscoverRanker
 import com.cinandro.tv.domain.recommendation.TasteProfiler
-import com.cinandro.tv.plugin.api.PluginCatalogEntry
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -117,12 +103,7 @@ data class CinandroEngineSnapshot(
     val preferences: UserPreferences = UserPreferences(),
     val profile: BuiltUserProfile? = null,
     val personMediaIndex: Map<String, List<MatchedCreditReason>> = emptyMap(),
-    val recommendations: List<AffinityRecommendation> = emptyList(),
-    val repositories: List<SourceRepository> = emptyList(),
-    val repoSources: List<RepoSourceItem> = emptyList(),
-    val catalogPlugins: List<PluginCatalogEntry> = emptyList(),
-    val installedPlugins: List<InstalledPluginInfo> = emptyList(),
-    val pluginSettings: PluginSettings = PluginSettings()
+    val recommendations: List<AffinityRecommendation> = emptyList()
 ) {
     val interactionsByKey: Map<String, UserMediaInteraction> by lazy {
         interactions.associateBy { it.mediaKey }
@@ -194,16 +175,11 @@ class CinandroRepository(
     private val prefsRepo: UserPreferencesRepository,
     private val tmdbClient: TmdbTvClient,
     private val aiClient: CinandroAiClient,
-    private val rottenTomatoesClient: RottenTomatoesClient,
-    private val cloudStreamRepoClient: CloudStreamRepoClient,
-    private val repositoryManager: RepositoryManager,
-    private val pluginManager: PluginManager,
-    private val sourceRegistry: SourceRegistry
+    private val rottenTomatoesClient: RottenTomatoesClient
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val preferencesFlow: Flow<UserPreferences> = prefsRepo.preferencesFlow
-    val pluginInstallState: StateFlow<PluginInstallState> = pluginManager.installState
 
     private val localDbFlow = combine(
         dao.observeAllMediaWithCredits(),
@@ -222,37 +198,6 @@ class CinandroRepository(
         val episodeHistoriesRel: List<EpisodeHistoryEntity>,
         val favoritesRel: List<FavoritePersonEntity>
     )
-
-    private data class PluginBundle(
-        val repositories: List<SourceRepository>,
-        val repoSources: List<RepoSourceItem>,
-        val catalogPlugins: List<PluginCatalogEntry>,
-        val installedPlugins: List<InstalledPluginInfo>,
-        val pluginSettings: PluginSettings
-    )
-
-    private val repoConfigFlow = combine(
-        repositoryManager.observeRepositories(),
-        dao.observeSourceRepositories(),
-        dao.observeAllRepoSources(),
-        repositoryManager.observeCatalogPlugins(),
-        pluginManager.observeInstalledPlugins()
-    ) { v7Repos, legacyRepos, sources, catalogPlugins, installed ->
-        val mergedRepos = if (v7Repos.isNotEmpty()) {
-            v7Repos
-        } else {
-            legacyRepos.map { it.toDomain() }
-        }
-        Triple(mergedRepos, sources.map { it.toDomain() }, Triple(catalogPlugins, installed, Unit))
-    }.combine(pluginManager.observePluginSettings()) { triple, settings ->
-        PluginBundle(
-            repositories = triple.first,
-            repoSources = triple.second,
-            catalogPlugins = triple.third.first,
-            installedPlugins = triple.third.second,
-            pluginSettings = settings
-        )
-    }
 
     private val baseEngineSnapshotFlow = combine(
         localDbFlow,
@@ -301,18 +246,7 @@ class CinandroRepository(
         )
     }
 
-    val engineSnapshot: StateFlow<CinandroEngineSnapshot> = combine(
-        baseEngineSnapshotFlow,
-        repoConfigFlow
-    ) { base, bundle ->
-        base.copy(
-            repositories = bundle.repositories,
-            repoSources = bundle.repoSources,
-            catalogPlugins = bundle.catalogPlugins,
-            installedPlugins = bundle.installedPlugins,
-            pluginSettings = bundle.pluginSettings
-        )
-    }.stateIn(
+    val engineSnapshot: StateFlow<CinandroEngineSnapshot> = baseEngineSnapshotFlow.stateIn(
         scope = scope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = CinandroEngineSnapshot()
@@ -709,52 +643,36 @@ class CinandroRepository(
         if (q.isEmpty()) return@withContext emptyList<MediaItem>() to emptyList()
         val cacheKey = "search:multi:${q.lowercase(Locale.ROOT)}"
         deduplicated("search_multi:$cacheKey:$forceRefresh") {
-            coroutineScope {
-                val pluginDeferred = async {
-                    runCatching { sourceRegistry.searchAllEnabledPlugins(q) }.getOrDefault(emptyList())
+            if (!forceRefresh) {
+                readCacheEntry<CachedSearchPayload>(cacheKey)?.let { cached ->
+                    return@deduplicated cached.media to cached.people
                 }
-                val tmdbOrLocalDeferred = async {
-                    if (!forceRefresh) {
-                        readCacheEntry<CachedSearchPayload>(cacheKey)?.let { cached ->
-                            return@async cached.media to cached.people
-                        }
-                    }
-                    val prefs = prefsRepo.preferencesFlow.first()
-                    val apiKey = prefs.tmdbApiKey.trim()
-                    if (apiKey.isNotEmpty()) {
-                        val remote = runCatching { tmdbClient.searchMulti(apiKey, q) }.getOrNull()
-                        if (remote != null) {
-                            val now = System.currentTimeMillis()
-                            if (remote.first.isNotEmpty()) {
-                                dao.insertMediaItems(remote.first.map { MediaEntity.fromDomain(it, now) })
-                            }
-                            if (remote.second.isNotEmpty()) {
-                                dao.insertPeople(remote.second.map { PersonEntity.fromDomain(it) })
-                            }
-                            writeCacheEntry(
-                                cacheKey,
-                                CAT_SEARCH,
-                                CachedSearchPayload(remote.first, remote.second),
-                                TTL_2_HOURS_MS
-                            )
-                            return@async remote
-                        }
-                    }
-                    readCacheEntry<CachedSearchPayload>(cacheKey, allowExpired = true)?.let { stale ->
-                        return@async stale.media to stale.people
-                    }
-                    searchLocal(q)
-                }
-
-                val pluginMedia = pluginDeferred.await()
-                if (pluginMedia.isNotEmpty()) {
-                    val now = System.currentTimeMillis()
-                    dao.insertMediaItems(pluginMedia.map { MediaEntity.fromDomain(it, now) })
-                }
-                val (tmdbMedia, people) = tmdbOrLocalDeferred.await()
-                val mergedMedia = (pluginMedia + tmdbMedia).distinctBy { it.mediaKey }
-                mergedMedia to people
             }
+            val prefs = prefsRepo.preferencesFlow.first()
+            val apiKey = prefs.tmdbApiKey.trim()
+            if (apiKey.isNotEmpty()) {
+                val remote = runCatching { tmdbClient.searchMulti(apiKey, q) }.getOrNull()
+                if (remote != null) {
+                    val now = System.currentTimeMillis()
+                    if (remote.first.isNotEmpty()) {
+                        dao.insertMediaItems(remote.first.map { MediaEntity.fromDomain(it, now) })
+                    }
+                    if (remote.second.isNotEmpty()) {
+                        dao.insertPeople(remote.second.map { PersonEntity.fromDomain(it) })
+                    }
+                    writeCacheEntry(
+                        cacheKey,
+                        CAT_SEARCH,
+                        CachedSearchPayload(remote.first, remote.second),
+                        TTL_2_HOURS_MS
+                    )
+                    return@deduplicated remote
+                }
+            }
+            readCacheEntry<CachedSearchPayload>(cacheKey, allowExpired = true)?.let { stale ->
+                return@deduplicated stale.media to stale.people
+            }
+            searchLocal(q)
         }
     }
 
@@ -767,15 +685,6 @@ class CinandroRepository(
         deduplicated("$cacheKey:$forceRefresh") {
             val mediaKey = "${mediaType.apiValue}_$mediaId"
             val localCached = dao.observeMediaWithCredits(mediaKey).first()?.toDomain()
-            val pluginId = localCached?.media?.sourcePluginId
-            val pluginDetailUrl = localCached?.media?.sourceDetailUrl
-            if (!pluginId.isNullOrBlank() && !pluginDetailUrl.isNullOrBlank()) {
-                val pluginDetail = sourceRegistry.getPluginDetails(pluginId, pluginDetailUrl)
-                if (pluginDetail != null) {
-                    dao.insertMediaItems(listOf(MediaEntity.fromDomain(pluginDetail.media)))
-                    return@deduplicated pluginDetail
-                }
-            }
 
             if (!forceRefresh) {
                 readCacheEntry<MediaFullDetail>(cacheKey)?.let { return@deduplicated it }
@@ -1827,86 +1736,6 @@ class CinandroRepository(
 
     suspend fun updatePreferences(transform: (UserPreferences) -> UserPreferences) {
         prefsRepo.updatePreferences(transform)
-    }
-
-    suspend fun addCloudStreamRepository(rawInput: String): Result<SourceRepository> =
-        repositoryManager.addRepository(rawInput)
-
-    suspend fun refreshCloudStreamRepository(repoId: String): Result<Int> =
-        repositoryManager.refreshRepository(repoId)
-
-    suspend fun refreshAllCloudStreamRepositories(): Result<Int> =
-        repositoryManager.refreshAllRepositories()
-
-    suspend fun testCloudStreamRepository(rawInput: String): RepoConnectionTestResult =
-        repositoryManager.testRepositoryConnection(rawInput)
-
-    suspend fun removeCloudStreamRepository(repoId: String) =
-        repositoryManager.removeRepository(repoId)
-
-    suspend fun installOrUpdatePlugin(entry: PluginCatalogEntry): Result<InstalledPluginInfo> =
-        pluginManager.installOrUpdateFromCatalog(entry)
-
-    suspend fun uninstallPlugin(pluginId: String): Result<Unit> =
-        pluginManager.uninstallPlugin(pluginId)
-
-    suspend fun setPluginEnabled(pluginId: String, enabled: Boolean): Result<Unit> =
-        pluginManager.setPluginEnabled(pluginId, enabled)
-
-    suspend fun setPluginSafeModeEnabled(enabled: Boolean) =
-        pluginManager.setSafeModeEnabled(enabled)
-
-    suspend fun updatePluginSettings(transform: (PluginSettings) -> PluginSettings) =
-        pluginManager.updatePluginSettings(transform)
-
-    fun clearPluginInstallState() = pluginManager.clearInstallState()
-
-    suspend fun resolvePluginStreamsForMedia(
-        mediaId: Int,
-        mediaType: MediaType,
-        title: String,
-        season: Int = 0,
-        episode: Int = 0,
-        sourcePluginId: String? = null,
-        sourceDetailUrl: String? = null
-    ): List<EmbedPlayerSource> = sourceRegistry.resolvePluginStreamsForMedia(
-        mediaId = mediaId,
-        mediaType = mediaType,
-        title = title,
-        season = season,
-        episode = episode,
-        sourcePluginId = sourcePluginId,
-        sourceDetailUrl = sourceDetailUrl
-    )
-
-    suspend fun loadPluginCategories(): List<GenreEntry> =
-        sourceRegistry.getPluginCategories()
-
-    suspend fun toggleRepoSource(sourceId: String, enabled: Boolean) = withContext(Dispatchers.IO) {
-        dao.updateRepoSourceEnabled(sourceId, enabled)
-    }
-
-    suspend fun setAllRepoSourcesEnabled(repoId: String, enabled: Boolean) = withContext(Dispatchers.IO) {
-        dao.updateAllRepoSourcesEnabledForRepo(repoId, enabled)
-    }
-
-    suspend fun moveRepoSourcePriority(sourceId: String, moveUp: Boolean) = withContext(Dispatchers.IO) {
-        val ordered = dao.getAllRepoSourcesOnce()
-            .sortedWith(compareBy<RepoSourceEntity> { it.sortOrder }.thenBy { it.name })
-        val index = ordered.indexOfFirst { it.sourceId == sourceId }
-        if (index < 0) return@withContext
-        val targetIndex = if (moveUp) index - 1 else index + 1
-        if (targetIndex !in ordered.indices) return@withContext
-
-        val mutable = ordered.toMutableList()
-        val moved = mutable.removeAt(index)
-        mutable.add(targetIndex, moved)
-        val reindexed = mutable.mapIndexed { idx, item -> item.copy(sortOrder = idx) }
-        dao.upsertRepoSources(reindexed)
-    }
-
-    suspend fun updateRepoSourceTemplate(sourceId: String, template: String) = withContext(Dispatchers.IO) {
-        dao.updateRepoSourceTemplate(sourceId, template.trim())
     }
 
     private fun buildStableId(raw: String): String {

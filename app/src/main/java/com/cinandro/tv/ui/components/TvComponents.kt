@@ -11,6 +11,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -72,8 +73,12 @@ import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -111,12 +116,81 @@ import com.cinandro.tv.ui.theme.TvOverscan
 import java.util.Locale
 import kotlinx.coroutines.launch
 
-fun tmdbImageUrl(path: String?, size: String = "w500"): String? {
-    if (path.isNullOrBlank()) return null
-    if (path.startsWith("http://") || path.startsWith("https://")) return path
-    val normalized = if (path.startsWith("/")) path else "/$path"
-    return "https://image.tmdb.org/t/p/$size$normalized"
+@Composable
+fun KeyifTvPlaySymbol(
+    modifier: Modifier = Modifier,
+    innerCutoutColor: Color = CinandroColors.Background
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sx = w / 24f
+        val sy = h / 24f
+
+        val outerPath = Path().apply {
+            moveTo(6.0f * sx, 3.6f * sy)
+            lineTo(20.6f * sx, 12.0f * sy)
+            lineTo(6.0f * sx, 20.4f * sy)
+            close()
+        }
+        drawPath(
+            path = outerPath,
+            color = CinandroColors.PrimaryAmber,
+            style = Stroke(
+                width = 1.6f * minOf(sx, sy),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
+
+        val topFacet = Path().apply {
+            moveTo(6.0f * sx, 3.6f * sy)
+            lineTo(20.6f * sx, 12.0f * sy)
+            lineTo(15.8f * sx, 12.0f * sy)
+            lineTo(9.2f * sx, 8.2f * sy)
+            close()
+        }
+        drawPath(path = topFacet, color = Color(0xFFFBBF24))
+
+        val leftFacet = Path().apply {
+            moveTo(6.0f * sx, 3.6f * sy)
+            lineTo(9.2f * sx, 8.2f * sy)
+            lineTo(9.2f * sx, 15.8f * sy)
+            lineTo(6.0f * sx, 20.4f * sy)
+            close()
+        }
+        drawPath(path = leftFacet, color = CinandroColors.PrimaryAmber)
+
+        val bottomFacet = Path().apply {
+            moveTo(6.0f * sx, 20.4f * sy)
+            lineTo(9.2f * sx, 15.8f * sy)
+            lineTo(15.8f * sx, 12.0f * sy)
+            lineTo(20.6f * sx, 12.0f * sy)
+            close()
+        }
+        drawPath(path = bottomFacet, color = CinandroColors.PrimaryAmberDim)
+
+        val innerCutout = Path().apply {
+            moveTo(9.2f * sx, 8.2f * sy)
+            lineTo(15.8f * sx, 12.0f * sy)
+            lineTo(9.2f * sx, 15.8f * sy)
+            close()
+        }
+        drawPath(path = innerCutout, color = innerCutoutColor)
+        drawPath(
+            path = innerCutout,
+            color = innerCutoutColor,
+            style = Stroke(
+                width = 0.7f * minOf(sx, sy),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
+    }
 }
+
+fun tmdbImageUrl(path: String?, size: String = "w500"): String? =
+    com.cinandro.tv.config.ProjectApiConfig.tmdbImageUrl(path, size)
 
 /**
  * Pivot BringIntoViewSpec keeping focused TV cards anchored comfortably inside the left

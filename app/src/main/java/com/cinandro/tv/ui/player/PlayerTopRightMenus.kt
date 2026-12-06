@@ -180,7 +180,6 @@ private fun SourcesFloatingCardContent(
     onSelectSource: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val repoCount = sources.count { it.isFromRepo }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -207,11 +206,7 @@ private fun SourcesFloatingCardContent(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (repoCount > 0) {
-                        "$repoCount Repo + ${sources.size - repoCount} Yerleşik"
-                    } else {
-                        "${sources.size} Kaynak"
-                    },
+                    text = "${sources.size} Yerleşik Kaynak",
                     style = MaterialTheme.typography.labelMedium,
                     color = CinandroColors.TextSecondary,
                     maxLines = 1
@@ -240,11 +235,6 @@ private fun SourcesFloatingCardContent(
         itemsIndexed(sources, key = { _, src -> src.id }) { idx, src ->
             val selected = idx == selectedSourceIndex
             val tag = buildString {
-                if (src.pluginId.isNotBlank()) append(" [Eklenti]")
-                else if (src.isFromRepo) append(" [Repo]")
-                if (src.isDirectStream) append(" · Akış")
-                if (src.subtitles.isNotEmpty()) append(" · Altyazı(${src.subtitles.size})")
-                if (src.drmConfig != null) append(" · DRM")
                 if (src.recommended) append(" ★")
                 else if (src.fast) append(" ⚡")
             }

@@ -131,11 +131,8 @@ fun DiscoverScreen(
     val hasTmdbKey = snapshot.preferences.tmdbApiKey.isNotBlank()
     var allGenres by remember { mutableStateOf(GenreCatalog.allTmdbGenres) }
 
-    LaunchedEffect(hasTmdbKey, snapshot.installedPlugins) {
-        val baseGenres = repository.loadAllTmdbGenres()
-        val pluginCats = repository.loadPluginCategories()
-            .map { it.id to it.name }
-        allGenres = GenreCatalog.sortGenresTr(baseGenres + pluginCats)
+    LaunchedEffect(hasTmdbKey) {
+        allGenres = GenreCatalog.sortGenresTr(repository.loadAllTmdbGenres())
     }
 
     LaunchedEffect(

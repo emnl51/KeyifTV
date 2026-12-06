@@ -94,10 +94,10 @@ dependencies {
     ksp(libs.androidx.room.compiler)
     implementation(libs.androidx.datastore.preferences)
 
-    // Media3 ExoPlayer (10-Foot Fullscreen Video Playback)
-    implementation(libs.androidx.media3.exoplayer)
-    implementation(libs.androidx.media3.exoplayer.hls)
-    implementation(libs.androidx.media3.ui)
+    // Media3 ExoPlayer (unused when using built-in WebView embed players)
+    // implementation(libs.androidx.media3.exoplayer)
+    // implementation(libs.androidx.media3.exoplayer.hls)
+    // implementation(libs.androidx.media3.ui)
 
     // Optional TMDB API Client & Image Loading
     implementation(libs.ktor.client.core)

@@ -121,6 +121,7 @@ data class UserPreferences(
     val showAnime: Boolean = true,
     val hiddenGenreIds: Set<Int> = emptySet(),
     val tmdbApiKey: String = "",
+    val isUsingCustomApiKeyOverride: Boolean = false,
     val tmdbSessionId: String = "",
     val tmdbAccountId: Int = 0,
     val tmdbUsername: String = "",
@@ -314,140 +315,8 @@ data class EmbedPlayerSource(
     val recommended: Boolean = false,
     val fast: Boolean = false,
     val ads: Boolean = false,
-    val resumable: Boolean = false,
-    val isFromRepo: Boolean = false,
-    val repoName: String = "",
-    val languagesLabel: String = "",
-    val isDirectStream: Boolean = false,
-    val requiresTemplateSetup: Boolean = false,
-    val isSearchFallback: Boolean = false,
-    val headers: Map<String, String> = emptyMap(),
-    val cookies: String? = null,
-    val subtitles: List<StreamSubtitle> = emptyList(),
-    val drmConfig: StreamDrmConfig? = null,
-    val qualityLabel: String = "",
-    val pluginId: String = ""
+    val resumable: Boolean = false
 )
-
-data class SourceRepository(
-    val repoId: String,
-    val inputOrShortcode: String,
-    val resolvedRepoUrl: String,
-    val name: String,
-    val description: String,
-    val lastSyncedAtMs: Long,
-    val lastError: String? = null,
-    val manifestVersion: Int = 1,
-    val isConnected: Boolean = lastError.isNullOrBlank(),
-    val pluginCount: Int = 0
-)
-
-data class InstalledPluginInfo(
-    val pluginId: String,
-    val repoId: String,
-    val repoName: String,
-    val name: String,
-    val version: Int,
-    val apiVersion: Int,
-    val description: String,
-    val authorsLabel: String,
-    val language: String,
-    val iconUrl: String?,
-    val pluginUrl: String,
-    val fileSize: Long,
-    val fileHash: String?,
-    val localPackagePath: String?,
-    val isBundled: Boolean,
-    val isEnabled: Boolean,
-    val statusCode: Int,
-    val failureCount: Int,
-    val autoDisabledBySafeMode: Boolean,
-    val lastError: String?,
-    val installedAtMs: Long,
-    val updatedAtMs: Long
-)
-
-data class PluginSettings(
-    val safeModeEnabled: Boolean = false,
-    val httpsOnly: Boolean = true,
-    val maxPackageBytes: Long = 2L * 1024L * 1024L,
-    val requestTimeoutMs: Long = 10_000L,
-    val autoDisableThreshold: Int = 3
-)
-
-sealed interface PluginInstallState {
-    data object Idle : PluginInstallState
-    data class Downloading(val pluginId: String, val progressPercent: Int) : PluginInstallState
-    data class Verifying(val pluginId: String) : PluginInstallState
-    data class Installed(val pluginId: String) : PluginInstallState
-    data class Failed(val pluginId: String, val message: String) : PluginInstallState
-}
-
-data class RepoConnectionTestResult(
-    val success: Boolean,
-    val latencyMs: Long,
-    val resolvedUrl: String,
-    val repoName: String = "",
-    val pluginCount: Int = 0,
-    val errorMessage: String? = null
-)
-
-data class RepoSourceItem(
-    val sourceId: String,
-    val repoId: String,
-    val repoName: String,
-    val name: String,
-    val description: String,
-    val iconUrl: String?,
-    val languagesLabel: String,
-    val tvTypesCsv: String,
-    val pluginUrl: String,
-    val derivedSiteUrl: String?,
-    val customUrlTemplate: String,
-    val statusCode: Int,
-    val isEnabled: Boolean,
-    val sortOrder: Int
-) {
-    val effectiveTemplate: String
-        get() {
-            val custom = customUrlTemplate.trim()
-            if (custom.isNotBlank()) return custom
-            val derived = derivedSiteUrl?.trim()?.trimEnd('/').orEmpty()
-            return when {
-                derived.isBlank() -> ""
-                derived.contains("{id}") ||
-                    derived.contains("{title}") ||
-                    derived.contains("{query}") ||
-                    derived.contains("{season}") ||
-                    derived.contains("{episode}") -> derived
-                derived.endsWith(".m3u8", ignoreCase = true) ||
-                    derived.endsWith(".mp4", ignoreCase = true) ||
-                    derived.endsWith(".mkv", ignoreCase = true) ||
-                    derived.endsWith(".webm", ignoreCase = true) -> derived
-                else -> "$derived/?s={title}"
-            }
-        }
-
-    val hasExplicitTemplate: Boolean
-        get() {
-            val custom = customUrlTemplate.trim()
-            if (custom.isNotBlank()) return true
-            val derived = derivedSiteUrl?.trim().orEmpty()
-            return derived.contains("{id}") ||
-                derived.contains("{title}") ||
-                derived.contains("{query}") ||
-                derived.contains("{season}") ||
-                derived.contains("{episode}") ||
-                derived.endsWith(".m3u8", ignoreCase = true) ||
-                derived.endsWith(".mp4", ignoreCase = true)
-        }
-
-    val isSearchFallbackTemplate: Boolean
-        get() = !hasExplicitTemplate && !derivedSiteUrl.isNullOrBlank()
-
-    val isPlayableNow: Boolean
-        get() = effectiveTemplate.isNotBlank()
-}
 
 @Serializable
 data class PersonCreditWork(

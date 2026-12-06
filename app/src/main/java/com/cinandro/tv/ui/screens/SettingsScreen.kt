@@ -73,15 +73,13 @@ private enum class SettingsTab(
     API("API", "settings_tab_api"),
     RECOMMENDATION("Öneri", "settings_tab_recommendation"),
     FILTERS("Filtre", "settings_tab_filters"),
-    SOURCES("Kaynak", "settings_tab_sources"),
     CACHE("Önbellek", "settings_tab_cache")
 }
 
 @Composable
 fun SettingsScreen(
     snapshot: CinandroEngineSnapshot,
-    repository: CinandroRepository,
-    onOpenPlugins: () -> Unit = {}
+    repository: CinandroRepository
 ) {
     val prefs = snapshot.preferences
     val context = LocalContext.current
@@ -99,14 +97,6 @@ fun SettingsScreen(
     var isClearingImageCache by remember { mutableStateOf(false) }
     var isClearingDataCache by remember { mutableStateOf(false) }
     var cacheStatusMessage by remember { mutableStateOf<String?>(null) }
-
-    var repoInputDraft by remember { mutableStateOf("") }
-    var isAddingRepo by remember { mutableStateOf(false) }
-    var refreshingRepoId by remember { mutableStateOf<String?>(null) }
-    var selectedRepoFilterId by remember { mutableStateOf<String?>(null) }
-    var sourceSearchQuery by remember { mutableStateOf("") }
-    var editingTemplateSourceId by remember { mutableStateOf<String?>(null) }
-    var repoStatusMessage by remember { mutableStateOf<String?>(null) }
     var allGenres by remember { mutableStateOf(GenreCatalog.allTmdbGenres) }
 
     val refreshLocalStats: suspend () -> Unit = {
@@ -213,6 +203,7 @@ fun SettingsScreen(
                     SettingsTab.API -> {
                         apiConnectionSettingsItems(
                             context = context,
+                            prefs = prefs,
                             repository = repository,
                             scope = scope,
                             apiKeyDraft = apiKeyDraft,
@@ -242,29 +233,6 @@ fun SettingsScreen(
                             allGenres = allGenres,
                             repository = repository,
                             scope = scope
-                        )
-                    }
-
-                    SettingsTab.SOURCES -> {
-                        cloudStreamRepoSettingsItems(
-                            snapshot = snapshot,
-                            repository = repository,
-                            scope = scope,
-                            repoInputDraft = repoInputDraft,
-                            onRepoInputChange = { repoInputDraft = it },
-                            isAddingRepo = isAddingRepo,
-                            onSetAddingRepo = { isAddingRepo = it },
-                            refreshingRepoId = refreshingRepoId,
-                            onSetRefreshingRepoId = { refreshingRepoId = it },
-                            selectedRepoFilterId = selectedRepoFilterId,
-                            onSelectRepoFilterId = { selectedRepoFilterId = it },
-                            sourceSearchQuery = sourceSearchQuery,
-                            onSourceSearchQueryChange = { sourceSearchQuery = it },
-                            editingTemplateSourceId = editingTemplateSourceId,
-                            onSetEditingTemplateSourceId = { editingTemplateSourceId = it },
-                            repoStatusMessage = repoStatusMessage,
-                            onSetRepoStatusMessage = { repoStatusMessage = it },
-                            onOpenPluginsManager = onOpenPlugins
                         )
                     }
 

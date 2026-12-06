@@ -17,15 +17,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FavoritePersonEntity::class,
         FeedbackEntity::class,
         EpisodeHistoryEntity::class,
-        SourceRepositoryEntity::class,
-        RepoSourceEntity::class,
-        TmdbResponseCacheEntity::class,
-        RepositoryEntity::class,
-        RepoCatalogPluginEntity::class,
-        InstalledPluginEntity::class,
-        PluginSettingsEntity::class
+        TmdbResponseCacheEntity::class
     ],
-    version = 7,
+    version = 9,
     exportSchema = false
 )
 abstract class CinandroDatabase : RoomDatabase() {
@@ -230,6 +224,7 @@ abstract class CinandroDatabase : RoomDatabase() {
                     CinandroDatabase::class.java,
                     "cinandro_tv_offline.db"
                 )
+                    .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration()
                     .build()

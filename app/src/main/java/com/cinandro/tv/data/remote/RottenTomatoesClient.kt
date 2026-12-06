@@ -1,6 +1,7 @@
 package com.cinandro.tv.data.remote
 
 import android.util.Log
+import com.cinandro.tv.config.ProjectApiConfig
 import com.cinandro.tv.domain.model.MediaType
 import com.cinandro.tv.domain.model.RottenTomatoesScores
 import io.ktor.client.HttpClient
@@ -19,7 +20,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 private const val RT_TAG = "RottenTomatoesClient"
-private const val RT_BASE_URL = "https://www.rottentomatoes.com"
+private const val RT_BASE_URL = ProjectApiConfig.ROTTEN_TOMATOES_BASE_URL
 
 class RottenTomatoesClient {
 
