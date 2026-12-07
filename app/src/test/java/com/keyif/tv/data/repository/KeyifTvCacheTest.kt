@@ -55,8 +55,8 @@ class KeyifTvCacheTest {
     )
 
     @Test
-    fun `192 MB image cache quota constant matches default ImageCacheStats`() {
-        val expectedBytes = 192L * 1024L * 1024L
+    fun `96 MB image cache quota constant matches default ImageCacheStats`() {
+        val expectedBytes = 96L * 1024L * 1024L
         assertEquals(expectedBytes, ImageCacheManager.IMAGE_DISK_CACHE_MAX_BYTES)
         assertEquals(expectedBytes, ImageCacheStats().maxBytes)
         assertEquals(expectedBytes, AppCacheStats().imageCache.maxBytes)

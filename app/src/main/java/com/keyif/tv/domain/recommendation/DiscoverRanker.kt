@@ -202,4 +202,34 @@ object DiscoverRanker {
             peakBelowThresholdPercent = belowThreshold.maxOfOrNull { it.tasteMatchPercent } ?: 0
         )
     }
+
+    const val DEFAULT_PAGE_SIZE = 25
+
+    fun paginateEvaluation(
+        evaluation: DiscoverEvaluationResult,
+        page: Int,
+        pageSize: Int = DEFAULT_PAGE_SIZE
+    ): com.keyif.tv.domain.model.DiscoverPagedResult {
+        val safePageSize = pageSize.coerceIn(1, DEFAULT_PAGE_SIZE)
+        val total = evaluation.items.size
+        val totalPages = if (total == 0) 1 else ((total + safePageSize - 1) / safePageSize)
+        val safePage = page.coerceIn(1, totalPages)
+        val startIndex = (safePage - 1) * safePageSize
+        val endIndex = min(startIndex + safePageSize, total)
+        val sliced = if (startIndex < endIndex) {
+            evaluation.items.subList(startIndex, endIndex)
+        } else {
+            emptyList()
+        }
+        return com.keyif.tv.domain.model.DiscoverPagedResult(
+            pageItems = sliced,
+            page = safePage,
+            pageSize = safePageSize,
+            totalMatchedCount = total,
+            totalLocalPages = totalPages,
+            hasNextLocalPage = safePage < totalPages,
+            belowThresholdCount = evaluation.belowThresholdCount,
+            peakBelowThresholdPercent = evaluation.peakBelowThresholdPercent
+        )
+    }
 }

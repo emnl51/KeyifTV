@@ -17,7 +17,8 @@ import okio.Path.Companion.toOkioPath
 
 object ImageCacheManager {
     const val IMAGE_CACHE_DIR_NAME = "keyif_image_cache"
-    const val IMAGE_DISK_CACHE_MAX_BYTES: Long = 192L * 1024L * 1024L
+    const val IMAGE_DISK_CACHE_MAX_BYTES: Long = 96L * 1024L * 1024L
+    const val IMAGE_MEMORY_CACHE_PERCENT: Double = 0.10
 
     fun cacheDirectory(context: Context): File {
         val dir = File(context.cacheDir, IMAGE_CACHE_DIR_NAME)
@@ -32,7 +33,7 @@ object ImageCacheManager {
         return ImageLoader.Builder(context)
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(appContext, 0.14)
+                    .maxSizePercent(appContext, IMAGE_MEMORY_CACHE_PERCENT)
                     .build()
             }
             .diskCache {

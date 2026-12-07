@@ -14,17 +14,19 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
+import com.keyif.tv.domain.cache.BoundedLruCache
 import java.text.Normalizer
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 private const val RT_TAG = "RottenTomatoesClient"
 private const val RT_BASE_URL = ProjectApiConfig.ROTTEN_TOMATOES_BASE_URL
 
-class RottenTomatoesClient {
+class RottenTomatoesClient(
+    sharedClient: HttpClient? = null
+) {
 
-    private val client = HttpClient(OkHttp) {
+    private val client = sharedClient ?: HttpClient(OkHttp) {
         followRedirects = true
         install(HttpTimeout) {
             requestTimeoutMillis = 12_000
@@ -32,7 +34,15 @@ class RottenTomatoesClient {
         }
     }
 
-    private val cache = ConcurrentHashMap<String, RottenTomatoesScores>()
+    private val cache = BoundedLruCache<String, RottenTomatoesScores>(maxEntries = 72)
+
+    fun clearCache() {
+        cache.clear()
+    }
+
+    fun trimCache() {
+        cache.trimTo(24)
+    }
 
     suspend fun fetchScores(
         mediaId: Int,
@@ -55,7 +65,7 @@ class RottenTomatoesClient {
             for (url in candidateUrls) {
                 val parsed = fetchAndParseDetailPage(url, releaseYear)
                 if (parsed != null && parsed.found) {
-                    cache[cacheKey] = parsed
+                    cache.put(cacheKey, parsed)
                     return Result.success(parsed)
                 }
             }
@@ -75,13 +85,13 @@ class RottenTomatoesClient {
 
                 val parsed = fetchAndParseDetailPage(searchMatchUrl, releaseYear)
                 if (parsed != null && parsed.found) {
-                    cache[cacheKey] = parsed
+                    cache.put(cacheKey, parsed)
                     return Result.success(parsed)
                 }
             }
 
             val notFound = RottenTomatoesScores(found = false)
-            cache[cacheKey] = notFound
+            cache.put(cacheKey, notFound)
             Result.success(notFound)
         } catch (e: CancellationException) {
             throw e

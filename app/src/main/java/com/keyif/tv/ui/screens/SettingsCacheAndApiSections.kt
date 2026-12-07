@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.keyif.tv.config.ProjectApiConfig
+import com.keyif.tv.data.local.ImageCacheManager
 import com.keyif.tv.data.repository.KeyifTvEngineSnapshot
 import com.keyif.tv.data.repository.KeyifTvRepository
 import com.keyif.tv.domain.model.AppCacheStats
@@ -376,7 +377,7 @@ fun LazyListScope.cacheManagementSettingsItems(
                     color = KeyifTvColors.TextPrimary
                 )
                 Text(
-                    text = "Afiş görselleri 512 MB disk kotasında, TMDB yanıtları ise akıllı geçerlilik süresiyle (TTL) yerel önbellekte saklanır. Temizleme işlemleri izleme geçmişinizi ve puanlarınızı etkilemez.",
+                    text = "Afiş görselleri ${ImageCacheManager.IMAGE_DISK_CACHE_MAX_BYTES / (1024L * 1024L)} MB disk kotasında, TMDB yanıtları ise akıllı geçerlilik süresiyle (TTL) yerel önbellekte saklanır. Temizleme işlemleri izleme geçmişinizi ve puanlarınızı etkilemez.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = KeyifTvColors.TextSecondary
                 )
@@ -432,7 +433,7 @@ fun LazyListScope.cacheManagementSettingsItems(
                         )
                     }
                     Text(
-                        text = "512 MB disk kotası · %25 RAM bellek önbelleği",
+                        text = "$maxMb MB disk kotası · %${(ImageCacheManager.IMAGE_MEMORY_CACHE_PERCENT * 100).toInt()} RAM bellek önbelleği",
                         style = MaterialTheme.typography.bodySmall,
                         color = KeyifTvColors.TextSecondary
                     )

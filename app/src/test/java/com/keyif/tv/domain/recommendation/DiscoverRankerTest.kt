@@ -1,5 +1,7 @@
 package com.keyif.tv.domain.recommendation
 
+import com.keyif.tv.domain.model.DiscoverEvaluationResult
+import com.keyif.tv.domain.model.DiscoverRankedItem
 import com.keyif.tv.domain.model.DiscoverSortOption
 import com.keyif.tv.domain.model.FavoritePerson
 import com.keyif.tv.domain.model.MediaCredit
@@ -128,5 +130,61 @@ class DiscoverRankerTest {
             excludedKeys = setOf("movie_1")
         )
         assertFalse(orResult.items.any { it.media.id == 3 })
+    }
+
+    @Test
+    fun `paginateEvaluation caps each page at 25 items and slices cleanly across pages`() {
+        val ranked = (1..53).map { idx ->
+            DiscoverRankedItem(
+                media = MediaItem(
+                    id = idx,
+                    mediaType = MediaType.MOVIE,
+                    title = "Item $idx",
+                    originalTitle = "Item $idx",
+                    overview = "",
+                    posterPath = null,
+                    backdropPath = null,
+                    releaseDate = "2024-01-01",
+                    voteAverage = 8.0,
+                    voteCount = 1000,
+                    popularity = 100.0 - idx,
+                    runtimeMinutes = 120,
+                    originalLanguage = "en",
+                    originCountry = "US",
+                    genreIds = listOf(18)
+                ),
+                tasteMatchPercent = 90,
+                tasteScore = 10.0
+            )
+        }
+        val fullEval = DiscoverEvaluationResult(
+            items = ranked,
+            belowThresholdCount = 0,
+            peakBelowThresholdPercent = 0
+        )
+
+        val page1 = DiscoverRanker.paginateEvaluation(fullEval, page = 1)
+        assertEquals(25, page1.pageItems.size)
+        assertEquals(1, page1.pageItems.first().media.id)
+        assertEquals(25, page1.pageItems.last().media.id)
+        assertEquals(3, page1.totalLocalPages)
+        assertTrue(page1.hasNextLocalPage)
+
+        val page2 = DiscoverRanker.paginateEvaluation(fullEval, page = 2)
+        assertEquals(25, page2.pageItems.size)
+        assertEquals(26, page2.pageItems.first().media.id)
+        assertEquals(50, page2.pageItems.last().media.id)
+        assertTrue(page2.hasNextLocalPage)
+
+        val page3 = DiscoverRanker.paginateEvaluation(fullEval, page = 3)
+        assertEquals(3, page3.pageItems.size)
+        assertEquals(51, page3.pageItems.first().media.id)
+        assertEquals(53, page3.pageItems.last().media.id)
+        assertFalse(page3.hasNextLocalPage)
+
+        // Requesting beyond max page clamps safely to page 3
+        val clamped = DiscoverRanker.paginateEvaluation(fullEval, page = 99)
+        assertEquals(3, clamped.page)
+        assertEquals(3, clamped.pageItems.size)
     }
 }

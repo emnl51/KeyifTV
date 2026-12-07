@@ -36,13 +36,17 @@ import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
+import java.io.IOException
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -444,9 +448,12 @@ data class TmdbAccountSyncPayload(
  * - Person full bio + combined_credits filmography
  * - Live TV & Movie Calendar lookups
  */
-class TmdbTvClient {
+class TmdbTvClient(
+    sharedClient: HttpClient? = null,
+    private val isOnline: () -> Boolean = { true }
+) {
 
-    private val client = HttpClient(OkHttp) {
+    private val client = sharedClient ?: HttpClient(OkHttp) {
         install(ContentNegotiation) {
             json(
                 Json {
@@ -461,42 +468,79 @@ class TmdbTvClient {
         }
     }
 
+    private val requestSemaphore = Semaphore(permits = 4)
+    private val lenientJson = Json { ignoreUnknownKeys = true }
+
+    private suspend fun <T> guardedRequest(
+        retries: Int = 1,
+        block: suspend () -> T
+    ): T {
+        if (!isOnline()) {
+            throw IOException("İnternet bağlantısı yok")
+        }
+        return requestSemaphore.withPermit {
+            var lastError: Throwable? = null
+            for (attempt in 0..retries) {
+                try {
+                    return@withPermit block()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    lastError = t
+                    if (attempt >= retries || t !is IOException) {
+                        throw t
+                    }
+                    delay(260L * (attempt + 1))
+                }
+            }
+            throw (lastError ?: IOException("İstek tamamlanamadı"))
+        }
+    }
+
     suspend fun fetchPopularCatalogWithCredits(
         apiKey: String,
-        limitPerType: Int = 14
+        limitPerType: Int = 10
     ): Pair<List<MediaWithCredits>, List<PersonItem>> = coroutineScope {
-        if (apiKey.isBlank()) return@coroutineScope emptyList<MediaWithCredits>() to emptyList()
+        if (apiKey.isBlank() || !isOnline()) return@coroutineScope emptyList<MediaWithCredits>() to emptyList()
 
         val trendingMoviesDef = async {
             runCatching {
-                client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/trending/movie/week") {
-                    parameter("api_key", apiKey)
-                    parameter("language", "tr-TR")
-                }.body<TmdbPagedResponse>().results
+                guardedRequest {
+                    client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/trending/movie/week") {
+                        parameter("api_key", apiKey)
+                        parameter("language", "tr-TR")
+                    }.body<TmdbPagedResponse>().results
+                }
             }.getOrDefault(emptyList())
         }
         val topMoviesDef = async {
             runCatching {
-                client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/movie/top_rated") {
-                    parameter("api_key", apiKey)
-                    parameter("language", "tr-TR")
-                }.body<TmdbPagedResponse>().results
+                guardedRequest {
+                    client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/movie/top_rated") {
+                        parameter("api_key", apiKey)
+                        parameter("language", "tr-TR")
+                    }.body<TmdbPagedResponse>().results
+                }
             }.getOrDefault(emptyList())
         }
         val trendingTvDef = async {
             runCatching {
-                client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/trending/tv/week") {
-                    parameter("api_key", apiKey)
-                    parameter("language", "tr-TR")
-                }.body<TmdbPagedResponse>().results
+                guardedRequest {
+                    client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/trending/tv/week") {
+                        parameter("api_key", apiKey)
+                        parameter("language", "tr-TR")
+                    }.body<TmdbPagedResponse>().results
+                }
             }.getOrDefault(emptyList())
         }
         val onTheAirTvDef = async {
             runCatching {
-                client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/tv/on_the_air") {
-                    parameter("api_key", apiKey)
-                    parameter("language", "tr-TR")
-                }.body<TmdbPagedResponse>().results
+                guardedRequest {
+                    client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/tv/on_the_air") {
+                        parameter("api_key", apiKey)
+                        parameter("language", "tr-TR")
+                    }.body<TmdbPagedResponse>().results
+                }
             }.getOrDefault(emptyList())
         }
 
@@ -508,17 +552,20 @@ class TmdbTvClient {
             .take(limitPerType)
 
         val peopleMap = mutableMapOf<Int, PersonItem>()
-        val hydratedMovies = movies.map { dto ->
-            async { hydrateWithCredits(apiKey, dto, MediaType.MOVIE) }
-        }
-        val hydratedTv = tvShows.map { dto ->
-            async { hydrateWithCredits(apiKey, dto, MediaType.TV) }
-        }
+        val mediaList = mutableListOf<MediaWithCredits>()
+        val targets = movies.map { it to MediaType.MOVIE } + tvShows.map { it to MediaType.TV }
 
-        val combined = (hydratedMovies.awaitAll() + hydratedTv.awaitAll())
-        val mediaList = combined.map { (mwc, people) ->
-            people.forEach { p -> peopleMap.putIfAbsent(p.id, p) }
-            mwc
+        for ((idx, chunk) in targets.chunked(4).withIndex()) {
+            val chunkCombined = chunk.map { (dto, type) ->
+                async { hydrateWithCredits(apiKey, dto, type) }
+            }.awaitAll()
+            chunkCombined.forEach { (mwc, people) ->
+                people.forEach { p -> peopleMap.putIfAbsent(p.id, p) }
+                mediaList.add(mwc)
+            }
+            if (idx < (targets.size - 1) / 4) {
+                delay(40L)
+            }
         }
         mediaList to peopleMap.values.toList()
     }
@@ -529,10 +576,12 @@ class TmdbTvClient {
         type: MediaType
     ): Pair<MediaWithCredits, List<PersonItem>> {
         val creditsResp = runCatching {
-            client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/${type.apiValue}/${dto.id}/credits") {
-                parameter("api_key", apiKey)
-                parameter("language", "tr-TR")
-            }.body<TmdbCreditsResponse>()
+            guardedRequest {
+                client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/${type.apiValue}/${dto.id}/credits") {
+                    parameter("api_key", apiKey)
+                    parameter("language", "tr-TR")
+                }.body<TmdbCreditsResponse>()
+            }
         }.getOrNull()
 
         val (credits, people) = mapCreditsResponse(dto.id, type, emptyList(), creditsResp)
@@ -544,7 +593,7 @@ class TmdbTvClient {
         apiKey: String,
         mediaType: MediaType
     ): HomeRailsBundle = coroutineScope {
-        if (apiKey.isBlank()) {
+        if (apiKey.isBlank() || !isOnline()) {
             return@coroutineScope HomeRailsBundle(
                 mediaType = mediaType,
                 trendingDay = emptyList(),
@@ -557,10 +606,12 @@ class TmdbTvClient {
             )
         }
         suspend fun fetchEndpoint(path: String): List<MediaItem> = runCatching {
-            client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/$path") {
-                parameter("api_key", apiKey)
-                parameter("language", "tr-TR")
-            }.body<TmdbPagedResponse>().results.take(18).map { mapMediaDto(it, mediaType) }
+            guardedRequest {
+                client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/$path") {
+                    parameter("api_key", apiKey)
+                    parameter("language", "tr-TR")
+                }.body<TmdbPagedResponse>().results.take(15).map { mapMediaDto(it, mediaType) }
+            }
         }.getOrDefault(emptyList())
 
         val dayDef = async { fetchEndpoint("trending/${mediaType.apiValue}/day") }
@@ -1007,19 +1058,21 @@ class TmdbTvClient {
         trackedTvSources: Map<Int, String>,
         trackedMovieIds: List<Int>
     ): Pair<List<TvCalendarEntry>, List<MovieCalendarEntry>> = coroutineScope {
-        if (apiKey.isBlank()) return@coroutineScope emptyList<TvCalendarEntry>() to emptyList()
+        if (apiKey.isBlank() || !isOnline()) return@coroutineScope emptyList<TvCalendarEntry>() to emptyList()
 
         val today = LocalDate.now()
         val weekStart = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
         val weekEnd = today.with(TemporalAdjusters.nextOrSame(DayOfWeek.SUNDAY))
 
-        val tvDefs = trackedTvSources.keys.take(40).map { tvId ->
+        val tvDefs = trackedTvSources.keys.take(20).map { tvId ->
             async {
                 runCatching {
-                    val dto = client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/tv/$tvId") {
-                        parameter("api_key", apiKey)
-                        parameter("language", "tr-TR")
-                    }.body<TmdbDetailDto>()
+                    val dto = guardedRequest {
+                        client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/tv/$tvId") {
+                            parameter("api_key", apiKey)
+                            parameter("language", "tr-TR")
+                        }.body<TmdbDetailDto>()
+                    }
 
                     val isOngoing = dto.status in setOf("Returning Series", "In Production", "Planned")
                     if (!isOngoing) return@runCatching null
@@ -1059,13 +1112,15 @@ class TmdbTvClient {
             }
         }
 
-        val movieDefs = trackedMovieIds.take(40).map { movieId ->
+        val movieDefs = trackedMovieIds.take(20).map { movieId ->
             async {
                 runCatching {
-                    val dto = client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/movie/$movieId") {
-                        parameter("api_key", apiKey)
-                        parameter("language", "tr-TR")
-                    }.body<TmdbDetailDto>()
+                    val dto = guardedRequest {
+                        client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/movie/$movieId") {
+                            parameter("api_key", apiKey)
+                            parameter("language", "tr-TR")
+                        }.body<TmdbDetailDto>()
+                    }
                     val rel = dto.releaseDate.orEmpty()
                     val date = runCatching { LocalDate.parse(rel) }.getOrNull() ?: return@runCatching null
                     val recentThreshold = today.minusDays(30)
@@ -1155,7 +1210,7 @@ class TmdbTvClient {
             )
         }
         val validateBody = validateRes.bodyAsText()
-        val validated = runCatching { Json { ignoreUnknownKeys = true }.decodeFromString<TmdbTokenResponseDto>(validateBody) }.getOrNull()
+        val validated = runCatching { lenientJson.decodeFromString<TmdbTokenResponseDto>(validateBody) }.getOrNull()
         if (!validateRes.status.isSuccess() || validated?.success != true || validated.requestToken.isNullOrBlank()) {
             throw IllegalStateException(validated?.statusMessage ?: "TMDB kullanıcı adı veya şifre hatalı.")
         }

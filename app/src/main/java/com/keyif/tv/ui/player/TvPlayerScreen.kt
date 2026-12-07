@@ -124,55 +124,51 @@ private const val DESKTOP_PLAYER_USER_AGENT =
 
 private val AUTO_UNMUTE_JS = """
     (function() {
-        function unmuteMedia(root) {
-            if (!root || !root.querySelectorAll) return;
-            var els = root.querySelectorAll('video, audio');
-            for (var i = 0; i < els.length; i++) {
-                var el = els[i];
-                if (!el.dataset.keyifTvUnmuted) {
-                    el.dataset.keyifTvUnmuted = '1';
-                    try {
-                        el.defaultMuted = false;
-                        el.removeAttribute('muted');
-                        el.muted = false;
-                        if (typeof el.volume === 'number' && el.volume === 0) {
-                            el.volume = 1.0;
-                        }
-                    } catch (e) {}
-                }
-            }
-            var all = root.querySelectorAll('*');
-            for (var j = 0; j < all.length; j++) {
-                if (all[j].shadowRoot) {
-                    unmuteMedia(all[j].shadowRoot);
-                }
-            }
-        }
-        unmuteMedia(document);
-        if (!window.__keyifTvPlayerApiUnmuted) {
-            window.__keyifTvPlayerApiUnmuted = true;
-            try {
-                if (typeof jwplayer === 'function') {
-                    var jw = jwplayer();
-                    if (jw && typeof jw.setMute === 'function') jw.setMute(false);
-                    if (jw && typeof jw.setVolume === 'function') jw.setVolume(100);
-                }
-            } catch (e) {}
-            try {
-                if (window.player && typeof window.player.muted !== 'undefined') {
-                    window.player.muted = false;
-                    if (typeof window.player.volume === 'number' && window.player.volume === 0) {
-                        window.player.volume = 1.0;
+        try {
+            function unmuteMedia(root) {
+                if (!root || !root.querySelectorAll) return;
+                var els = root.querySelectorAll('video, audio');
+                for (var i = 0; i < els.length; i++) {
+                    var el = els[i];
+                    if (!el.dataset.keyifTvUnmuted) {
+                        el.dataset.keyifTvUnmuted = '1';
+                        try {
+                            el.defaultMuted = false;
+                            el.removeAttribute('muted');
+                            el.muted = false;
+                            if (typeof el.volume === 'number' && el.volume === 0) {
+                                el.volume = 1.0;
+                            }
+                        } catch (e) {}
                     }
                 }
-            } catch (e) {}
-            try {
-                var muteBtns = document.querySelectorAll('[aria-label*="Unmute" i], [aria-label*="Sesi aç" i], .jw-icon-volume[aria-label*="Unmute" i], .plyr__control[data-plyr="mute"][aria-pressed="true"]');
-                for (var k = 0; k < muteBtns.length; k++) {
-                    muteBtns[k].click();
-                }
-            } catch (e) {}
-        }
+            }
+            unmuteMedia(document);
+            if (!window.__keyifTvPlayerApiUnmuted) {
+                window.__keyifTvPlayerApiUnmuted = true;
+                try {
+                    if (typeof jwplayer === 'function') {
+                        var jw = jwplayer();
+                        if (jw && typeof jw.setMute === 'function') jw.setMute(false);
+                        if (jw && typeof jw.setVolume === 'function') jw.setVolume(100);
+                    }
+                } catch (e) {}
+                try {
+                    if (window.player && typeof window.player.muted !== 'undefined') {
+                        window.player.muted = false;
+                        if (typeof window.player.volume === 'number' && window.player.volume === 0) {
+                            window.player.volume = 1.0;
+                        }
+                    }
+                } catch (e) {}
+                try {
+                    var muteBtns = document.querySelectorAll('[aria-label*="Unmute" i], [aria-label*="Sesi aç" i], .jw-icon-volume[aria-label*="Unmute" i], .plyr__control[data-plyr="mute"][aria-pressed="true"]');
+                    for (var k = 0; k < muteBtns.length; k++) {
+                        muteBtns[k].click();
+                    }
+                } catch (e) {}
+            }
+        } catch (e) {}
     })();
 """.trimIndent()
 
@@ -344,11 +340,13 @@ fun TvPlayerScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var rendererAutoRecoverCount by remember(activeUrl) { mutableIntStateOf(0) }
+    var useSoftwareLayer by remember { mutableStateOf(false) }
 
     val webViewInitResult = remember(context, webViewGeneration) {
         createConfiguredWebView(
             context = context,
             userAgent = DESKTOP_PLAYER_USER_AGENT,
+            useSoftwareLayer = useSoftwareLayer,
             onShowCustomView = { view, callback ->
                 if (view == null) return@createConfiguredWebView
                 runCatching { activeCustomViewCallback?.onCustomViewHidden() }
@@ -382,6 +380,7 @@ fun TvPlayerScreen(
         }
     }
     val webViewDestroyed = remember(webView) { AtomicBoolean(webView == null) }
+    var isWebViewAlive by remember(webView) { mutableStateOf(webView != null) }
 
     DisposableEffect(webView) {
         if (webView == null) {
@@ -465,22 +464,18 @@ fun TvPlayerScreen(
             ): Boolean {
                 if (view !== webView) return true
                 val didCrash = detail?.didCrash() ?: true
-                Log.w("TvPlayerScreen", "WebView renderer gone (didCrash=$didCrash)")
+                Log.w("TvPlayerScreen", "WebView renderer gone (didCrash=$didCrash, attempt=$rendererAutoRecoverCount)")
                 isPageLoading = false
+                isWebViewAlive = false
                 runCatching { fullscreenContainer.removeAllViews() }
                 customFullscreenView = null
                 activeCustomViewCallback = null
                 if (webViewDestroyed.compareAndSet(false, true)) {
-                    detachFromParent(webView)
-                    runCatching {
-                        webView.stopLoading()
-                        webView.webChromeClient = null
-                        webView.removeAllViews()
-                        webView.destroy()
-                    }
+                    releaseWebView(webView)
                 }
-                if (!didCrash && rendererAutoRecoverCount == 0) {
+                if (PlayerWebViewErrorMapper.shouldAutoRecoverRenderProcessGone(rendererAutoRecoverCount)) {
                     rendererAutoRecoverCount += 1
+                    useSoftwareLayer = true
                     webViewGeneration += 1
                     reloadNonce += 1
                 } else {
@@ -491,18 +486,10 @@ fun TvPlayerScreen(
         }
         onDispose {
             if (webViewDestroyed.compareAndSet(false, true)) {
-                detachFromParent(webView)
                 runCatching { fullscreenContainer.removeAllViews() }
                 customFullscreenView = null
                 activeCustomViewCallback = null
-                runCatching {
-                    webView.stopLoading()
-                    webView.onPause()
-                    webView.webChromeClient = null
-                    webView.clearHistory()
-                    webView.removeAllViews()
-                    webView.destroy()
-                }
+                releaseWebView(webView)
             }
         }
     }
@@ -515,12 +502,18 @@ fun TvPlayerScreen(
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
                     if (!webViewDestroyed.get()) {
-                        runCatching { webView.onPause() }
+                        runCatching {
+                            webView.onPause()
+                            webView.pauseTimers()
+                        }
                     }
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     if (!webViewDestroyed.get()) {
-                        runCatching { webView.onResume() }
+                        runCatching {
+                            webView.resumeTimers()
+                            webView.onResume()
+                        }
                     }
                 }
                 else -> Unit
@@ -529,6 +522,7 @@ fun TvPlayerScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { webView.resumeTimers() }
         }
     }
 
@@ -545,7 +539,7 @@ fun TvPlayerScreen(
             controlsVisible = true
             return@LaunchedEffect
         }
-        if (webViewDestroyed.get()) {
+        if (webViewDestroyed.get() || !isWebViewAlive) {
             webViewGeneration += 1
             return@LaunchedEffect
         }
@@ -564,6 +558,24 @@ fun TvPlayerScreen(
         } else {
             isPageLoading = false
             playerErrorMessage = "Bu kaynak için geçerli bir oynatma adresi bulunamadı."
+        }
+    }
+
+    LaunchedEffect(isPageLoading, activeUrl, reloadNonce, webViewInitError, playerErrorMessage) {
+        if (!isPageLoading || webViewInitError != null || playerErrorMessage != null || activeUrl.isBlank()) {
+            return@LaunchedEffect
+        }
+        delay(PlayerWebViewErrorMapper.PLAYER_LOAD_TIMEOUT_MS)
+        if (isPageLoading && playerErrorMessage == null) {
+            isPageLoading = false
+            if (webView != null && !webViewDestroyed.get()) {
+                runCatching { webView.stopLoading() }
+            }
+            playerErrorMessage = PlayerWebViewErrorMapper.describeLoadTimeout(
+                sourceTitle = activeSource.title,
+                isTrailerMode = isTrailerMode
+            )
+            controlsVisible = true
         }
     }
 
@@ -746,7 +758,7 @@ fun TvPlayerScreen(
                 }
             }
     ) {
-        if (webView != null && !webViewDestroyed.get()) {
+        if (webView != null && isWebViewAlive && !webViewDestroyed.get()) {
             key(webViewGeneration, webView) {
                 AndroidView(
                     factory = {

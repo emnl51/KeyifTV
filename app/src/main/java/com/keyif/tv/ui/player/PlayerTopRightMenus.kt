@@ -459,9 +459,13 @@ private fun EpisodesFloatingCardContent(
                                 .background(KeyifTvColors.Background)
                         ) {
                             EpisodeThumbnailPlaceholder()
-                            if (!imagePath.isNullOrBlank()) {
+                            val epThumbUrl = remember(imagePath) {
+                                imagePath?.takeIf { it.isNotBlank() }?.let { tmdbImageUrl(it, "w300") }
+                            }
+                            val epThumbRequest = com.keyif.tv.ui.components.rememberSizedImageRequest(epThumbUrl, 300, 169)
+                            if (epThumbRequest != null) {
                                 AsyncImage(
-                                    model = tmdbImageUrl(imagePath, "w300"),
+                                    model = epThumbRequest,
                                     contentDescription = ep.name,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()

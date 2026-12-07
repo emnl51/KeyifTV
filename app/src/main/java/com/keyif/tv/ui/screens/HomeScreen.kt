@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -45,6 +46,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.tv.material3.Carousel
 import androidx.tv.material3.CarouselDefaults
 import androidx.tv.material3.Icon
@@ -69,6 +73,7 @@ import com.keyif.tv.ui.components.KeyifTvOutlinedButton
 import com.keyif.tv.ui.components.TvHorizontalShelf
 import com.keyif.tv.ui.components.TvPersonCard
 import com.keyif.tv.ui.components.TvPosterCard
+import com.keyif.tv.ui.components.rememberSizedImageRequest
 import com.keyif.tv.ui.components.tmdbImageUrl
 import com.keyif.tv.ui.theme.KeyifTvColors
 import com.keyif.tv.ui.theme.TvOverscan
@@ -98,11 +103,26 @@ fun HomeScreen(
     var activeCalendarBucket by rememberSaveable { mutableIntStateOf(0) }
     val hasTmdbKey = snapshot.preferences.tmdbApiKey.isNotBlank()
 
+    val calendarTrackingSignature = remember(snapshot.interactions, snapshot.episodeHistories) {
+        val trackedInteractions = snapshot.interactions
+            .asSequence()
+            .filter { it.isWatched || it.inWatchlist }
+            .map { "${it.mediaKey}:${it.isWatched}:${it.inWatchlist}" }
+            .sorted()
+            .joinToString("|")
+        val trackedEpisodeShows = snapshot.episodeHistories
+            .asSequence()
+            .map { "${it.mediaKey}:${it.seasonNumber}:${it.episodeNumber}:${it.completed}" }
+            .distinct()
+            .sorted()
+            .joinToString("|")
+        "$trackedInteractions#$trackedEpisodeShows"
+    }
+
     LaunchedEffect(
         snapshot.isReady,
         snapshot.preferences.tmdbApiKey,
-        snapshot.interactions,
-        snapshot.episodeHistories
+        calendarTrackingSignature
     ) {
         if (!snapshot.isReady) return@LaunchedEffect
         if (!hasTmdbKey) {
@@ -505,6 +525,17 @@ private fun TvHeroCarousel(
 ) {
     val carouselState = rememberCarouselState()
     val heroShape = RoundedCornerShape(16.dp)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Box(
         modifier = Modifier
@@ -514,9 +545,9 @@ private fun TvHeroCarousel(
         Carousel(
             itemCount = items.size,
             carouselState = carouselState,
-            autoScrollDurationMillis = 7_500L,
-            contentTransformStartToEnd = fadeIn(tween(500)) togetherWith fadeOut(tween(500)),
-            contentTransformEndToStart = fadeIn(tween(500)) togetherWith fadeOut(tween(500)),
+            autoScrollDurationMillis = if (isResumed) 8_500L else Long.MAX_VALUE / 2,
+            contentTransformStartToEnd = fadeIn(tween(350)) togetherWith fadeOut(tween(350)),
+            contentTransformEndToStart = fadeIn(tween(350)) togetherWith fadeOut(tween(350)),
             carouselIndicator = {
                 CarouselDefaults.IndicatorRow(
                     itemCount = items.size,
@@ -536,18 +567,21 @@ private fun TvHeroCarousel(
             val backdropUrl = remember(media.backdropPath, media.posterPath) {
                 tmdbImageUrl(media.backdropPath ?: media.posterPath, "w780")
             }
+            val backdropRequest = rememberSizedImageRequest(backdropUrl, 780, 439)
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(KeyifTvColors.Surface)
             ) {
-                AsyncImage(
-                    model = backdropUrl,
-                    contentDescription = media.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (backdropRequest != null) {
+                    AsyncImage(
+                        model = backdropRequest,
+                        contentDescription = media.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
 
                 Box(
                     modifier = Modifier

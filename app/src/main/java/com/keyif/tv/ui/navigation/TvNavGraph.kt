@@ -6,11 +6,13 @@
 package com.keyif.tv.ui.navigation
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -45,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,18 +55,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -80,6 +92,8 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.keyif.tv.data.repository.KeyifTvEngineSnapshot
 import com.keyif.tv.data.repository.KeyifTvRepository
@@ -158,10 +172,50 @@ fun TvAppShell(
     val isPlayerRoute = currentRoute?.startsWith("player/") == true
 
     var isDrawerExpanded by remember { mutableStateOf(false) }
+    var suppressHoverUntilExit by remember { mutableStateOf(false) }
+    var lastCollapseOrNavMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var lastUserKeyNavMs by remember { mutableLongStateOf(0L) }
+    var hoverOpenJob by remember { mutableStateOf<Job?>(null) }
 
-    LaunchedEffect(isPlayerRoute) {
-        if (isPlayerRoute) {
-            isDrawerExpanded = false
+    val contentFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val drawerScope = rememberCoroutineScope()
+
+    val moveFocusToContent: () -> Unit = {
+        drawerScope.launch {
+            delay(40L)
+            val moved = runCatching { focusManager.moveFocus(FocusDirection.Right) }.getOrDefault(false)
+            if (!moved) {
+                runCatching { contentFocusRequester.requestFocus() }
+            }
+        }
+    }
+
+    val collapseDrawerToContent: (Boolean) -> Unit = { lockHoverUntilExit ->
+        hoverOpenJob?.cancel()
+        hoverOpenJob = null
+        if (lockHoverUntilExit) {
+            suppressHoverUntilExit = true
+        }
+        lastCollapseOrNavMs = System.currentTimeMillis()
+        isDrawerExpanded = false
+        moveFocusToContent()
+    }
+
+    if (!isPlayerRoute && isDrawerExpanded) {
+        BackHandler {
+            collapseDrawerToContent(true)
+        }
+    }
+
+    LaunchedEffect(currentRoute, isPlayerRoute) {
+        hoverOpenJob?.cancel()
+        hoverOpenJob = null
+        lastCollapseOrNavMs = System.currentTimeMillis()
+        isDrawerExpanded = false
+        if (!isPlayerRoute) {
+            delay(50L)
+            runCatching { contentFocusRequester.requestFocus() }
         }
     }
 
@@ -169,10 +223,21 @@ fun TvAppShell(
         modifier = Modifier
             .fillMaxSize()
             .background(KeyifTvColors.Background)
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type == KeyEventType.KeyDown) {
+                    when (keyEvent.key) {
+                        Key.DirectionLeft,
+                        Key.Tab -> {
+                            lastUserKeyNavMs = System.currentTimeMillis()
+                        }
+                        else -> Unit
+                    }
+                }
+                false
+            }
     ) {
         if (!isPlayerRoute) {
             val drawerScrollState = rememberScrollState()
-            val drawerScope = rememberCoroutineScope()
             val isExpanded = isDrawerExpanded
 
             Column(
@@ -180,15 +245,57 @@ fun TvAppShell(
                     .fillMaxHeight()
                     .background(KeyifTvColors.Surface)
                     .onFocusChanged { focusState ->
-                        isDrawerExpanded = focusState.hasFocus
+                        if (!focusState.hasFocus) {
+                            hoverOpenJob?.cancel()
+                            hoverOpenJob = null
+                            isDrawerExpanded = false
+                        } else if (!isDrawerExpanded) {
+                            val now = System.currentTimeMillis()
+                            val userTriggeredByKey =
+                                lastUserKeyNavMs > lastCollapseOrNavMs &&
+                                    (now - lastUserKeyNavMs) <= 700L
+                            if (userTriggeredByKey) {
+                                isDrawerExpanded = true
+                            } else {
+                                // Prevent initial/default focus from auto-reopening the sidebar
+                                moveFocusToContent()
+                            }
+                        }
+                    }
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.type == KeyEventType.KeyDown && isDrawerExpanded) {
+                            when (keyEvent.key) {
+                                Key.Back, Key.Escape, Key.DirectionRight -> {
+                                    collapseDrawerToContent(false)
+                                    return@onPreviewKeyEvent true
+                                }
+                                else -> Unit
+                            }
+                        }
+                        false
                     }
                     .pointerInput(Unit) {
                         awaitPointerEventScope {
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 when (event.type) {
-                                    PointerEventType.Enter -> isDrawerExpanded = true
-                                    PointerEventType.Exit -> isDrawerExpanded = false
+                                    PointerEventType.Enter -> {
+                                        if (!suppressHoverUntilExit && !isDrawerExpanded) {
+                                            hoverOpenJob?.cancel()
+                                            hoverOpenJob = drawerScope.launch {
+                                                delay(150L)
+                                                if (!suppressHoverUntilExit) {
+                                                    isDrawerExpanded = true
+                                                }
+                                            }
+                                        }
+                                    }
+                                    PointerEventType.Exit -> {
+                                        hoverOpenJob?.cancel()
+                                        hoverOpenJob = null
+                                        suppressHoverUntilExit = false
+                                        isDrawerExpanded = false
+                                    }
                                 }
                             }
                         }
@@ -198,52 +305,42 @@ fun TvAppShell(
             ) {
                 // Pinned top brand header
                 val toggleDrawer = {
-                    isDrawerExpanded = !isExpanded
+                    hoverOpenJob?.cancel()
+                    hoverOpenJob = null
+                    if (isExpanded) {
+                        collapseDrawerToContent(true)
+                    } else {
+                        suppressHoverUntilExit = false
+                        isDrawerExpanded = true
+                    }
                 }
                 val headerDescription = if (isExpanded) {
                     "Keyif TV menüsünü daralt"
                 } else {
                     "Keyif TV menüsünü genişlet"
                 }
-                if (isExpanded) {
-                    Row(
-                        modifier = Modifier
-                            .width(196.dp)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable(onClick = toggleDrawer)
-                            .semantics { contentDescription = headerDescription }
-                            .testTag("drawer_brand_header")
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        KeyifTvPlaySymbol(
-                            modifier = Modifier.size(22.dp),
-                            innerCutoutColor = KeyifTvColors.Surface
-                        )
+                Row(
+                    modifier = Modifier
+                        .width(if (isExpanded) 196.dp else 48.dp)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(onClick = toggleDrawer)
+                        .semantics { contentDescription = headerDescription }
+                        .testTag("drawer_brand_header")
+                        .padding(horizontal = if (isExpanded) 12.dp else 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (isExpanded) Arrangement.spacedBy(10.dp) else Arrangement.Center
+                ) {
+                    KeyifTvPlaySymbol(
+                        modifier = Modifier.size(if (isExpanded) 22.dp else 20.dp),
+                        innerCutoutColor = KeyifTvColors.Surface
+                    )
+                    if (isExpanded) {
                         Text(
                             text = "KEYİF TV",
                             style = MaterialTheme.typography.titleLarge,
                             color = KeyifTvColors.PrimaryAmber
-                        )
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .width(48.dp)
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable(onClick = toggleDrawer)
-                            .semantics { contentDescription = headerDescription }
-                            .testTag("drawer_brand_header"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        KeyifTvPlaySymbol(
-                            modifier = Modifier.size(20.dp),
-                            innerCutoutColor = KeyifTvColors.Surface
                         )
                     }
                 }
@@ -297,7 +394,7 @@ fun TvAppShell(
                                 expanded = isExpanded,
                                 selected = isSelected,
                                 onClick = {
-                                    isDrawerExpanded = false
+                                    collapseDrawerToContent(true)
                                     navController.navigate(item.route) {
                                         popUpTo(TvRoutes.HOME) { saveState = true }
                                         launchSingleTop = true
@@ -387,6 +484,9 @@ fun TvAppShell(
                     .weight(1f)
                     .fillMaxHeight()
                     .background(KeyifTvColors.Background)
+                    .focusRequester(contentFocusRequester)
+                    .focusGroup()
+                    .focusRestorer()
             ) {
                 NavHost(
                     navController = navController,
@@ -635,6 +735,7 @@ private fun KeyifTvDrawerItem(
             .background(containerColor, shape)
             .then(if (borderColor != Color.Transparent) Modifier.border(1.dp, borderColor, shape) else Modifier)
             .pointerHoverIcon(PointerIcon.Hand)
+            .testTag("drawer_item_${item.matchPrefix}")
             .clickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,

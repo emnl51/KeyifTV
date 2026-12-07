@@ -62,6 +62,7 @@ import com.keyif.tv.ui.components.KeyifTvFilterChip
 import com.keyif.tv.ui.components.KeyifTvOutlinedButton
 import com.keyif.tv.ui.components.TvHoverScrollableRow
 import com.keyif.tv.ui.components.TvSectionHeader
+import com.keyif.tv.ui.components.rememberSizedImageRequest
 import com.keyif.tv.ui.components.tmdbImageUrl
 import com.keyif.tv.ui.theme.KeyifTvColors
 import com.keyif.tv.ui.theme.TvCardSizing
@@ -562,9 +563,10 @@ internal fun TvCalendarCard(
                 val imageUrl = remember(entry.backdropPath, entry.posterPath) {
                     tmdbImageUrl(entry.backdropPath ?: entry.posterPath, "w342")
                 }
-                if (imageUrl != null) {
+                val imageRequest = rememberSizedImageRequest(imageUrl, 342, 192)
+                if (imageRequest != null) {
                     AsyncImage(
-                        model = imageUrl,
+                        model = imageRequest,
                         contentDescription = entry.showTitle,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -629,9 +631,10 @@ internal fun MovieCalendarCard(
                 val imageUrl = remember(entry.backdropPath, entry.posterPath) {
                     tmdbImageUrl(entry.backdropPath ?: entry.posterPath, "w342")
                 }
-                if (imageUrl != null) {
+                val imageRequest = rememberSizedImageRequest(imageUrl, 342, 192)
+                if (imageRequest != null) {
                     AsyncImage(
-                        model = imageUrl,
+                        model = imageRequest,
                         contentDescription = entry.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

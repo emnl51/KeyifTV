@@ -40,9 +40,9 @@ import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -91,6 +91,7 @@ import com.keyif.tv.ui.components.TvHoverScrollableRow
 import com.keyif.tv.ui.components.TvPersonCard
 import com.keyif.tv.ui.components.TvPosterCard
 import com.keyif.tv.ui.components.TvSectionHeader
+import com.keyif.tv.ui.components.rememberSizedImageRequest
 import com.keyif.tv.ui.components.tmdbImageUrl
 import com.keyif.tv.ui.theme.KeyifTvColors
 import com.keyif.tv.ui.theme.TvCardSizing
@@ -150,7 +151,7 @@ fun MediaDetailScreen(
     }
 
     val episodeHistories by repository.observeEpisodeHistoriesForMedia(mediaKey)
-        .collectAsState(initial = emptyList())
+        .collectAsStateWithLifecycle(initialValue = emptyList())
     val episodeHistoryMap = remember(episodeHistories) {
         episodeHistories.associateBy { "${it.seasonNumber}_${it.episodeNumber}" }
     }
@@ -326,14 +327,17 @@ fun MediaDetailScreen(
                 val backdropUrl = remember(media.backdropPath, media.posterPath) {
                     tmdbImageUrl(media.backdropPath ?: media.posterPath, "w780")
                 }
-                AsyncImage(
-                    model = backdropUrl,
-                    contentDescription = media.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(316.dp)
-                )
+                val backdropRequest = rememberSizedImageRequest(backdropUrl, 780, 439)
+                if (backdropRequest != null) {
+                    AsyncImage(
+                        model = backdropRequest,
+                        contentDescription = media.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(316.dp)
+                    )
+                }
 
                 Box(
                     modifier = Modifier
@@ -947,12 +951,16 @@ fun MediaDetailScreen(
                                     .aspectRatio(16f / 9f)
                             ) {
                                 Box(modifier = Modifier.fillMaxSize()) {
-                                    AsyncImage(
-                                        model = tmdbImageUrl(path, "w780"),
-                                        contentDescription = "Sahne ${idx + 1}",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
+                                    val thumbUrl = remember(path) { tmdbImageUrl(path, "w500") }
+                                    val thumbRequest = rememberSizedImageRequest(thumbUrl, 384, 216)
+                                    if (thumbRequest != null) {
+                                        AsyncImage(
+                                            model = thumbRequest,
+                                            contentDescription = "Sahne ${idx + 1}",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
                                     Icon(
                                         imageVector = Icons.Filled.PhotoLibrary,
                                         contentDescription = null,
@@ -1036,14 +1044,20 @@ fun MediaDetailScreen(
                 }
                 .padding(TvOverscan.Horizontal)
         ) {
-            AsyncImage(
-                model = tmdbImageUrl(galleryImages[safeIdx], "w1280"),
-                contentDescription = "${media.title} Görsel ${safeIdx + 1}",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(vertical = 48.dp)
-            )
+            val lightboxUrl = remember(galleryImages, safeIdx) {
+                tmdbImageUrl(galleryImages[safeIdx], "w1280")
+            }
+            val lightboxRequest = rememberSizedImageRequest(lightboxUrl, 1280, 720)
+            if (lightboxRequest != null) {
+                AsyncImage(
+                    model = lightboxRequest,
+                    contentDescription = "${media.title} Görsel ${safeIdx + 1}",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(vertical = 48.dp)
+                )
+            }
 
             Row(
                 modifier = Modifier
@@ -1131,9 +1145,10 @@ private fun TvEpisodeCard(
                 val stillUrl = remember(episode.stillPath) {
                     tmdbImageUrl(episode.stillPath, "w300")
                 }
-                if (stillUrl != null) {
+                val stillRequest = rememberSizedImageRequest(stillUrl, 300, 169)
+                if (stillRequest != null) {
                     AsyncImage(
-                        model = stillUrl,
+                        model = stillRequest,
                         contentDescription = episode.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -1263,12 +1278,18 @@ private fun TvVideoCard(
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
             ) {
-                AsyncImage(
-                    model = com.keyif.tv.config.ProjectApiConfig.youtubeThumbnailUrl(video.key),
-                    contentDescription = video.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+                val ytThumbUrl = remember(video.key) {
+                    com.keyif.tv.config.ProjectApiConfig.youtubeThumbnailUrl(video.key)
+                }
+                val ytThumbRequest = rememberSizedImageRequest(ytThumbUrl, 320, 180)
+                if (ytThumbRequest != null) {
+                    AsyncImage(
+                        model = ytThumbRequest,
+                        contentDescription = video.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

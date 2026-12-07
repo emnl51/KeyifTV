@@ -7,6 +7,7 @@
 package com.keyif.tv.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
@@ -87,6 +88,7 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
@@ -105,6 +107,8 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.ProvideTextStyle
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Precision
 import com.keyif.tv.domain.model.MediaItem
 import com.keyif.tv.domain.model.PersonRole
 import com.keyif.tv.ui.theme.KeyifTvColors
@@ -189,6 +193,24 @@ fun KeyifTvPlaySymbol(
 fun tmdbImageUrl(path: String?, size: String = "w342"): String? =
     com.keyif.tv.config.ProjectApiConfig.tmdbImageUrl(path, size)
 
+@Composable
+fun rememberSizedImageRequest(
+    url: String?,
+    widthPx: Int,
+    heightPx: Int
+): ImageRequest? {
+    val context = LocalContext.current
+    return remember(url, widthPx, heightPx, context) {
+        url?.takeIf { it.isNotBlank() }?.let { validUrl ->
+            ImageRequest.Builder(context)
+                .data(validUrl)
+                .size(widthPx, heightPx)
+                .precision(Precision.INEXACT)
+                .build()
+        }
+    }
+}
+
 /**
  * Pivot BringIntoViewSpec keeping focused TV cards anchored comfortably inside the left
  * overscan zone instead of snapping abruptly to screen boundaries.
@@ -246,6 +268,16 @@ fun TvSectionHeader(
     }
 }
 
+private val PosterCardShape = RoundedCornerShape(8.dp)
+private val PersonCardShape = RoundedCornerShape(10.dp)
+private val PosterScrimBrush = Brush.verticalGradient(
+    colors = listOf(Color.Transparent, KeyifTvColors.ScrimBottom)
+)
+private val PosterFallbackBrush = Brush.linearGradient(
+    colors = listOf(KeyifTvColors.Surface, KeyifTvColors.Background)
+)
+private val FocusScaleSpec = tween<Float>(durationMillis = 65)
+
 @Composable
 fun TvPosterCard(
     media: MediaItem,
@@ -258,8 +290,8 @@ fun TvPosterCard(
     modifier: Modifier = Modifier,
     cardWidth: Dp = TvCardSizing.PosterWidth
 ) {
-    val shape = RoundedCornerShape(8.dp)
     val imageUrl = remember(media.posterPath) { tmdbImageUrl(media.posterPath, "w342") }
+    val imageRequest = rememberSizedImageRequest(imageUrl, 342, 513)
     var isImageLoaded by remember(imageUrl) { mutableStateOf(false) }
     val compactInfoText = remember(
         media.mediaKey,
@@ -286,19 +318,19 @@ fun TvPosterCard(
     ) {
         KeyifTvCard(
             onClick = onClick,
-            shape = shape,
-            focusedScale = 1.05f,
+            shape = PosterCardShape,
+            focusedScale = 1.035f,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                if (!isImageLoaded || imageUrl == null) {
+                if (!isImageLoaded || imageRequest == null) {
                     PosterFallbackBox(title = media.title)
                 }
-                if (imageUrl != null) {
+                if (imageRequest != null) {
                     AsyncImage(
-                        model = imageUrl,
+                        model = imageRequest,
                         contentDescription = media.title,
                         contentScale = ContentScale.Crop,
                         onSuccess = { isImageLoaded = true },
@@ -313,11 +345,7 @@ fun TvPosterCard(
                         .fillMaxWidth()
                         .height(44.dp)
                         .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, KeyifTvColors.ScrimBottom)
-                            )
-                        )
+                        .background(PosterScrimBrush)
                 )
 
                 // Functional state icon only (watched / watchlist) — zero pill clutter
@@ -392,8 +420,8 @@ fun TvPersonCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(10.dp)
     val avatarUrl = remember(profilePath) { tmdbImageUrl(profilePath, "w185") }
+    val avatarRequest = rememberSizedImageRequest(avatarUrl, 120, 120)
     val sub = remember(id, role, affinityPercent, watchedCount) {
         buildList {
             add(role.labelTr)
@@ -404,7 +432,7 @@ fun TvPersonCard(
 
     KeyifTvCard(
         onClick = onClick,
-        shape = shape,
+        shape = PersonCardShape,
         focusedScale = 1.04f,
         modifier = modifier.width(TvCardSizing.PersonWidth)
     ) {
@@ -428,9 +456,9 @@ fun TvPersonCard(
                     tint = KeyifTvColors.TextMuted,
                     modifier = Modifier.size(20.dp)
                 )
-                if (avatarUrl != null) {
+                if (avatarRequest != null) {
                     AsyncImage(
-                        model = avatarUrl,
+                        model = avatarRequest,
                         contentDescription = name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -487,11 +515,7 @@ private fun PosterFallbackBox(title: String) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(KeyifTvColors.Surface, KeyifTvColors.Background)
-                )
-            )
+            .background(PosterFallbackBrush)
             .padding(10.dp)
     ) {
         Icon(
@@ -629,7 +653,8 @@ fun KeyifTvButton(
     val isFocused by interactionSource.collectIsFocusedAsState()
     val isHovered by interactionSource.collectIsHoveredAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isFocused && enabled) 1.04f else 1f,
+        targetValue = if (isFocused && enabled) 1.03f else 1f,
+        animationSpec = FocusScaleSpec,
         label = "keyifTvBtnScale"
     )
     val bgColor = when {
@@ -698,7 +723,8 @@ fun KeyifTvOutlinedButton(
     val isFocused by interactionSource.collectIsFocusedAsState()
     val isHovered by interactionSource.collectIsHoveredAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isFocused && enabled) 1.04f else 1f,
+        targetValue = if (isFocused && enabled) 1.03f else 1f,
+        animationSpec = FocusScaleSpec,
         label = "keyifTvOutlinedBtnScale"
     )
     val bgColor = when {
@@ -772,7 +798,8 @@ fun KeyifTvFilterChip(
     val isFocused by interactionSource.collectIsFocusedAsState()
     val isHovered by interactionSource.collectIsHoveredAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isFocused && enabled) 1.04f else 1f,
+        targetValue = if (isFocused && enabled) 1.03f else 1f,
+        animationSpec = FocusScaleSpec,
         label = "keyifTvChipScale"
     )
     val bgColor = when {
@@ -845,6 +872,7 @@ fun KeyifTvCard(
     val isHovered by interactionSource.collectIsHoveredAsState()
     val scale by animateFloatAsState(
         targetValue = if (isFocused && enabled) focusedScale else 1f,
+        animationSpec = FocusScaleSpec,
         label = "keyifTvCardScale"
     )
     val bgColor = if (isFocused || isHovered) focusedContainerColor else containerColor

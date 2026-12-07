@@ -141,6 +141,18 @@ interface KeyifTvDao {
     @Query("DELETE FROM tmdb_response_cache WHERE expiresAtMs < :nowMs")
     suspend fun deleteExpiredCachedResponses(nowMs: Long)
 
+    @Query(
+        """
+        DELETE FROM tmdb_response_cache
+        WHERE cacheKey NOT IN (
+            SELECT cacheKey FROM tmdb_response_cache
+            ORDER BY createdAtMs DESC
+            LIMIT :keepCount
+        )
+        """
+    )
+    suspend fun deleteOldestCachedResponsesExcept(keepCount: Int)
+
     @Query("DELETE FROM tmdb_response_cache")
     suspend fun clearAllCachedResponses()
 

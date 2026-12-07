@@ -235,6 +235,17 @@ data class DiscoverEvaluationResult(
     val peakBelowThresholdPercent: Int
 )
 
+data class DiscoverPagedResult(
+    val pageItems: List<DiscoverRankedItem>,
+    val page: Int,
+    val pageSize: Int,
+    val totalMatchedCount: Int,
+    val totalLocalPages: Int,
+    val hasNextLocalPage: Boolean,
+    val belowThresholdCount: Int,
+    val peakBelowThresholdPercent: Int
+)
+
 object GenreCatalog {
     val namesTr: Map<Int, String> = mapOf(
         28 to "Aksiyon",
@@ -487,7 +498,7 @@ data class LocalDatabaseStats(
 
 data class ImageCacheStats(
     val usedBytes: Long = 0L,
-    val maxBytes: Long = 192L * 1024L * 1024L,
+    val maxBytes: Long = 96L * 1024L * 1024L,
     val fileCount: Int = 0
 )
 

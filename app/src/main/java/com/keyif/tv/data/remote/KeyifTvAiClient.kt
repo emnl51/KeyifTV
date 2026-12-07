@@ -25,8 +25,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import com.keyif.tv.domain.cache.BoundedLruCache
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "KeyifTvAiClient"
 private const val PRIMARY_MODEL = "gemini-4-hydrogen"
@@ -55,10 +55,14 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
  */
 class KeyifTvAiClient {
 
-    private val reviewSummaryCache = ConcurrentHashMap<String, AiReviewSummary>()
+    private val reviewSummaryCache = BoundedLruCache<String, AiReviewSummary>(maxEntries = 48)
 
     fun clearCache() {
         reviewSummaryCache.clear()
+    }
+
+    fun trimCache() {
+        reviewSummaryCache.trimTo(16)
     }
 
     private val reviewSummarySchema = Schema.obj(
@@ -228,7 +232,7 @@ class KeyifTvAiClient {
             if (summary.overallSummary.isBlank()) {
                 return Result.failure(IllegalStateException("AI özet metni oluşturulamadı."))
             }
-            reviewSummaryCache[cacheKey] = summary
+            reviewSummaryCache.put(cacheKey, summary)
             Result.success(summary)
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Review summary timed out after fallback attempt", e)

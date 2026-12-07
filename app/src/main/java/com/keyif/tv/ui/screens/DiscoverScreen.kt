@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -56,13 +57,14 @@ import androidx.tv.material3.Text
 import com.keyif.tv.data.repository.KeyifTvEngineSnapshot
 import com.keyif.tv.data.repository.KeyifTvRepository
 import com.keyif.tv.domain.model.DiscoverEraOption
-import com.keyif.tv.domain.model.DiscoverEvaluationResult
 import com.keyif.tv.domain.model.DiscoverFilterState
+import com.keyif.tv.domain.model.DiscoverPagedResult
 import com.keyif.tv.domain.model.DiscoverSortOption
 import com.keyif.tv.domain.model.GenreCatalog
 import com.keyif.tv.domain.model.MediaType
 import com.keyif.tv.domain.model.PeopleFilterMode
 import com.keyif.tv.domain.model.PersonItem
+import com.keyif.tv.domain.recommendation.DiscoverRanker
 import com.keyif.tv.ui.components.KeyifTvButton
 import com.keyif.tv.ui.components.KeyifTvFilterChip
 import com.keyif.tv.ui.components.KeyifTvOutlinedButton
@@ -73,8 +75,10 @@ import com.keyif.tv.ui.theme.TvCardSizing
 import com.keyif.tv.ui.theme.TvOverscan
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 fun DiscoverScreen(
@@ -106,7 +110,10 @@ fun DiscoverScreen(
     var isSearchingPeople by remember { mutableStateOf(false) }
 
     var currentPage by rememberSaveable { mutableIntStateOf(1) }
+    var tmdbFetchedPage by rememberSaveable { mutableIntStateOf(1) }
     var isFetchingLive by remember { mutableStateOf(false) }
+    var endOfTmdbNotice by remember { mutableStateOf<String?>(null) }
+    val gridState = rememberLazyGridState()
 
     val filterState = remember(
         selectedType,
@@ -148,14 +155,18 @@ fun DiscoverScreen(
         selectedType,
         selectedGenreId,
         selectedPeople,
+        peopleMode,
         sortOption,
         eraOption,
         minRating,
         minVotes,
-        languageCode
+        languageCode,
+        onlyUnwatched
     ) {
-        if (!hasTmdbKey) return@LaunchedEffect
         currentPage = 1
+        tmdbFetchedPage = 1
+        endOfTmdbNotice = null
+        if (!hasTmdbKey) return@LaunchedEffect
         isFetchingLive = true
         repository.fetchLiveDiscover(filter = filterState, page = 1)
         isFetchingLive = false
@@ -174,7 +185,20 @@ fun DiscoverScreen(
         isSearchingPeople = false
     }
 
-    var evaluation by remember { mutableStateOf(DiscoverEvaluationResult(emptyList(), 0, 0)) }
+    var evaluation by remember {
+        mutableStateOf(
+            DiscoverPagedResult(
+                pageItems = emptyList(),
+                page = 1,
+                pageSize = DiscoverRanker.DEFAULT_PAGE_SIZE,
+                totalMatchedCount = 0,
+                totalLocalPages = 1,
+                hasNextLocalPage = false,
+                belowThresholdCount = 0,
+                peakBelowThresholdPercent = 0
+            )
+        )
+    }
     var isEvaluating by remember { mutableStateOf(false) }
 
     LaunchedEffect(
@@ -183,13 +207,22 @@ fun DiscoverScreen(
         snapshot.preferences,
         snapshot.profile,
         snapshot.personMediaIndex,
-        filterState
+        filterState,
+        currentPage
     ) {
         isEvaluating = true
         val computed = withContext(Dispatchers.Default) {
-            repository.evaluateDiscover(snapshot = snapshot, filter = filterState)
+            repository.evaluateDiscoverPage(
+                snapshot = snapshot,
+                filter = filterState,
+                page = currentPage,
+                pageSize = DiscoverRanker.DEFAULT_PAGE_SIZE
+            )
         }
         evaluation = computed
+        if (computed.page != currentPage) {
+            currentPage = computed.page
+        }
         isEvaluating = false
     }
 
@@ -231,6 +264,7 @@ fun DiscoverScreen(
             .background(KeyifTvColors.Background)
     ) {
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Adaptive(minSize = TvCardSizing.PosterGridMinSize),
             contentPadding = PaddingValues(
                 start = TvOverscan.Horizontal,
@@ -264,10 +298,10 @@ fun DiscoverScreen(
                             color = KeyifTvColors.TextPrimary
                         )
                         val statusText = buildString {
-                            if (minAffinity > 0) append("%$minAffinity+ Uyum · ")
-                            append("${evaluation.items.size} yapım")
+                            append("Sayfa $currentPage · ${evaluation.pageItems.size} yapım")
+                            if (minAffinity > 0) append(" · %$minAffinity+ Uyum")
                             if (!selectedGenreName.isNullOrBlank()) append(" · $selectedGenreName")
-                            if (isFetchingLive || isEvaluating) append(" · taranıyor")
+                            if (isFetchingLive || isEvaluating) append(" · yükleniyor")
                         }
                         Text(
                             text = statusText,
@@ -313,30 +347,6 @@ fun DiscoverScreen(
                                 contentDescription = if (showFilters) "Filtreleri gizle" else "Filtreleri aç",
                                 modifier = Modifier.size(16.dp)
                             )
-                        }
-
-                        if (hasTmdbKey) {
-                            KeyifTvOutlinedButton(
-                                enabled = !isFetchingLive,
-                                onClick = {
-                                    scope.launch {
-                                        val nextPage = currentPage + 1
-                                        isFetchingLive = true
-                                        repository.fetchLiveDiscover(filter = filterState, page = nextPage)
-                                        currentPage = nextPage
-                                        isFetchingLive = false
-                                    }
-                                },
-                                borderColor = KeyifTvColors.PrimaryAmber,
-                                focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                modifier = Modifier.testTag("discover_load_more")
-                            ) {
-                                Text(
-                                    text = if (isFetchingLive) "Yükleniyor..." else "S.${currentPage + 1}",
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                            }
                         }
 
                         KeyifTvButton(
@@ -615,8 +625,8 @@ fun DiscoverScreen(
                 }
             }
 
-            // 4. Results Grid or Empty State
-            if (evaluation.items.isEmpty() && !isEvaluating) {
+            // 4. Results Grid (Strictly capped at <= 25 items per page) or Empty State
+            if (evaluation.pageItems.isEmpty() && !isEvaluating) {
                 item(key = "discover_empty_state", span = { GridItemSpan(maxLineSpan) }) {
                     val isColdEmpty = !hasTmdbKey && snapshot.catalog.isEmpty()
                     Column(
@@ -691,7 +701,11 @@ fun DiscoverScreen(
                     }
                 }
             } else {
-                items(evaluation.items, key = { it.media.mediaKey }) { ranked ->
+                items(
+                    items = evaluation.pageItems,
+                    key = { it.media.mediaKey },
+                    contentType = { "discover_poster_card" }
+                ) { ranked ->
                     val creditHint = remember(ranked.media.mediaKey, ranked.matchedCredits) {
                         ranked.matchedCredits
                             .takeIf { it.isNotEmpty() }
@@ -704,6 +718,147 @@ fun DiscoverScreen(
                         onClick = { onOpenMedia(ranked.media.id, ranked.media.mediaType) },
                         cardWidth = TvCardSizing.PosterWidth
                     )
+                }
+
+                // 5. Bottom Pagination Bar ("Sonraki 25 İçeriği Aç" + Auto TMDB Fetch)
+                if (evaluation.pageItems.isNotEmpty() && (currentPage > 1 || evaluation.hasNextLocalPage || hasTmdbKey)) {
+                    item(key = "discover_pagination_bar", span = { GridItemSpan(maxLineSpan) }) {
+                        val pageStartNum = (currentPage - 1) * DiscoverRanker.DEFAULT_PAGE_SIZE + 1
+                        val pageEndNum = pageStartNum + evaluation.pageItems.size - 1
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .background(KeyifTvColors.Surface, RoundedCornerShape(14.dp))
+                                .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (currentPage > 1) {
+                                        KeyifTvOutlinedButton(
+                                            enabled = !isFetchingLive,
+                                            onClick = {
+                                                endOfTmdbNotice = null
+                                                currentPage = (currentPage - 1).coerceAtLeast(1)
+                                                scope.launch { gridState.scrollToItem(0) }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                            modifier = Modifier.testTag("discover_prev_page")
+                                        ) {
+                                            Text(
+                                                text = "Önceki 25",
+                                                style = MaterialTheme.typography.bodyMedium
+                                            )
+                                        }
+                                    }
+
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "Sayfa $currentPage · $pageStartNum–$pageEndNum arası gösteriliyor",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = KeyifTvColors.TextPrimary
+                                        )
+                                        val subInfo = buildString {
+                                            append("Sayfa başı maks. ${DiscoverRanker.DEFAULT_PAGE_SIZE} içerik")
+                                            if (evaluation.totalMatchedCount > evaluation.pageItems.size) {
+                                                append(" · Yerel eşleşen: ${evaluation.totalMatchedCount}")
+                                            }
+                                        }
+                                        Text(
+                                            text = subInfo,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = KeyifTvColors.TextSecondary
+                                        )
+                                    }
+                                }
+
+                                if (evaluation.hasNextLocalPage || hasTmdbKey) {
+                                    val nextPage = currentPage + 1
+                                    KeyifTvButton(
+                                        enabled = !isFetchingLive,
+                                        onClick = {
+                                            scope.launch {
+                                                endOfTmdbNotice = null
+                                                val neededFullCount = nextPage * DiscoverRanker.DEFAULT_PAGE_SIZE
+                                                if (!hasTmdbKey || evaluation.totalMatchedCount >= neededFullCount) {
+                                                    if (evaluation.hasNextLocalPage) {
+                                                        currentPage = nextPage
+                                                        gridState.scrollToItem(0)
+                                                    }
+                                                    return@launch
+                                                }
+
+                                                isFetchingLive = true
+                                                var latestSnapshot = snapshot
+                                                var latestMatchedCount = evaluation.totalMatchedCount
+                                                var attempts = 0
+
+                                                while (attempts < 2 && latestMatchedCount < neededFullCount) {
+                                                    attempts++
+                                                    val apiPageToFetch = tmdbFetchedPage + 1
+                                                    val prevCatalog = latestSnapshot.catalog
+                                                    val fetchResult = repository.fetchLiveDiscover(
+                                                        filter = filterState,
+                                                        page = apiPageToFetch
+                                                    )
+                                                    tmdbFetchedPage = apiPageToFetch
+                                                    val fetchedCount = fetchResult.getOrDefault(0)
+                                                    if (fetchedCount <= 0) break
+
+                                                    latestSnapshot = withTimeoutOrNull(1_500L) {
+                                                        repository.engineSnapshot.first { it.catalog !== prevCatalog }
+                                                    } ?: repository.engineSnapshot.value
+
+                                                    val reEvaluated = withContext(Dispatchers.Default) {
+                                                        repository.evaluateDiscover(
+                                                            snapshot = latestSnapshot,
+                                                            filter = filterState
+                                                        )
+                                                    }
+                                                    latestMatchedCount = reEvaluated.items.size
+                                                }
+
+                                                isFetchingLive = false
+                                                if (latestMatchedCount > (nextPage - 1) * DiscoverRanker.DEFAULT_PAGE_SIZE) {
+                                                    currentPage = nextPage
+                                                    gridState.scrollToItem(0)
+                                                } else {
+                                                    endOfTmdbNotice = "Seçili filtrelerle yeni TMDB yapımı bulunamadı. Filtreleri veya %$minAffinity uyum eşiğini esnetebilirsiniz."
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("discover_next_page")
+                                    ) {
+                                        Text(
+                                            text = if (isFetchingLive) {
+                                                "TMDB'den Yükleniyor..."
+                                            } else {
+                                                "Sonraki 25 İçeriği Aç (Sayfa $nextPage)"
+                                            },
+                                            style = MaterialTheme.typography.titleMedium
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (!endOfTmdbNotice.isNullOrBlank()) {
+                                Text(
+                                    text = endOfTmdbNotice.orEmpty(),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = KeyifTvColors.PrimaryAmber
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

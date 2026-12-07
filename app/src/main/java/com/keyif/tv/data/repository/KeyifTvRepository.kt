@@ -24,6 +24,7 @@ import com.keyif.tv.domain.model.BuiltUserProfile
 import com.keyif.tv.domain.model.CinephilePersona
 import com.keyif.tv.domain.model.DiscoverEvaluationResult
 import com.keyif.tv.domain.model.DiscoverFilterState
+import com.keyif.tv.domain.model.DiscoverPagedResult
 import com.keyif.tv.domain.model.DiscoverSortOption
 import com.keyif.tv.domain.model.DiscoveryMode
 import com.keyif.tv.domain.model.EpisodeWatchHistory
@@ -178,7 +179,8 @@ class KeyifTvRepository(
     private val prefsRepo: UserPreferencesRepository,
     private val tmdbClient: TmdbTvClient,
     private val aiClient: KeyifTvAiClient,
-    private val rottenTomatoesClient: RottenTomatoesClient
+    private val rottenTomatoesClient: RottenTomatoesClient,
+    private val isOnline: () -> Boolean = { true }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -342,6 +344,9 @@ class KeyifTvRepository(
     }
 
     suspend fun syncWithTmdbIfConfigured(): Result<Int> = withContext(Dispatchers.IO) {
+        if (!isOnline()) {
+            return@withContext Result.failure(IllegalStateException("İnternet bağlantısı yok"))
+        }
         val prefs = prefsRepo.preferencesFlow.first()
         val apiKey = prefs.tmdbApiKey.trim()
         if (apiKey.isEmpty()) {
@@ -364,11 +369,12 @@ class KeyifTvRepository(
         if (mediaWithCredits.isNotEmpty()) {
             val now = System.currentTimeMillis()
             dao.insertMediaItems(mediaWithCredits.map { MediaEntity.fromDomain(it.media, now) })
-            dao.insertCredits(
-                mediaWithCredits.flatMap { m ->
-                    m.credits.map { MediaPersonCreditEntity.fromDomain(it) }
-                }
-            )
+            val creditsToInsert = mediaWithCredits.flatMap { m ->
+                m.credits.map { MediaPersonCreditEntity.fromDomain(it) }
+            }
+            if (creditsToInsert.isNotEmpty()) {
+                dao.insertCredits(creditsToInsert)
+            }
         }
     }
 
@@ -376,7 +382,10 @@ class KeyifTvRepository(
         const val TTL_24_HOURS_MS = 24L * 60L * 60L * 1000L
         const val TTL_6_HOURS_MS = 6L * 60L * 60L * 1000L
         const val TTL_2_HOURS_MS = 2L * 60L * 60L * 1000L
-        const val PRUNE_INTERVAL_MS = 15L * 60L * 1000L
+        const val PRUNE_INTERVAL_MS = 10L * 60L * 1000L
+        const val MAX_CACHED_RESPONSES = 320
+        const val KEEP_CACHED_RESPONSES = 240
+        const val MAX_CACHE_BYTES = 20L * 1024L * 1024L
 
         const val CAT_DETAIL = "detail"
         const val CAT_SEASON = "season"
@@ -417,9 +426,23 @@ class KeyifTvRepository(
         encodeDefaults = true
     }
 
+    private data class CachedDiscoverEvalEntry(
+        val catalogRef: List<MediaWithCredits>,
+        val interactionsRef: List<UserMediaInteraction>,
+        val profileRef: BuiltUserProfile,
+        val personIndexRef: Map<String, List<MatchedCreditReason>>,
+        val minAffinityPercent: Int,
+        val showAnime: Boolean,
+        val hiddenGenreIds: Set<Int>,
+        val filter: DiscoverFilterState,
+        val result: DiscoverEvaluationResult
+    )
+
     private val homeRailsCache = ConcurrentHashMap<MediaType, CachedHomeRailsEntry>()
     private val inFlightRequests = ConcurrentHashMap<String, Deferred<Any?>>()
     private val lastPrunedAtMs = AtomicLong(0L)
+    private val discoverEvalLock = Any()
+    private val discoverEvalCache = ArrayDeque<CachedDiscoverEvalEntry>(8)
     private var cachedPersonaKey: String? = null
     private var cachedPersona: CinephilePersona? = null
     private var creditHydrationJob: Job? = null
@@ -484,17 +507,52 @@ class KeyifTvRepository(
         maybePruneExpiredCache(now)
     }
 
+    private suspend fun enforceResponseCacheLimits(nowMs: Long) {
+        runCatching {
+            dao.deleteExpiredCachedResponses(nowMs)
+            val count = dao.getCachedResponseCount()
+            val bytes = dao.getCachedResponseTotalBytes()
+            if (count > MAX_CACHED_RESPONSES || bytes > MAX_CACHE_BYTES) {
+                dao.deleteOldestCachedResponsesExcept(KEEP_CACHED_RESPONSES)
+            }
+        }
+    }
+
     private suspend fun maybePruneExpiredCache(nowMs: Long = System.currentTimeMillis()) {
         val prev = lastPrunedAtMs.get()
         if (nowMs - prev >= PRUNE_INTERVAL_MS && lastPrunedAtMs.compareAndSet(prev, nowMs)) {
-            runCatching { dao.deleteExpiredCachedResponses(nowMs) }
+            enforceResponseCacheLimits(nowMs)
         }
     }
 
     suspend fun pruneExpiredCache() = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         lastPrunedAtMs.set(now)
-        dao.deleteExpiredCachedResponses(now)
+        enforceResponseCacheLimits(now)
+    }
+
+    fun trimMemoryCaches(aggressive: Boolean) {
+        synchronized(discoverEvalLock) {
+            if (aggressive) {
+                discoverEvalCache.clear()
+            } else {
+                while (discoverEvalCache.size > 2) {
+                    discoverEvalCache.removeFirst()
+                }
+            }
+        }
+        if (aggressive) {
+            homeRailsCache.clear()
+            cachedPersona = null
+            cachedPersonaKey = null
+            aiClient.clearCache()
+            rottenTomatoesClient.clearCache()
+        } else {
+            val now = System.currentTimeMillis()
+            homeRailsCache.entries.removeIf { now >= it.value.expiresAtMs }
+            aiClient.trimCache()
+            rottenTomatoesClient.trimCache()
+        }
     }
 
     private fun filterHomeRails(bundle: HomeRailsBundle, prefs: UserPreferences): HomeRailsBundle =
@@ -542,7 +600,7 @@ class KeyifTvRepository(
             }
 
             val apiKey = prefs.tmdbApiKey.trim()
-            if (apiKey.isNotEmpty()) {
+            if (apiKey.isNotEmpty() && isOnline()) {
                 val remote = runCatching { tmdbClient.fetchHomeRails(apiKey, mediaType) }.getOrNull()
                 if (remote != null && remote.isLive) {
                     val fetchedAt = System.currentTimeMillis()
@@ -684,23 +742,27 @@ class KeyifTvRepository(
                         null -> listOf(MediaType.MOVIE, MediaType.TV)
                     }
                     val selectedGenres = setOfNotNull(filter.selectedGenreId)
-                    val collected = mutableListOf<MediaWithCredits>()
-                    for (t in targets) {
-                        val fetched = tmdbClient.fetchDiscover(
-                            apiKey = apiKey,
-                            mediaType = t,
-                            genreIds = selectedGenres,
-                            personIds = filter.selectedPeopleIds,
-                            sortOption = filter.sortOption,
-                            page = page,
-                            yearFrom = filter.eraOption.yearFrom,
-                            yearTo = filter.eraOption.yearTo,
-                            minRating = effectiveMinRating,
-                            minVotes = effectiveMinVotes,
-                            languageCode = filter.languageCode
-                        )
-                        cacheMediaWithCredits(fetched, emptyList())
-                        collected += fetched
+                    val collected = coroutineScope {
+                        targets.map { t ->
+                            async {
+                                tmdbClient.fetchDiscover(
+                                    apiKey = apiKey,
+                                    mediaType = t,
+                                    genreIds = selectedGenres,
+                                    personIds = filter.selectedPeopleIds,
+                                    sortOption = filter.sortOption,
+                                    page = page,
+                                    yearFrom = filter.eraOption.yearFrom,
+                                    yearTo = filter.eraOption.yearTo,
+                                    minRating = effectiveMinRating,
+                                    minVotes = effectiveMinVotes,
+                                    languageCode = filter.languageCode
+                                )
+                            }
+                        }.awaitAll().flatten()
+                    }
+                    if (collected.isNotEmpty()) {
+                        cacheMediaWithCredits(collected, emptyList())
                     }
                     writeCacheEntry(cacheKey, CAT_DISCOVER, CachedDiscoverPayload(collected), TTL_2_HOURS_MS)
                     collected.size
@@ -917,7 +979,7 @@ class KeyifTvRepository(
             }
 
             val apiKey = prefsRepo.preferencesFlow.first().tmdbApiKey.trim()
-            if (apiKey.isEmpty()) {
+            if (apiKey.isEmpty() || !isOnline()) {
                 return@deduplicated readCacheEntry<CachedCalendarPayload>(cacheKey, allowExpired = true)
                     ?.let { it.tv to it.movies }
                     ?: (emptyList<TvCalendarEntry>() to emptyList())
@@ -1710,10 +1772,7 @@ class KeyifTvRepository(
 
     suspend fun clearTmdbDataCache(context: Context): AppCacheStats = withContext(Dispatchers.IO) {
         dao.clearAllCachedResponses()
-        homeRailsCache.clear()
-        aiClient.clearCache()
-        cachedPersona = null
-        cachedPersonaKey = null
+        trimMemoryCaches(aggressive = true)
         getAppCacheStats(context)
     }
 
@@ -1782,6 +1841,26 @@ class KeyifTvRepository(
         filter: DiscoverFilterState
     ): DiscoverEvaluationResult {
         val profile = snapshot.profile ?: return DiscoverEvaluationResult(emptyList(), 0, 0)
+        val minAffinity = snapshot.preferences.minDiscoverAffinityPercent
+        val showAnime = snapshot.preferences.showAnime
+        val hiddenGenres = snapshot.preferences.hiddenGenreIds
+
+        synchronized(discoverEvalLock) {
+            val cached = discoverEvalCache.firstOrNull { entry ->
+                entry.catalogRef === snapshot.catalog &&
+                    entry.interactionsRef === snapshot.interactions &&
+                    entry.profileRef === profile &&
+                    entry.personIndexRef === snapshot.personMediaIndex &&
+                    entry.minAffinityPercent == minAffinity &&
+                    entry.showAnime == showAnime &&
+                    entry.hiddenGenreIds == hiddenGenres &&
+                    entry.filter == filter
+            }
+            if (cached != null) {
+                return cached.result
+            }
+        }
+
         val filteredByType = if (filter.mediaTypeFilter == null) {
             snapshot.catalog
         } else {
@@ -1796,7 +1875,7 @@ class KeyifTvRepository(
             emptySet()
         }
 
-        return DiscoverRanker.rankAndFilterDiscover(
+        val computed = DiscoverRanker.rankAndFilterDiscover(
             catalog = filteredByType,
             profile = profile,
             personMediaIndex = snapshot.personMediaIndex,
@@ -1804,15 +1883,49 @@ class KeyifTvRepository(
             selectedPeopleIds = filter.selectedPeopleIds,
             peopleFilterMode = filter.peopleFilterMode,
             sortOption = filter.sortOption,
-            minAffinityPercent = snapshot.preferences.minDiscoverAffinityPercent,
+            minAffinityPercent = minAffinity,
             excludedKeys = excludedKeys,
             minVoteAverage = maxOf(filter.minRating, 0f),
             minVoteCount = filter.minVotes,
             yearFrom = filter.eraOption.yearFrom,
             yearTo = filter.eraOption.yearTo,
             languageCode = filter.languageCode,
-            showAnime = snapshot.preferences.showAnime,
-            hiddenGenreIds = snapshot.preferences.hiddenGenreIds
+            showAnime = showAnime,
+            hiddenGenreIds = hiddenGenres
+        )
+
+        synchronized(discoverEvalLock) {
+            if (discoverEvalCache.size >= 8) {
+                discoverEvalCache.removeFirst()
+            }
+            discoverEvalCache.addLast(
+                CachedDiscoverEvalEntry(
+                    catalogRef = snapshot.catalog,
+                    interactionsRef = snapshot.interactions,
+                    profileRef = profile,
+                    personIndexRef = snapshot.personMediaIndex,
+                    minAffinityPercent = minAffinity,
+                    showAnime = showAnime,
+                    hiddenGenreIds = hiddenGenres,
+                    filter = filter,
+                    result = computed
+                )
+            )
+        }
+        return computed
+    }
+
+    fun evaluateDiscoverPage(
+        snapshot: KeyifTvEngineSnapshot,
+        filter: DiscoverFilterState,
+        page: Int,
+        pageSize: Int = DiscoverRanker.DEFAULT_PAGE_SIZE
+    ): DiscoverPagedResult {
+        val full = evaluateDiscover(snapshot = snapshot, filter = filter)
+        return DiscoverRanker.paginateEvaluation(
+            evaluation = full,
+            page = page,
+            pageSize = pageSize
         )
     }
 

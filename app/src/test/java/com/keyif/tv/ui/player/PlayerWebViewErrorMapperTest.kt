@@ -57,6 +57,12 @@ class PlayerWebViewErrorMapperTest {
     }
 
     @Test
+    fun `shouldAutoRecoverRenderProcessGone allows single automatic retry`() {
+        assertTrue(PlayerWebViewErrorMapper.shouldAutoRecoverRenderProcessGone(attemptCount = 0))
+        assertFalse(PlayerWebViewErrorMapper.shouldAutoRecoverRenderProcessGone(attemptCount = 1))
+    }
+
+    @Test
     fun `resolveErrorTitle distinguishes engine failure trailer and source`() {
         assertEquals(
             "Oynatıcı Motoru Başlatılamadı",
@@ -82,5 +88,22 @@ class PlayerWebViewErrorMapperTest {
                 activeSourceTitle = "VidLink"
             )
         )
+    }
+
+    @Test
+    fun `describeLoadTimeout formats source and trailer timeout messages`() {
+        assertEquals(20_000L, PlayerWebViewErrorMapper.PLAYER_LOAD_TIMEOUT_MS)
+        val sourceMsg = PlayerWebViewErrorMapper.describeLoadTimeout(
+            sourceTitle = "VidLink",
+            isTrailerMode = false
+        )
+        val trailerMsg = PlayerWebViewErrorMapper.describeLoadTimeout(
+            sourceTitle = "VidLink",
+            isTrailerMode = true
+        )
+        assertTrue(sourceMsg.contains("VidLink"))
+        assertTrue(sourceMsg.contains("20 saniye"))
+        assertTrue(trailerMsg.contains("Resmi fragman"))
+        assertTrue(trailerMsg.contains("20 saniye"))
     }
 }

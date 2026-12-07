@@ -5,6 +5,7 @@
 
 package com.keyif.tv.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +55,7 @@ import com.keyif.tv.ui.components.KeyifTvButton
 import com.keyif.tv.ui.components.KeyifTvOutlinedButton
 import com.keyif.tv.ui.components.TvHorizontalShelf
 import com.keyif.tv.ui.components.TvPosterCard
+import com.keyif.tv.ui.components.rememberSizedImageRequest
 import com.keyif.tv.ui.components.tmdbImageUrl
 import com.keyif.tv.ui.theme.KeyifTvColors
 import com.keyif.tv.ui.theme.TvOverscan
@@ -77,6 +79,8 @@ fun PersonDetailScreen(
     onOpenMedia: (Int, MediaType) -> Unit,
     onFilterInDiscover: (Int) -> Unit
 ) {
+    BackHandler(onBack = onBack)
+
     val localPerson = remember(snapshot.allPeople, personId) {
         snapshot.allPeople.find { it.id == personId }
     }
@@ -213,9 +217,10 @@ fun PersonDetailScreen(
                         val profileUrl = remember(person.profilePath) {
                             tmdbImageUrl(person.profilePath, "w185")
                         }
-                        if (profileUrl != null) {
+                        val profileRequest = rememberSizedImageRequest(profileUrl, 185, 185)
+                        if (profileRequest != null) {
                             AsyncImage(
-                                model = profileUrl,
+                                model = profileRequest,
                                 contentDescription = person.name,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
