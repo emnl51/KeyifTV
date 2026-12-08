@@ -838,6 +838,7 @@ fun TvAppShell(
                         initialSessionId = sessionId,
                         initialSourceIndex = sourceIndex,
                         playbackSessionStore = playbackSessionStore,
+                        linkResolver = linkResolver,
                         snapshot = snapshot,
                         repository = repository,
                         onBack = { navController.popBackStack() }

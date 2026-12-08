@@ -520,4 +520,77 @@ class SearchAndLinkResolverTest {
         assertEquals("Structured Actor", erasedTarget.actors?.get(2)?.actor?.name)
         assertEquals(ActorRole.Supporting, erasedTarget.actors?.get(3)?.role)
     }
+
+    @Test
+    fun `CloudStreamLinkMapper preserves SubtitleFile headers, inherits link referer cookies, and flags unsupported subtitle formats`() {
+        val rawLinks = listOf(
+            ExtractorLink(
+                source = "CDN-A",
+                name = "Stream A",
+                url = "https://cdn.example.com/movie.m3u8",
+                referer = "https://player.example.com/",
+                quality = Qualities.P1080.value,
+                type = ExtractorLinkType.M3U8,
+                headers = mapOf(
+                    "Referer" to "https://player.example.com/",
+                    "Cookie" to "cf_clearance=link_cookie",
+                    "X-Stream-Token" to "stream_tok"
+                )
+            )
+        )
+        val rawSubtitles = listOf(
+            SubtitleFile(
+                lang = "Türkçe",
+                url = "https://subs.example.com/tr.srt?token=abc",
+                headers = mapOf(
+                    "referer" to "https://sub-origin.example.com/",
+                    "Authorization" to "Bearer sub_auth"
+                )
+            ),
+            SubtitleFile(
+                lang = "İngilizce",
+                url = "https://subs.example.com/en.ass"
+            ),
+            SubtitleFile(
+                lang = "Almanca",
+                url = "https://subs.example.com/de.sub"
+            ),
+            SubtitleFile(
+                lang = "Fransızca",
+                url = "https://subs.example.com/fr.sup"
+            )
+        )
+
+        val (mappedLinks, mappedSubs) = CloudStreamLinkMapper.mapLinksAndSubtitles(
+            providerId = "SubTestProvider",
+            providerName = "SubTestProvider",
+            rawLinks = rawLinks,
+            rawSubtitles = rawSubtitles
+        )
+
+        assertEquals(1, mappedLinks.size)
+        assertEquals(4, mappedSubs.size)
+
+        val srtTrack = mappedSubs[0]
+        assertTrue(srtTrack.isSupported)
+        assertEquals("application/x-subrip", srtTrack.mimeType)
+        assertEquals("https://sub-origin.example.com/", srtTrack.referer)
+        assertEquals("cf_clearance=link_cookie", srtTrack.cookies)
+        assertEquals("Bearer sub_auth", srtTrack.headers["Authorization"])
+        assertEquals("stream_tok", srtTrack.headers["X-Stream-Token"])
+
+        val assTrack = mappedSubs[1]
+        assertTrue(assTrack.isSupported)
+        assertEquals("text/x-ssa", assTrack.mimeType)
+        assertEquals("https://player.example.com/", assTrack.referer)
+        assertEquals("cf_clearance=link_cookie", assTrack.cookies)
+
+        val subTrack = mappedSubs[2]
+        assertFalse(subTrack.isSupported)
+        assertTrue(subTrack.unsupportedReason?.contains("SUB") == true)
+
+        val supTrack = mappedSubs[3]
+        assertFalse(supTrack.isSupported)
+        assertTrue(supTrack.unsupportedReason?.contains("SUP") == true)
+    }
 }

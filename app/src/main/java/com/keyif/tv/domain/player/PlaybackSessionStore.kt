@@ -1,5 +1,6 @@
 package com.keyif.tv.domain.player
 
+import com.keyif.tv.cloudstream.ProviderSearchResult
 import com.keyif.tv.cloudstream.ResolvedCloudStreamLink
 import com.keyif.tv.domain.model.MediaType
 import java.util.UUID
@@ -13,7 +14,8 @@ data class ResolvedPlaybackSession(
     val providerName: String,
     val loadedTitle: String,
     val links: List<ResolvedCloudStreamLink>,
-    val activeLinkIndex: Int = 0
+    val activeLinkIndex: Int = 0,
+    val providerCandidates: List<ProviderSearchResult> = emptyList()
 ) {
     val activeLink: ResolvedCloudStreamLink?
         get() = links.getOrNull(activeLinkIndex) ?: links.firstOrNull()
@@ -41,7 +43,8 @@ class PlaybackSessionStore(
         providerName: String,
         loadedTitle: String,
         links: List<ResolvedCloudStreamLink>,
-        selectedIndex: Int = 0
+        selectedIndex: Int = 0,
+        providerCandidates: List<ProviderSearchResult> = emptyList()
     ): ResolvedPlaybackSession {
         require(links.isNotEmpty()) { "Oturum oluşturmak için en az bir bağlantı gereklidir" }
         val sessionId = UUID.randomUUID().toString()
@@ -55,7 +58,8 @@ class PlaybackSessionStore(
             providerName = providerName,
             loadedTitle = loadedTitle,
             links = links.toList(),
-            activeLinkIndex = safeIdx
+            activeLinkIndex = safeIdx,
+            providerCandidates = providerCandidates.toList()
         )
         sessions[sessionId] = session
         return session
@@ -73,6 +77,27 @@ class PlaybackSessionStore(
         if (existing.links.isEmpty()) return existing
         val safeIdx = index.coerceIn(0, existing.links.lastIndex)
         val updated = existing.copy(activeLinkIndex = safeIdx)
+        sessions[sessionId] = updated
+        return updated
+    }
+
+    @Synchronized
+    fun updateSessionLinks(
+        sessionId: String,
+        providerName: String,
+        loadedTitle: String,
+        links: List<ResolvedCloudStreamLink>,
+        selectedIndex: Int = 0
+    ): ResolvedPlaybackSession? {
+        val existing = sessions[sessionId] ?: return null
+        if (links.isEmpty()) return existing
+        val safeIdx = selectedIndex.coerceIn(0, links.lastIndex)
+        val updated = existing.copy(
+            providerName = providerName,
+            loadedTitle = loadedTitle,
+            links = links.toList(),
+            activeLinkIndex = safeIdx
+        )
         sessions[sessionId] = updated
         return updated
     }

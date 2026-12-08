@@ -56,12 +56,16 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
+import com.keyif.tv.cloudstream.ProviderSearchResult
 import com.keyif.tv.cloudstream.ResolvedCloudStreamLink
 import com.keyif.tv.domain.model.EmbedPlayerSource
 import com.keyif.tv.domain.model.EpisodeWatchHistory
 import com.keyif.tv.domain.model.TvEpisodeItem
 import com.keyif.tv.domain.model.TvSeasonSummary
 import com.keyif.tv.domain.model.formatWatchMinuteLabel
+import com.keyif.tv.domain.player.PlayerAudioTrack
+import com.keyif.tv.domain.player.PlayerSubtitleTrack
+import com.keyif.tv.domain.player.PlayerTrackState
 import com.keyif.tv.ui.components.KeyifTvButton
 import com.keyif.tv.ui.components.KeyifTvCard
 import com.keyif.tv.ui.components.KeyifTvFilterChip
@@ -73,7 +77,10 @@ import com.keyif.tv.ui.theme.TvOverscan
 enum class PlayerTopRightMenu {
     NONE,
     SOURCES,
-    EPISODES
+    EPISODES,
+    SUBTITLES,
+    AUDIO,
+    SYNC
 }
 
 @Composable
@@ -87,6 +94,16 @@ fun PlayerTopRightMenuHost(
     selectedCloudStreamIndex: Int = -1,
     usingCloudStreamSource: Boolean = false,
     onSelectCloudStreamLink: (Int) -> Unit = {},
+    providerCandidates: List<ProviderSearchResult> = emptyList(),
+    resolvingCandidateKey: String? = null,
+    candidateResolutionError: String? = null,
+    onSelectProviderCandidate: (ProviderSearchResult) -> Unit = {},
+    trackState: PlayerTrackState = PlayerTrackState(),
+    onSelectAudioTrack: (PlayerAudioTrack) -> Unit = {},
+    onSelectSubtitleTrack: (PlayerSubtitleTrack) -> Unit = {},
+    onDisableSubtitles: () -> Unit = {},
+    onAdjustSubtitleOffset: (Long) -> Unit = {},
+    onResetSubtitleOffset: () -> Unit = {},
     seasons: List<TvSeasonSummary>,
     drawerSeasonNumber: Int,
     onSelectSeason: (Int) -> Unit,
@@ -122,8 +139,16 @@ fun PlayerTopRightMenuHost(
         )
 
         val cardShape = RoundedCornerShape(16.dp)
-        val maxCardWidth = if (activeMenu == PlayerTopRightMenu.SOURCES) 420.dp else 520.dp
-        val maxCardHeight = if (activeMenu == PlayerTopRightMenu.SOURCES) 520.dp else 560.dp
+        val maxCardWidth = when (activeMenu) {
+            PlayerTopRightMenu.EPISODES -> 520.dp
+            PlayerTopRightMenu.SOURCES -> 440.dp
+            else -> 420.dp
+        }
+        val maxCardHeight = when (activeMenu) {
+            PlayerTopRightMenu.EPISODES -> 560.dp
+            PlayerTopRightMenu.SOURCES -> 540.dp
+            else -> 500.dp
+        }
 
         Column(
             modifier = Modifier
@@ -155,6 +180,10 @@ fun PlayerTopRightMenuHost(
                         selectedCloudStreamIndex = selectedCloudStreamIndex,
                         usingCloudStreamSource = usingCloudStreamSource,
                         onSelectCloudStreamLink = onSelectCloudStreamLink,
+                        providerCandidates = providerCandidates,
+                        resolvingCandidateKey = resolvingCandidateKey,
+                        candidateResolutionError = candidateResolutionError,
+                        onSelectProviderCandidate = onSelectProviderCandidate,
                         closeFocusRequester = closeFocusRequester,
                         onSelectSource = onSelectSource,
                         onDismiss = onDismiss
@@ -178,6 +207,32 @@ fun PlayerTopRightMenuHost(
                         onDismiss = onDismiss
                     )
                 }
+                PlayerTopRightMenu.SUBTITLES -> {
+                    SubtitlesFloatingCardContent(
+                        trackState = trackState,
+                        closeFocusRequester = closeFocusRequester,
+                        onSelectSubtitle = onSelectSubtitleTrack,
+                        onDisableSubtitles = onDisableSubtitles,
+                        onDismiss = onDismiss
+                    )
+                }
+                PlayerTopRightMenu.AUDIO -> {
+                    AudioFloatingCardContent(
+                        trackState = trackState,
+                        closeFocusRequester = closeFocusRequester,
+                        onSelectAudio = onSelectAudioTrack,
+                        onDismiss = onDismiss
+                    )
+                }
+                PlayerTopRightMenu.SYNC -> {
+                    SyncFloatingCardContent(
+                        trackState = trackState,
+                        closeFocusRequester = closeFocusRequester,
+                        onAdjustOffset = onAdjustSubtitleOffset,
+                        onResetOffset = onResetSubtitleOffset,
+                        onDismiss = onDismiss
+                    )
+                }
                 PlayerTopRightMenu.NONE -> Unit
             }
         }
@@ -193,6 +248,10 @@ private fun SourcesFloatingCardContent(
     selectedCloudStreamIndex: Int,
     usingCloudStreamSource: Boolean,
     onSelectCloudStreamLink: (Int) -> Unit,
+    providerCandidates: List<ProviderSearchResult>,
+    resolvingCandidateKey: String?,
+    candidateResolutionError: String?,
+    onSelectProviderCandidate: (ProviderSearchResult) -> Unit,
     closeFocusRequester: FocusRequester,
     onSelectSource: (Int) -> Unit,
     onDismiss: () -> Unit
@@ -248,6 +307,23 @@ private fun SourcesFloatingCardContent(
         }
     }
 
+    if (candidateResolutionError != null) {
+        Text(
+            text = candidateResolutionError,
+            style = MaterialTheme.typography.labelMedium,
+            color = KeyifTvColors.CrimsonAlert,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(KeyifTvColors.CrimsonAlert.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+                .border(1.dp, KeyifTvColors.CrimsonAlert.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .testTag("player_candidate_resolution_error")
+        )
+    }
+
+    val activeProviderIds = cloudStreamLinks.map { it.providerId }.toSet()
+    val otherCandidates = providerCandidates.filter { it.providerId !in activeProviderIds }
+
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()
@@ -293,6 +369,7 @@ private fun SourcesFloatingCardContent(
                             Text(
                                 text = listOfNotNull(
                                     link.streamTypeName,
+                                    link.language.takeIf { it.isNotBlank() },
                                     link.subtitles.takeIf { it.isNotEmpty() }?.let { "${it.size} altyazı" },
                                     link.drmConfig?.let { "DRM" }
                                 ).joinToString(" · "),
@@ -312,6 +389,69 @@ private fun SourcesFloatingCardContent(
                     }
                 }
             }
+        }
+
+        if (otherCandidates.isNotEmpty()) {
+            item(key = "cs_candidates_header") {
+                Text(
+                    text = "Diğer CloudStream Sağlayıcı Adayları",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = KeyifTvColors.PrimaryAmber,
+                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                )
+            }
+            itemsIndexed(otherCandidates, key = { idx, cand -> "cand_${idx}_${cand.stableKey}" }) { idx, cand ->
+                val isResolving = resolvingCandidateKey == cand.stableKey
+                KeyifTvOutlinedButton(
+                    onClick = { if (resolvingCandidateKey == null) onSelectProviderCandidate(cand) },
+                    enabled = resolvingCandidateKey == null || isResolving,
+                    borderColor = KeyifTvColors.HairlineBorder,
+                    focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("player_cs_candidate_$idx")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "${cand.providerName} · ${cand.title}",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = listOfNotNull(
+                                    cand.providerLang.takeIf { it.isNotBlank() }?.uppercase(),
+                                    cand.year?.toString(),
+                                    cand.matchReason.takeIf { it.isNotBlank() }
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = KeyifTvColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = if (isResolving) "Çözümleniyor..." else "Yükle",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = KeyifTvColors.PrimaryAmber,
+                            modifier = Modifier.padding(start = 8.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (cloudStreamLinks.isNotEmpty() || otherCandidates.isNotEmpty()) {
             item(key = "builtin_header") {
                 Text(
                     text = "KeyifTV Yerleşik Kaynakları",

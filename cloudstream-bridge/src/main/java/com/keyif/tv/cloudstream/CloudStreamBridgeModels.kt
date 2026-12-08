@@ -215,7 +215,12 @@ data class ResolvedSubtitleTrack(
     val url: String,
     val language: String,
     val label: String,
-    val mimeType: String
+    val mimeType: String,
+    val headers: Map<String, String> = emptyMap(),
+    val referer: String = "",
+    val cookies: String? = null,
+    val isSupported: Boolean = true,
+    val unsupportedReason: String? = null
 )
 
 data class ResolvedDrmInfo(

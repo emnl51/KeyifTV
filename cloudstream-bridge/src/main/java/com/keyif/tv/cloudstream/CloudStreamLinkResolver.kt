@@ -20,30 +20,127 @@ import kotlinx.coroutines.withTimeout
 
 object CloudStreamLinkMapper {
 
+    private data class SubtitleFormatSpec(
+        val mimeType: String,
+        val isSupported: Boolean,
+        val unsupportedReason: String? = null
+    )
+
+    private fun detectSubtitleFormat(url: String): SubtitleFormatSpec {
+        val cleanPath = url.substringBefore('#').substringBefore('?').trim().lowercase(Locale.ROOT)
+        val ext = cleanPath.substringAfterLast('/', "").substringAfterLast('.', "")
+        return when (ext) {
+            "vtt", "webvtt" -> SubtitleFormatSpec("text/vtt", isSupported = true)
+            "srt" -> SubtitleFormatSpec("application/x-subrip", isSupported = true)
+            "ass", "ssa" -> SubtitleFormatSpec("text/x-ssa", isSupported = true)
+            "ttml", "dfxp", "xml" -> SubtitleFormatSpec("application/ttml+xml", isSupported = true)
+            "sub", "idx", "sup", "smi", "sami", "rt", "sbv", "usf" -> SubtitleFormatSpec(
+                mimeType = "application/octet-stream",
+                isSupported = false,
+                unsupportedReason = "Desteklenmeyen altyazı formatı (.${ext.uppercase(Locale.ROOT)})"
+            )
+            else -> {
+                val fullLower = url.lowercase(Locale.ROOT)
+                when {
+                    Regex("([?&=./])(sub|idx|sup|smi|sami)([&#=]|$)").containsMatchIn(fullLower) -> {
+                        val matched = Regex("([?&=./])(sub|idx|sup|smi|sami)([&#=]|$)").find(fullLower)?.groupValues?.getOrNull(2).orEmpty()
+                        SubtitleFormatSpec(
+                            mimeType = "application/octet-stream",
+                            isSupported = false,
+                            unsupportedReason = "Desteklenmeyen altyazı formatı (.${matched.uppercase(Locale.ROOT)})"
+                        )
+                    }
+                    Regex("([?&=./])srt([&#=]|$)").containsMatchIn(fullLower) ->
+                        SubtitleFormatSpec("application/x-subrip", isSupported = true)
+                    Regex("([?&=./])(ass|ssa)([&#=]|$)").containsMatchIn(fullLower) ->
+                        SubtitleFormatSpec("text/x-ssa", isSupported = true)
+                    Regex("([?&=./])(ttml|dfxp)([&#=]|$)").containsMatchIn(fullLower) ->
+                        SubtitleFormatSpec("application/ttml+xml", isSupported = true)
+                    else -> SubtitleFormatSpec("text/vtt", isSupported = true)
+                }
+            }
+        }
+    }
+
+    private fun mergeHeadersCaseInsensitive(
+        baseHeaders: Map<String, String>,
+        overrideHeaders: Map<String, String>,
+        fallbackReferer: String,
+        fallbackCookies: String?
+    ): Triple<Map<String, String>, String, String?> {
+        val merged = linkedMapOf<String, String>()
+        fun putCaseInsensitive(key: String, value: String) {
+            if (key.isBlank() || value.isBlank()) return
+            val existingKey = merged.keys.firstOrNull { it.equals(key, ignoreCase = true) }
+            if (existingKey != null && existingKey != key) {
+                merged.remove(existingKey)
+            }
+            merged[key] = value
+        }
+
+        baseHeaders.forEach { (k, v) -> putCaseInsensitive(k.trim(), v.trim()) }
+        overrideHeaders.forEach { (k, v) -> putCaseInsensitive(k.trim(), v.trim()) }
+
+        val resolvedReferer = merged.entries
+            .firstOrNull { it.key.equals("referer", ignoreCase = true) }
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+            ?: fallbackReferer.trim()
+        if (resolvedReferer.isNotBlank() && merged.keys.none { it.equals("referer", ignoreCase = true) }) {
+            merged["Referer"] = resolvedReferer
+        }
+
+        val resolvedCookies = merged.entries
+            .firstOrNull { it.key.equals("cookie", ignoreCase = true) }
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+            ?: fallbackCookies?.trim()?.takeIf { it.isNotEmpty() }
+        if (!resolvedCookies.isNullOrBlank() && merged.keys.none { it.equals("cookie", ignoreCase = true) }) {
+            merged["Cookie"] = resolvedCookies
+        }
+
+        return Triple(merged.toMap(), resolvedReferer, resolvedCookies)
+    }
+
+    private fun mapSubtitlesWithContext(
+        rawSubtitles: List<SubtitleFile>,
+        inheritedHeaders: Map<String, String>,
+        inheritedReferer: String,
+        inheritedCookies: String?
+    ): List<ResolvedSubtitleTrack> {
+        return rawSubtitles
+            .filter { CloudStreamRuntimeHost.isSupportedMediaOrWebUrl(it.url) }
+            .distinctBy { it.url.trim() }
+            .map { sub ->
+                val urlClean = sub.url.trim()
+                val formatSpec = detectSubtitleFormat(urlClean)
+                val (mergedHeaders, resolvedReferer, resolvedCookies) = mergeHeadersCaseInsensitive(
+                    baseHeaders = inheritedHeaders,
+                    overrideHeaders = sub.headers.orEmpty(),
+                    fallbackReferer = inheritedReferer,
+                    fallbackCookies = inheritedCookies
+                )
+                val cleanLang = sub.lang.trim()
+                ResolvedSubtitleTrack(
+                    url = urlClean,
+                    language = cleanLang.ifBlank { "und" },
+                    label = cleanLang.ifBlank { "Altyazı" },
+                    mimeType = formatSpec.mimeType,
+                    headers = mergedHeaders,
+                    referer = resolvedReferer,
+                    cookies = resolvedCookies,
+                    isSupported = formatSpec.isSupported,
+                    unsupportedReason = formatSpec.unsupportedReason
+                )
+            }
+    }
+
     fun mapLinksAndSubtitles(
         providerId: String,
         providerName: String,
         rawLinks: List<ExtractorLink>,
         rawSubtitles: List<SubtitleFile>
     ): Pair<List<ResolvedCloudStreamLink>, List<ResolvedSubtitleTrack>> {
-        val mappedSubtitles = rawSubtitles
-            .filter { CloudStreamRuntimeHost.isSupportedMediaOrWebUrl(it.url) }
-            .distinctBy { it.url.trim() }
-            .map { sub ->
-                val urlClean = sub.url.trim()
-                val mime = when {
-                    urlClean.contains(".srt", ignoreCase = true) -> "application/x-subrip"
-                    urlClean.contains(".ass", ignoreCase = true) || urlClean.contains(".ssa", ignoreCase = true) -> "text/x-ssa"
-                    else -> "text/vtt"
-                }
-                ResolvedSubtitleTrack(
-                    url = urlClean,
-                    language = sub.lang.trim().ifBlank { "und" },
-                    label = sub.lang.trim().ifBlank { "Altyazı" },
-                    mimeType = mime
-                )
-            }
-
         val mappedLinks = rawLinks
             .filter { link ->
                 link.type != ExtractorLinkType.TORRENT &&
@@ -92,6 +189,12 @@ object CloudStreamLinkMapper {
 
                 val displaySource = link.source.ifBlank { providerName }
                 val displayName = link.name.ifBlank { displaySource }
+                val linkSubtitles = mapSubtitlesWithContext(
+                    rawSubtitles = rawSubtitles,
+                    inheritedHeaders = link.headers,
+                    inheritedReferer = link.referer,
+                    inheritedCookies = cookieHeader
+                )
 
                 ResolvedCloudStreamLink(
                     id = "${providerId}_${idx}_${link.url.hashCode()}",
@@ -108,7 +211,7 @@ object CloudStreamLinkMapper {
                     language = "",
                     streamTypeName = streamTypeName,
                     isDirectStream = isDirect,
-                    subtitles = mappedSubtitles,
+                    subtitles = linkSubtitles,
                     drmConfig = drmInfo
                 )
             }
@@ -117,6 +220,14 @@ object CloudStreamLinkMapper {
                     .thenByDescending { it.quality }
                     .thenBy { it.sourceName.lowercase(Locale.ROOT) }
             )
+
+        val primaryLink = mappedLinks.firstOrNull()
+        val mappedSubtitles = primaryLink?.subtitles ?: mapSubtitlesWithContext(
+            rawSubtitles = rawSubtitles,
+            inheritedHeaders = emptyMap(),
+            inheritedReferer = "",
+            inheritedCookies = null
+        )
 
         return mappedLinks to mappedSubtitles
     }

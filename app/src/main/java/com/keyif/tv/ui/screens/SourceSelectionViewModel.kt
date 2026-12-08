@@ -217,6 +217,9 @@ class SourceSelectionViewModel(
     fun createPlaybackSessionForLink(linkIndex: Int): String? {
         val loaded = _uiState.value.linkResolution as? LinkResolutionUiState.Loaded ?: return null
         if (loaded.result.links.isEmpty()) return null
+        val candidates = _uiState.value.providerRows
+            .flatMap { it.results }
+            .distinctBy { it.stableKey }
         val session = playbackSessionStore.createSession(
             mediaId = mediaId,
             mediaType = mediaType,
@@ -225,7 +228,8 @@ class SourceSelectionViewModel(
             providerName = loaded.candidate.providerName,
             loadedTitle = loaded.result.loadedTitle,
             links = loaded.result.links,
-            selectedIndex = linkIndex
+            selectedIndex = linkIndex,
+            providerCandidates = candidates
         )
         return session.sessionId
     }

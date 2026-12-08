@@ -79,6 +79,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import com.keyif.tv.cloudstream.CloudStreamLinkResolver
+import com.keyif.tv.cloudstream.ProviderSearchResult
 import com.keyif.tv.data.repository.KeyifTvEngineSnapshot
 import com.keyif.tv.data.repository.KeyifTvRepository
 import com.keyif.tv.domain.model.MediaFullDetail
@@ -88,6 +90,9 @@ import com.keyif.tv.domain.model.TvSeasonSummary
 import com.keyif.tv.domain.model.formatWatchMinuteLabel
 import com.keyif.tv.domain.player.EmbedPlayerCatalog
 import com.keyif.tv.domain.player.PlaybackSessionStore
+import com.keyif.tv.domain.player.PlayerAutoHidePolicy
+import com.keyif.tv.domain.player.PlayerTrackState
+import com.keyif.tv.domain.player.ResolvedPlaybackSession
 import com.keyif.tv.ui.components.KeyifTvButton
 import com.keyif.tv.ui.components.KeyifTvOutlinedButton
 import com.keyif.tv.ui.components.KeyifTvPlaySymbol
@@ -101,6 +106,15 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private data class PlaybackSourceBackup(
+    val cloudSession: ResolvedPlaybackSession?,
+    val usingCloudStreamLink: Boolean,
+    val selectedCloudLinkIndex: Int,
+    val selectedSourceIndex: Int,
+    val forceWebViewFallback: Boolean,
+    val resumePositionMs: Long
+)
 
 private val ALLOWED_TOP_LEVEL_HOSTS = setOf(
     "vidlink.pro",
@@ -186,6 +200,7 @@ fun TvPlayerScreen(
     initialSessionId: String = "",
     initialSourceIndex: Int = 0,
     playbackSessionStore: PlaybackSessionStore? = null,
+    linkResolver: CloudStreamLinkResolver? = null,
     snapshot: KeyifTvEngineSnapshot,
     repository: KeyifTvRepository,
     onBack: () -> Unit
@@ -231,37 +246,43 @@ fun TvPlayerScreen(
     var activeEpisode by remember(defaultTvEpisode) { mutableIntStateOf(defaultTvEpisode.second) }
     var isTrailerMode by remember(initialTrailerKey) { mutableStateOf(initialTrailerKey.isNotBlank()) }
     var selectedSourceIndex by remember(initialSourceIndex) { mutableIntStateOf(initialSourceIndex.coerceAtLeast(0)) }
-    var usingCloudStreamLink by remember(initialSessionId, cloudSession) {
+    var usingCloudStreamLink by remember(initialSessionId) {
         mutableStateOf(cloudSession?.links?.isNotEmpty() == true)
     }
-    var selectedCloudLinkIndex by remember(initialSessionId, cloudSession) {
+    var selectedCloudLinkIndex by remember(initialSessionId) {
         mutableIntStateOf(cloudSession?.activeLinkIndex ?: 0)
     }
     var reloadNonce by remember { mutableIntStateOf(0) }
-    var forceWebViewFallback by remember(initialSessionId, selectedCloudLinkIndex, usingCloudStreamLink, reloadNonce) {
-        mutableStateOf(false)
-    }
+    var forceWebViewFallback by remember(initialSessionId) { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var isPageLoading by remember { mutableStateOf(true) }
     var isMedia3Buffering by remember { mutableStateOf(false) }
     var playerErrorMessage by remember { mutableStateOf<String?>(null) }
+    var rollbackNoticeMessage by remember { mutableStateOf<String?>(null) }
     var lastInteractionTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var elapsedWatchSec by remember(activeSeason, activeEpisode, isTrailerMode) { mutableLongStateOf(0L) }
-    var media3PositionMs by remember(activeSeason, activeEpisode, isTrailerMode, usingCloudStreamLink) {
-        mutableLongStateOf(0L)
+    var media3PositionMs by remember(activeSeason, activeEpisode, isTrailerMode) { mutableLongStateOf(0L) }
+    var media3DurationMs by remember(activeSeason, activeEpisode, isTrailerMode) { mutableLongStateOf(0L) }
+    var lastMedia3SaveAtMs by remember(activeSeason, activeEpisode, isTrailerMode) { mutableLongStateOf(0L) }
+    var switchResumePositionMs by remember(activeSeason, activeEpisode, isTrailerMode) {
+        mutableStateOf<Long?>(null)
     }
-    var media3DurationMs by remember(activeSeason, activeEpisode, isTrailerMode, usingCloudStreamLink) {
-        mutableLongStateOf(0L)
+    var pendingSwitchBackup by remember(activeSeason, activeEpisode, isTrailerMode) {
+        mutableStateOf<PlaybackSourceBackup?>(null)
     }
-    var lastMedia3SaveAtMs by remember(activeSeason, activeEpisode, isTrailerMode, usingCloudStreamLink) {
-        mutableLongStateOf(0L)
+    var media3Controller by remember { mutableStateOf<Media3PlayerController?>(null) }
+    var trackState by remember(activeSeason, activeEpisode, isTrailerMode) {
+        mutableStateOf(PlayerTrackState())
     }
+    var resolvingCandidateKey by remember { mutableStateOf<String?>(null) }
+    var candidateResolutionError by remember { mutableStateOf<String?>(null) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var webViewGeneration by remember { mutableIntStateOf(0) }
 
-    // Top-right Floating Menus State (Sources & TV Season/Episode Picker)
+    // Top-right Floating Menus State
     var activeTopRightMenu by remember { mutableStateOf(PlayerTopRightMenu.NONE) }
     var lastOpenedMenu by remember { mutableStateOf(PlayerTopRightMenu.NONE) }
+    var lastOpenedMenuOrigin by remember { mutableStateOf<FocusRequester?>(null) }
     var seasons by remember(mediaKey) { mutableStateOf<List<TvSeasonSummary>>(emptyList()) }
     var drawerSeasonNumber by remember(defaultTvEpisode) { mutableIntStateOf(defaultTvEpisode.first.coerceAtLeast(1)) }
     var drawerEpisodes by remember(mediaKey) { mutableStateOf<List<TvEpisodeItem>>(emptyList()) }
@@ -335,14 +356,16 @@ fun TvPlayerScreen(
     }
 
     val mediaTitle = loadedDetail?.media?.title ?: entry?.media?.title.orEmpty()
+    val effectiveResumeMs = switchResumePositionMs ?: resumeBaseMs
+    val minimumSeekMs = if (switchResumePositionMs != null) 1_000L else 15_000L
     val embedSources = remember(
         mediaId,
         mediaType,
         activeSeason,
         activeEpisode,
-        resumeBaseMs
+        effectiveResumeMs
     ) {
-        val startAtSec = (resumeBaseMs / 1000L).toInt()
+        val startAtSec = (effectiveResumeMs / 1000L).toInt()
         if (mediaType == MediaType.TV) {
             EmbedPlayerCatalog.getTvShowPlayers(
                 id = mediaId,
@@ -394,6 +417,11 @@ fun TvPlayerScreen(
     val exitButtonFocus = remember { FocusRequester() }
     val sourcesButtonFocus = remember { FocusRequester() }
     val episodesButtonFocus = remember { FocusRequester() }
+    val playPauseFocusRequester = remember { FocusRequester() }
+    val subtitlesButtonFocus = remember { FocusRequester() }
+    val audioButtonFocus = remember { FocusRequester() }
+    val syncButtonFocus = remember { FocusRequester() }
+    val bottomSourcesButtonFocus = remember { FocusRequester() }
     val errorRetryFocus = remember { FocusRequester() }
     val fullscreenContainer = remember { FrameLayout(context) }
     var activeCustomViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
@@ -414,6 +442,7 @@ fun TvPlayerScreen(
                 onShowCustomView = { view, callback ->
                     if (view == null) return@createConfiguredWebView
                     isPlayerPlaybackReady = true
+                    pendingSwitchBackup = null
                     isPageLoading = false
                     runCatching { activeCustomViewCallback?.onCustomViewHidden() }
                     activeCustomViewCallback = callback
@@ -478,6 +507,7 @@ fun TvPlayerScreen(
                     return
                 }
                 isPlayerPlaybackReady = true
+                pendingSwitchBackup = null
                 val gen = ++pageFinishGeneration
                 val delays = longArrayOf(0L, 400L, 1_200L, 2_500L)
                 for (delayMs in delays) {
@@ -689,6 +719,7 @@ fun TvPlayerScreen(
                 webView.evaluateJavascript(PLAYER_READINESS_CHECK_JS) { result ->
                     if (result == "\"1\"" || result == "1") {
                         isPlayerPlaybackReady = true
+                        pendingSwitchBackup = null
                         isPageLoading = false
                     }
                 }
@@ -738,7 +769,7 @@ fun TvPlayerScreen(
             media3PositionMs.coerceAtMost(media3DurationMs) to media3DurationMs
         } else {
             val dur = estimatedDurationMs
-            val pos = (resumeBaseMs + elapsedWatchSec * 1000L).coerceAtMost(dur)
+            val pos = (effectiveResumeMs + elapsedWatchSec * 1000L).coerceAtMost(dur)
             pos to dur
         }
     }
@@ -807,11 +838,64 @@ fun TvPlayerScreen(
         }
     }
 
-    val activeErrorMessage = webViewInitError ?: playerErrorMessage
+    val rawErrorMessage = webViewInitError ?: playerErrorMessage
 
-    LaunchedEffect(controlsVisible, activeTopRightMenu, lastInteractionTick, activeErrorMessage) {
-        if (controlsVisible && activeTopRightMenu == PlayerTopRightMenu.NONE && activeErrorMessage == null) {
-            delay(6_000L)
+    val triggerRollbackIfPending: (String) -> Boolean = { errorMsg ->
+        val backup = pendingSwitchBackup
+        if (backup != null && !isPlayerPlaybackReady) {
+            pendingSwitchBackup = null
+            cloudSession = backup.cloudSession
+            if (backup.cloudSession != null && initialSessionId.isNotBlank()) {
+                playbackSessionStore?.updateSessionLinks(
+                    sessionId = initialSessionId,
+                    providerName = backup.cloudSession.providerName,
+                    loadedTitle = backup.cloudSession.loadedTitle,
+                    links = backup.cloudSession.links,
+                    selectedIndex = backup.selectedCloudLinkIndex
+                )
+            }
+            usingCloudStreamLink = backup.usingCloudStreamLink
+            selectedCloudLinkIndex = backup.selectedCloudLinkIndex
+            selectedSourceIndex = backup.selectedSourceIndex
+            switchResumePositionMs = backup.resumePositionMs
+            trackState = PlayerTrackState()
+            forceWebViewFallback = backup.forceWebViewFallback
+            reloadNonce += 1
+            playerErrorMessage = null
+            rollbackNoticeMessage = "Yeni kaynak yüklenemedi ($errorMsg). Önceki çalışan kaynağa dönüldü."
+            controlsVisible = true
+            lastInteractionTick = System.currentTimeMillis()
+            true
+        } else {
+            false
+        }
+    }
+
+    LaunchedEffect(rawErrorMessage, pendingSwitchBackup, isPlayerPlaybackReady) {
+        if (rawErrorMessage != null) {
+            triggerRollbackIfPending(rawErrorMessage)
+        }
+    }
+
+    LaunchedEffect(rollbackNoticeMessage) {
+        if (rollbackNoticeMessage != null) {
+            delay(5_000L)
+            rollbackNoticeMessage = null
+        }
+    }
+
+    val activeErrorMessage = webViewInitError ?: playerErrorMessage
+    val isCurrentlyPlaying = if (isMedia3Active) trackState.isPlaying else true
+    val shouldAutoHide = PlayerAutoHidePolicy.shouldScheduleAutoHide(
+        controlsVisible = controlsVisible,
+        activeMenuOpen = activeTopRightMenu != PlayerTopRightMenu.NONE,
+        hasError = activeErrorMessage != null,
+        isPlaying = isCurrentlyPlaying
+    )
+
+    LaunchedEffect(shouldAutoHide, lastInteractionTick) {
+        if (shouldAutoHide) {
+            delay(PlayerAutoHidePolicy.AUTO_HIDE_DELAY_MS)
             controlsVisible = false
         }
     }
@@ -820,22 +904,145 @@ fun TvPlayerScreen(
         if (activeTopRightMenu != PlayerTopRightMenu.NONE) {
             lastOpenedMenu = activeTopRightMenu
         } else if (activeErrorMessage == null && controlsVisible && lastOpenedMenu != PlayerTopRightMenu.NONE) {
-            val targetFocus = when (lastOpenedMenu) {
+            val targetFocus = lastOpenedMenuOrigin ?: when (lastOpenedMenu) {
                 PlayerTopRightMenu.SOURCES -> sourcesButtonFocus
                 PlayerTopRightMenu.EPISODES -> episodesButtonFocus
+                PlayerTopRightMenu.SUBTITLES -> subtitlesButtonFocus
+                PlayerTopRightMenu.AUDIO -> audioButtonFocus
+                PlayerTopRightMenu.SYNC -> syncButtonFocus
                 PlayerTopRightMenu.NONE -> exitButtonFocus
             }
             lastOpenedMenu = PlayerTopRightMenu.NONE
+            lastOpenedMenuOrigin = null
             runCatching { targetFocus.requestFocus() }
         }
     }
 
-    LaunchedEffect(controlsVisible, activeErrorMessage) {
+    LaunchedEffect(controlsVisible, activeErrorMessage, isMedia3Active) {
         if (activeTopRightMenu != PlayerTopRightMenu.NONE) return@LaunchedEffect
         if (activeErrorMessage != null) {
             runCatching { errorRetryFocus.requestFocus() }
         } else if (controlsVisible && lastOpenedMenu == PlayerTopRightMenu.NONE) {
-            runCatching { exitButtonFocus.requestFocus() }
+            val initialFocus = when {
+                isMedia3Active -> playPauseFocusRequester
+                !isTrailerMode -> bottomSourcesButtonFocus
+                else -> exitButtonFocus
+            }
+            runCatching { initialFocus.requestFocus() }
+        }
+    }
+
+    val captureLivePositionMs: () -> Long = {
+        if (isMedia3Active) {
+            media3Controller?.currentPositionMs()?.takeIf { it > 0L } ?: media3PositionMs
+        } else {
+            currentPlaybackPosAndDurMs().first
+        }.coerceAtLeast(0L)
+    }
+
+    val prepareBackupAndResetSync: (Long) -> PlaybackSourceBackup? = { livePos ->
+        val backup = pendingSwitchBackup ?: if (isPlayerPlaybackReady) {
+            PlaybackSourceBackup(
+                cloudSession = cloudSession,
+                usingCloudStreamLink = usingCloudStreamLink,
+                selectedCloudLinkIndex = safeCloudLinkIndex,
+                selectedSourceIndex = safeSourceIndex,
+                forceWebViewFallback = forceWebViewFallback,
+                resumePositionMs = livePos
+            )
+        } else {
+            null
+        }
+        media3Controller?.setSubtitleOffsetMs(0L)
+        trackState = PlayerTrackState()
+        switchResumePositionMs = livePos
+        rollbackNoticeMessage = null
+        candidateResolutionError = null
+        playerErrorMessage = null
+        backup
+    }
+
+    val switchToBuiltinSource: (Int) -> Unit = { idx ->
+        lastInteractionTick = System.currentTimeMillis()
+        val livePos = captureLivePositionMs()
+        pendingSwitchBackup = prepareBackupAndResetSync(livePos)
+        usingCloudStreamLink = false
+        selectedSourceIndex = idx
+        forceWebViewFallback = false
+        activeTopRightMenu = PlayerTopRightMenu.NONE
+    }
+
+    val switchToCloudStreamLink: (Int) -> Unit = { idx ->
+        lastInteractionTick = System.currentTimeMillis()
+        val livePos = captureLivePositionMs()
+        pendingSwitchBackup = prepareBackupAndResetSync(livePos)
+        selectedCloudLinkIndex = idx
+        usingCloudStreamLink = true
+        forceWebViewFallback = false
+        playbackSessionStore?.updateActiveLinkIndex(initialSessionId, idx)
+        activeTopRightMenu = PlayerTopRightMenu.NONE
+    }
+
+    val switchToProviderCandidate: (ProviderSearchResult) -> Unit = { candidate ->
+        lastInteractionTick = System.currentTimeMillis()
+        val resolver = linkResolver
+        if (resolver == null) {
+            candidateResolutionError = "Sağlayıcı çözümleyici bu oturumda kullanılabilir değil."
+        } else if (resolvingCandidateKey == null) {
+            resolvingCandidateKey = candidate.stableKey
+            candidateResolutionError = null
+            scope.launch {
+                val targetCandidate = if (mediaType == MediaType.TV && activeSeason > 0 && activeEpisode > 0) {
+                    candidate.copy(season = activeSeason, episode = activeEpisode)
+                } else {
+                    candidate
+                }
+                val result = resolver.resolveLinks(targetCandidate)
+                resolvingCandidateKey = null
+                result.onSuccess { resolved ->
+                    if (resolved.links.isEmpty()) {
+                        candidateResolutionError = "${candidate.providerName} için oynatılabilir akış bulunamadı."
+                        return@onSuccess
+                    }
+                    val livePos = captureLivePositionMs()
+                    val backup = prepareBackupAndResetSync(livePos)
+                    val updatedSession = if (initialSessionId.isNotBlank()) {
+                        playbackSessionStore?.updateSessionLinks(
+                            sessionId = initialSessionId,
+                            providerName = resolved.providerName,
+                            loadedTitle = resolved.loadedTitle,
+                            links = resolved.links,
+                            selectedIndex = 0
+                        )
+                    } else {
+                        null
+                    }
+                    cloudSession = updatedSession ?: (cloudSession?.copy(
+                        providerName = resolved.providerName,
+                        loadedTitle = resolved.loadedTitle,
+                        links = resolved.links,
+                        activeLinkIndex = 0
+                    ) ?: ResolvedPlaybackSession(
+                        sessionId = initialSessionId.ifBlank { "inline" },
+                        mediaId = mediaId,
+                        mediaType = mediaType,
+                        season = activeSeason,
+                        episode = activeEpisode,
+                        providerName = resolved.providerName,
+                        loadedTitle = resolved.loadedTitle,
+                        links = resolved.links,
+                        activeLinkIndex = 0,
+                        providerCandidates = listOf(candidate)
+                    ))
+                    pendingSwitchBackup = backup
+                    selectedCloudLinkIndex = 0
+                    usingCloudStreamLink = true
+                    forceWebViewFallback = false
+                    activeTopRightMenu = PlayerTopRightMenu.NONE
+                }.onFailure { err ->
+                    candidateResolutionError = err.message ?: "${candidate.providerName} çözümlenemedi."
+                }
+            }
         }
     }
 
@@ -925,6 +1132,55 @@ fun TvPlayerScreen(
                             false
                         }
                     }
+                    Key.MediaPlayPause, Key.Spacebar -> {
+                        if (activeErrorMessage == null && activeTopRightMenu == PlayerTopRightMenu.NONE) {
+                            if (!controlsVisible) controlsVisible = true
+                            if (isMedia3Active) {
+                                media3Controller?.togglePlayPause()
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                    Key.MediaFastForward -> {
+                        if (activeErrorMessage == null && activeTopRightMenu == PlayerTopRightMenu.NONE && isMedia3Active) {
+                            if (!controlsVisible) controlsVisible = true
+                            media3Controller?.seekBy(10_000L)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.MediaRewind -> {
+                        if (activeErrorMessage == null && activeTopRightMenu == PlayerTopRightMenu.NONE && isMedia3Active) {
+                            if (!controlsVisible) controlsVisible = true
+                            media3Controller?.seekBy(-10_000L)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.DirectionRight -> {
+                        if (!controlsVisible && activeErrorMessage == null && activeTopRightMenu == PlayerTopRightMenu.NONE) {
+                            controlsVisible = true
+                            if (isMedia3Active) media3Controller?.seekBy(10_000L)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.DirectionLeft -> {
+                        if (!controlsVisible && activeErrorMessage == null && activeTopRightMenu == PlayerTopRightMenu.NONE) {
+                            controlsVisible = true
+                            if (isMedia3Active) media3Controller?.seekBy(-10_000L)
+                            true
+                        } else {
+                            false
+                        }
+                    }
                     Key.MediaNext -> {
                         if (mediaType == MediaType.TV && !isTrailerMode) {
                             saveCurrentEpisodeIfStarted()
@@ -955,7 +1211,8 @@ fun TvPlayerScreen(
         if (directCloudLink != null) {
             Media3DirectPlayerHost(
                 link = directCloudLink,
-                resumePositionMs = resumeBaseMs,
+                resumePositionMs = effectiveResumeMs,
+                minimumSeekPositionMs = minimumSeekMs,
                 reloadNonce = reloadNonce,
                 onBufferingChanged = { buffering ->
                     isMedia3Buffering = buffering
@@ -964,6 +1221,7 @@ fun TvPlayerScreen(
                     isMedia3Buffering = false
                     isPageLoading = false
                     isPlayerPlaybackReady = true
+                    pendingSwitchBackup = null
                     playerErrorMessage = null
                 },
                 onProgressSample = { posMs, durMs ->
@@ -984,11 +1242,19 @@ fun TvPlayerScreen(
                         }
                     }
                 },
+                onTrackStateChanged = { updatedTracks ->
+                    trackState = updatedTracks
+                },
+                onControllerReady = { controller ->
+                    media3Controller = controller
+                },
                 onPlaybackError = { errorMsg ->
                     isMedia3Buffering = false
                     isPageLoading = false
-                    playerErrorMessage = errorMsg
-                    controlsVisible = true
+                    if (!triggerRollbackIfPending(errorMsg)) {
+                        playerErrorMessage = errorMsg
+                        controlsVisible = true
+                    }
                 },
                 modifier = Modifier.fillMaxSize()
             )
@@ -1094,11 +1360,9 @@ fun TvPlayerScreen(
                                 lastInteractionTick = System.currentTimeMillis()
                                 playerErrorMessage = null
                                 if (usingCloudStreamLink && safeCloudLinkIndex + 1 < cloudLinks.size) {
-                                    selectedCloudLinkIndex = safeCloudLinkIndex + 1
-                                    playbackSessionStore?.updateActiveLinkIndex(initialSessionId, selectedCloudLinkIndex)
+                                    switchToCloudStreamLink(safeCloudLinkIndex + 1)
                                 } else {
-                                    usingCloudStreamLink = false
-                                    selectedSourceIndex = (safeSourceIndex + 1) % embedSources.size
+                                    switchToBuiltinSource((safeSourceIndex + 1) % embedSources.size)
                                 }
                             },
                             borderColor = KeyifTvColors.PrimaryAmber,
@@ -1144,26 +1408,27 @@ fun TvPlayerScreen(
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
         ) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             0.0f to KeyifTvColors.Background.copy(alpha = 0.90f),
-                            0.28f to Color.Transparent,
-                            1.0f to Color.Transparent
+                            0.26f to Color.Transparent,
+                            0.68f to Color.Transparent,
+                            1.0f to KeyifTvColors.Background.copy(alpha = 0.94f)
                         )
                     )
                     .padding(
                         horizontal = TvOverscan.Horizontal,
                         vertical = TvOverscan.Vertical
-                    )
+                    ),
+                verticalArrangement = Arrangement.SpaceBetween
             ) {
                 // Top Overlay Bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .align(Alignment.TopStart)
                         .focusProperties {
                             canFocus = activeTopRightMenu == PlayerTopRightMenu.NONE
                         }
@@ -1202,8 +1467,8 @@ fun TvPlayerScreen(
                         }
                         val (livePosMs, _) = currentPlaybackPosAndDurMs()
                         val resumeInfo = when {
-                            resumeBaseMs >= 15_000L && elapsedWatchSec < 10L ->
-                                " · ${formatWatchMinuteLabel(resumeBaseMs)}'dan devam"
+                            effectiveResumeMs >= 15_000L && elapsedWatchSec < 10L ->
+                                " · ${formatWatchMinuteLabel(effectiveResumeMs)}'dan devam"
                             livePosMs >= 15_000L ->
                                 " · ${formatWatchMinuteLabel(livePosMs)}"
                             else -> ""
@@ -1211,7 +1476,7 @@ fun TvPlayerScreen(
                         val sourceSummary = if (isTrailerMode) {
                             "YouTube Resmi Oynatıcı · Gizlemek için Geri/Bekleyin"
                         } else {
-                            "$activeSourceTitle$resumeInfo · İzlenen: ${formatElapsedSeconds(elapsedWatchSec)} · Kontroller için Yukarı Tuş"
+                            "$activeSourceTitle$resumeInfo · İzlenen: ${formatElapsedSeconds(elapsedWatchSec)}"
                         }
                         Text(
                             text = sourceSummary,
@@ -1233,6 +1498,7 @@ fun TvPlayerScreen(
                             KeyifTvOutlinedButton(
                                 onClick = {
                                     lastInteractionTick = System.currentTimeMillis()
+                                    lastOpenedMenuOrigin = sourcesButtonFocus
                                     activeTopRightMenu = if (sourcesOpen) {
                                         PlayerTopRightMenu.NONE
                                     } else {
@@ -1265,6 +1531,7 @@ fun TvPlayerScreen(
                             KeyifTvOutlinedButton(
                                 onClick = {
                                     lastInteractionTick = System.currentTimeMillis()
+                                    lastOpenedMenuOrigin = episodesButtonFocus
                                     drawerSeasonNumber = activeSeason.coerceAtLeast(1)
                                     activeTopRightMenu = if (episodesOpen) {
                                         PlayerTopRightMenu.NONE
@@ -1298,6 +1565,7 @@ fun TvPlayerScreen(
                                 onClick = {
                                     lastInteractionTick = System.currentTimeMillis()
                                     activeTopRightMenu = PlayerTopRightMenu.NONE
+                                    trackState = PlayerTrackState()
                                     isTrailerMode = !isTrailerMode
                                 },
                                 borderColor = KeyifTvColors.PrimaryAmber,
@@ -1372,10 +1640,87 @@ fun TvPlayerScreen(
                         }
                     }
                 }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rollbackNoticeMessage?.let { notice ->
+                        Text(
+                            text = notice,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = KeyifTvColors.TextPrimary,
+                            modifier = Modifier
+                                .background(KeyifTvColors.CrimsonAlert.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                .testTag("player_rollback_notice")
+                        )
+                    }
+
+                    val (liveBarPosMs, liveBarDurMs) = currentPlaybackPosAndDurMs()
+                    PlayerBottomControlBar(
+                        isMedia3Active = isMedia3Active,
+                        isTrailerMode = isTrailerMode,
+                        activeSourceTitle = activeSourceTitle,
+                        currentPositionMs = liveBarPosMs,
+                        durationMs = liveBarDurMs,
+                        trackState = trackState,
+                        activeMenu = activeTopRightMenu,
+                        playPauseFocusRequester = playPauseFocusRequester,
+                        subtitlesButtonFocus = subtitlesButtonFocus,
+                        audioButtonFocus = audioButtonFocus,
+                        syncButtonFocus = syncButtonFocus,
+                        bottomSourcesButtonFocus = bottomSourcesButtonFocus,
+                        onInteraction = {
+                            lastInteractionTick = System.currentTimeMillis()
+                        },
+                        onTogglePlayPause = {
+                            media3Controller?.togglePlayPause()
+                        },
+                        onSeekBackward = {
+                            media3Controller?.seekBy(-10_000L)
+                        },
+                        onSeekForward = {
+                            media3Controller?.seekBy(10_000L)
+                        },
+                        onOpenSubtitles = {
+                            lastOpenedMenuOrigin = subtitlesButtonFocus
+                            activeTopRightMenu = if (activeTopRightMenu == PlayerTopRightMenu.SUBTITLES) {
+                                PlayerTopRightMenu.NONE
+                            } else {
+                                PlayerTopRightMenu.SUBTITLES
+                            }
+                        },
+                        onOpenAudio = {
+                            lastOpenedMenuOrigin = audioButtonFocus
+                            activeTopRightMenu = if (activeTopRightMenu == PlayerTopRightMenu.AUDIO) {
+                                PlayerTopRightMenu.NONE
+                            } else {
+                                PlayerTopRightMenu.AUDIO
+                            }
+                        },
+                        onOpenSync = {
+                            lastOpenedMenuOrigin = syncButtonFocus
+                            activeTopRightMenu = if (activeTopRightMenu == PlayerTopRightMenu.SYNC) {
+                                PlayerTopRightMenu.NONE
+                            } else {
+                                PlayerTopRightMenu.SYNC
+                            }
+                        },
+                        onOpenSources = {
+                            lastOpenedMenuOrigin = bottomSourcesButtonFocus
+                            activeTopRightMenu = if (activeTopRightMenu == PlayerTopRightMenu.SOURCES) {
+                                PlayerTopRightMenu.NONE
+                            } else {
+                                PlayerTopRightMenu.SOURCES
+                            }
+                        }
+                    )
+                }
             }
         }
 
-        // Top-right Floating Compact Menus (Sources / Seasons & Episodes)
+        // Top-right Floating Compact Menus (Sources / Seasons & Episodes / Subtitles / Audio / Sync)
         if (!isTrailerMode && activeTopRightMenu != PlayerTopRightMenu.NONE) {
             val episodeHistoryMap = remember(snapshot.episodeHistories, mediaKey) {
                 snapshot.episodeHistories
@@ -1386,24 +1731,37 @@ fun TvPlayerScreen(
                 activeMenu = activeTopRightMenu,
                 sources = embedSources,
                 selectedSourceIndex = safeSourceIndex,
-                onSelectSource = { idx ->
-                    lastInteractionTick = System.currentTimeMillis()
-                    usingCloudStreamLink = false
-                    selectedSourceIndex = idx
-                    playerErrorMessage = null
-                    activeTopRightMenu = PlayerTopRightMenu.NONE
-                },
+                onSelectSource = switchToBuiltinSource,
                 cloudStreamProviderName = cloudSession?.providerName.orEmpty(),
                 cloudStreamLinks = cloudLinks,
                 selectedCloudStreamIndex = safeCloudLinkIndex,
                 usingCloudStreamSource = usingCloudStreamLink,
-                onSelectCloudStreamLink = { idx ->
+                onSelectCloudStreamLink = switchToCloudStreamLink,
+                providerCandidates = cloudSession?.providerCandidates.orEmpty(),
+                resolvingCandidateKey = resolvingCandidateKey,
+                candidateResolutionError = candidateResolutionError,
+                onSelectProviderCandidate = switchToProviderCandidate,
+                trackState = trackState,
+                onSelectAudioTrack = { audioTrack ->
                     lastInteractionTick = System.currentTimeMillis()
-                    selectedCloudLinkIndex = idx
-                    usingCloudStreamLink = true
-                    playbackSessionStore?.updateActiveLinkIndex(initialSessionId, idx)
-                    playerErrorMessage = null
-                    activeTopRightMenu = PlayerTopRightMenu.NONE
+                    media3Controller?.selectAudioTrack(audioTrack)
+                },
+                onSelectSubtitleTrack = { subtitleTrack ->
+                    lastInteractionTick = System.currentTimeMillis()
+                    media3Controller?.selectSubtitleTrack(subtitleTrack)
+                },
+                onDisableSubtitles = {
+                    lastInteractionTick = System.currentTimeMillis()
+                    media3Controller?.disableSubtitles()
+                },
+                onAdjustSubtitleOffset = { deltaMs ->
+                    lastInteractionTick = System.currentTimeMillis()
+                    val nextOffset = trackState.subtitleOffsetMs + deltaMs
+                    media3Controller?.setSubtitleOffsetMs(nextOffset)
+                },
+                onResetSubtitleOffset = {
+                    lastInteractionTick = System.currentTimeMillis()
+                    media3Controller?.setSubtitleOffsetMs(0L)
                 },
                 seasons = seasons,
                 drawerSeasonNumber = drawerSeasonNumber,
