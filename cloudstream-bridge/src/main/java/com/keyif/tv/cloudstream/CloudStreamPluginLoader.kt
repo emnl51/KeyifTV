@@ -1,7 +1,6 @@
 package com.keyif.tv.cloudstream
 
 import android.content.Context
-import android.util.Log
 import com.lagradost.cloudstream3.plugins.BasePlugin
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import dalvik.system.PathClassLoader
@@ -73,7 +72,15 @@ class CloudStreamPluginLoader(
         }
 
         val actualSha = computeSha256(archiveFile)
-        val cleanExpected = expectedSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val cleanExpected = expectedSha256
+            ?.trim()
+            ?.removePrefix("sha256-")
+            ?.removePrefix("SHA256-")
+            ?.removePrefix("sha256:")
+            ?.removePrefix("SHA256:")
+            ?.trim()
+            ?.lowercase()
+            ?.takeIf { it.isNotEmpty() }
         if (cleanExpected != null) {
             require(actualSha == cleanExpected) {
                 "SHA-256 doğrulaması başarısız (beklenen=$cleanExpected, okunan=$actualSha)"
@@ -166,7 +173,7 @@ class CloudStreamPluginLoader(
 
             val hasPluginAnnotation = clazz.getAnnotation(CloudstreamPlugin::class.java) != null
             if (!hasPluginAnnotation) {
-                Log.w(tag, "Plugin ${validated.manifest.pluginClassName} missing @CloudstreamPlugin annotation")
+                BridgeLog.w(tag, "Plugin ${validated.manifest.pluginClassName} missing @CloudstreamPlugin annotation")
             }
 
             require(BasePlugin::class.java.isAssignableFrom(clazz)) {
@@ -186,6 +193,10 @@ class CloudStreamPluginLoader(
 
             val providers = CloudStreamProviderRegistry.getProvidersForPlugin(pluginId)
             val extractors = CloudStreamExtractorRegistry.getExtractorsForPlugin(pluginId)
+            BridgeLog.d(
+                tag,
+                "Loaded plugin '$pluginId' (${validated.manifest.pluginClassName}): providers=${providers.map { it.name }}, extractors=${extractors.size}"
+            )
 
             val instance = LoadedPluginInstance(
                 pluginId = pluginId,
@@ -200,7 +211,7 @@ class CloudStreamPluginLoader(
             loadedPlugins[pluginId] = loaded to instance
             PluginLoadOutcome.Success(instance)
         } catch (t: Throwable) {
-            Log.e(tag, "Failed loading plugin $pluginId", t)
+            BridgeLog.e(tag, "Failed loading plugin $pluginId", t)
             runCatching { pluginInstance?.beforeUnload() }
             CloudStreamProviderRegistry.unregisterPlugin(pluginId)
             CloudStreamExtractorRegistry.unregisterPlugin(pluginId)

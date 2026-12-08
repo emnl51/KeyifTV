@@ -2,6 +2,7 @@ package com.keyif.tv.cloudstream
 
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,50 +42,76 @@ class CloudStreamPluginManager(
 
     @Volatile
     private var initialized = false
+    private val initCompleted = CompletableDeferred<Unit>()
+
+    fun isInitialized(): Boolean = initialized
+
+    suspend fun awaitInitialized() {
+        initCompleted.await()
+    }
+
+    suspend fun ensureInitialized() {
+        if (initialized) return
+        initializeFromStorage()
+    }
 
     suspend fun initializeFromStorage() {
         stateMutex.withLock {
             if (initialized) return
-            val snapshot = preferencesStore.loadSnapshot()
-            val consentedRepoMap = snapshot.repositories.associateBy { it.url }
+            try {
+                val snapshot = preferencesStore.loadSnapshot()
+                val consentedRepoMap = snapshot.repositories.associateBy { it.url }
 
-            val updatedPlugins = snapshot.plugins.map { plugin ->
-                val repo = consentedRepoMap[plugin.repoUrl]
-                val canAutoLoad = plugin.enabled &&
-                    repo != null &&
-                    repo.enabled &&
-                    repo.consentGranted &&
-                    !plugin.localFilePath.isNullOrBlank()
+                val updatedPlugins = snapshot.plugins.map { plugin ->
+                    val repo = consentedRepoMap[plugin.repoUrl]
+                    val canAutoLoad = plugin.enabled &&
+                        repo != null &&
+                        repo.enabled &&
+                        repo.consentGranted &&
+                        !plugin.localFilePath.isNullOrBlank()
 
-                if (!canAutoLoad) {
-                    if (plugin.enabled && (repo == null || !repo.consentGranted)) {
-                        plugin.copy(enabled = false, lastError = "Depo güvenlik onayı gerekli")
+                    if (!canAutoLoad) {
+                        if (plugin.enabled && (repo == null || !repo.consentGranted)) {
+                            plugin.copy(enabled = false, lastError = "Depo güvenlik onayı gerekli")
+                        } else {
+                            plugin
+                        }
                     } else {
-                        plugin
-                    }
-                } else {
-                    val file = File(plugin.localFilePath!!)
-                    val expectedDigest = plugin.expectedSha256?.takeIf { it.isNotBlank() }
-                        ?: plugin.actualSha256
-                    when (val outcome = pluginLoader.loadPlugin(plugin.pluginId, plugin.repoUrl, file, expectedDigest)) {
-                        is PluginLoadOutcome.Success -> plugin.copy(
-                            actualSha256 = outcome.instance.sha256,
-                            lastError = null
-                        )
-                        is PluginLoadOutcome.Failure -> plugin.copy(
-                            enabled = false,
-                            lastError = outcome.reason
-                        )
+                        val file = File(plugin.localFilePath!!)
+                        val expectedDigest = plugin.expectedSha256?.takeIf { it.isNotBlank() }
+                            ?: plugin.actualSha256
+                        when (val outcome = pluginLoader.loadPlugin(plugin.pluginId, plugin.repoUrl, file, expectedDigest)) {
+                            is PluginLoadOutcome.Success -> plugin.copy(
+                                actualSha256 = outcome.instance.sha256,
+                                lastError = null
+                            )
+                            is PluginLoadOutcome.Failure -> {
+                                BridgeLog.w(
+                                    "CloudStreamPluginMgr",
+                                    "Auto-load failed for '${plugin.pluginId}': ${outcome.reason}"
+                                )
+                                plugin.copy(
+                                    enabled = false,
+                                    lastError = outcome.reason
+                                )
+                            }
+                        }
                     }
                 }
-            }
 
-            val updatedSnapshot = snapshot.copy(plugins = updatedPlugins)
-            if (updatedSnapshot != snapshot) {
-                preferencesStore.saveSnapshot(updatedSnapshot)
+                val updatedSnapshot = snapshot.copy(plugins = updatedPlugins)
+                if (updatedSnapshot != snapshot) {
+                    preferencesStore.saveSnapshot(updatedSnapshot)
+                }
+                BridgeLog.d(
+                    "CloudStreamPluginMgr",
+                    "Startup init complete: loaded=${pluginLoader.getLoadedPlugins().map { it.pluginId }}, activeApis=${CloudStreamProviderRegistry.allApis().map { it.name }}"
+                )
+                publishState(updatedSnapshot)
+            } finally {
+                initialized = true
+                initCompleted.complete(Unit)
             }
-            initialized = true
-            publishState(updatedSnapshot)
         }
     }
 
@@ -333,7 +360,7 @@ class CloudStreamPluginManager(
         var workingPlugin = plugin
         if (needsDownload) {
             val downloadUrl = remoteMeta?.url ?: plugin.downloadUrl
-            val expectedSha = remoteMeta?.sha256 ?: plugin.expectedSha256
+            val expectedSha = remoteMeta?.effectiveSha256 ?: plugin.expectedSha256
             val artifact = downloadManager.downloadAndVerify(
                 repoUrl = plugin.repoUrl,
                 pluginId = plugin.pluginId,
@@ -461,7 +488,7 @@ class CloudStreamPluginManager(
                     tvTypes = meta.tvTypes,
                     status = meta.status,
                     fileSize = meta.fileSize,
-                    expectedSha256 = meta.sha256,
+                    expectedSha256 = meta.effectiveSha256,
                     enabled = false,
                     lastUpdatedAtMs = now
                 )
@@ -479,7 +506,7 @@ class CloudStreamPluginManager(
                     tvTypes = meta.tvTypes,
                     status = meta.status,
                     fileSize = meta.fileSize ?: prev.fileSize,
-                    expectedSha256 = meta.sha256 ?: prev.expectedSha256
+                    expectedSha256 = meta.effectiveSha256 ?: prev.expectedSha256
                 )
             }
             result += merged

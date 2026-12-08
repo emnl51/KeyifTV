@@ -737,6 +737,7 @@ fun TvAppShell(
                             searchCoordinator = searchCoordinator,
                             linkResolver = linkResolver,
                             playbackSessionStore = playbackSessionStore,
+                            pluginManager = pluginManager,
                             onBack = { navController.popBackStack() },
                             onManagePlugins = {
                                 navController.navigate(TvRoutes.settings("PLUGINS")) {

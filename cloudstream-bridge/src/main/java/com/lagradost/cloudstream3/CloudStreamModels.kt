@@ -81,14 +81,39 @@ enum class Qualities(val value: Int) {
 
 fun getQualityFromName(quality: String?): Int = Qualities.getQualityFromName(quality)
 
-@JvmInline
-value class Score private constructor(val raw: Int) {
+class Score private constructor(val raw: Int) {
     fun toDouble(): Double = raw / 1000.0
     fun toFloat(): Float = raw / 1000f
 
+    override fun equals(other: Any?): Boolean = other is Score && other.raw == raw
+    override fun hashCode(): Int = raw
+    override fun toString(): String = toDouble().toString()
+
     companion object {
-        fun from10(value: Number): Score = Score((value.toDouble() * 1000).toInt())
-        fun from100(value: Number): Score = Score((value.toDouble() * 100).toInt())
+        fun from10(value: Double?): Score? =
+            value?.takeIf { !it.isNaN() }?.let { Score((it * 1000).toInt()) }
+
+        fun from10(value: Float?): Score? =
+            value?.takeIf { !it.isNaN() }?.let { Score((it.toDouble() * 1000).toInt()) }
+
+        fun from10(value: Int?): Score? =
+            value?.let { Score(it * 1000) }
+
+        fun from10(value: String?): Score? =
+            value?.trim()?.replace(',', '.')?.toDoubleOrNull()?.let { d: Double -> from10(d) }
+
+        fun from100(value: Double?): Score? =
+            value?.takeIf { !it.isNaN() }?.let { Score((it * 100).toInt()) }
+
+        fun from100(value: Float?): Score? =
+            value?.takeIf { !it.isNaN() }?.let { Score((it.toDouble() * 100).toInt()) }
+
+        fun from100(value: Int?): Score? =
+            value?.let { Score(it * 100) }
+
+        fun from100(value: String?): Score? =
+            value?.trim()?.replace(',', '.')?.toDoubleOrNull()?.let { d: Double -> from100(d) }
+
         fun from(value: Number?, max: Number = 10): Score? {
             if (value == null) return null
             val ratio = value.toDouble() / max.toDouble().coerceAtLeast(1.0)
@@ -96,6 +121,8 @@ value class Score private constructor(val raw: Int) {
         }
     }
 }
+
+class ErrorLoadingException(message: String? = null) : Exception(message)
 
 data class Actor(
     val name: String,
@@ -301,26 +328,89 @@ interface LoadResponse {
             if (id != null && id > 0) syncData["mal"] = id.toString()
         }
 
-        fun LoadResponse.addTrailer(url: String?, headers: Map<String, String> = emptyMap()) {
+        suspend fun LoadResponse.addTrailer(
+            url: String?,
+            referer: String? = null,
+            raw: Boolean = false
+        ) {
             if (!url.isNullOrBlank()) {
-                trailers.add(TrailerData(url, referer = null, raw = false, headers = headers))
+                trailers.add(TrailerData(url, referer = referer, raw = raw, headers = emptyMap()))
             }
         }
 
-        fun LoadResponse.addTrailer(urls: List<String>?) {
-            urls?.forEach { addTrailer(it) }
-        }
-
-        fun LoadResponse.addActors(actorsList: List<String>?) {
-            if (actorsList != null) {
-                actors = actorsList.filter { it.isNotBlank() }.map { ActorData(Actor(it)) }
+        suspend fun LoadResponse.addTrailer(urls: List<String>?) {
+            (urls as? List<*>)?.forEach { item ->
+                when (item) {
+                    is String -> addTrailer(item)
+                    is TrailerData -> trailers.add(item)
+                }
             }
         }
 
-        @JvmName("addActorsPair")
+        private fun parseActorData(item: Any?): ActorData? = when (item) {
+            null -> null
+            is ActorData -> item
+            is Actor -> ActorData(actor = item)
+            is String -> item.trim().takeIf { it.isNotEmpty() }?.let { ActorData(Actor(it)) }
+            is Pair<*, *> -> {
+                val actor = when (val first = item.first) {
+                    is Actor -> first
+                    is String -> first.trim().takeIf { it.isNotEmpty() }?.let { Actor(it) }
+                    else -> null
+                }
+                if (actor == null) {
+                    null
+                } else {
+                    when (val second = item.second) {
+                        is ActorRole -> ActorData(actor = actor, role = second)
+                        is String -> ActorData(actor = actor, roleString = second)
+                        is Actor -> ActorData(actor = actor, voiceActor = second)
+                        else -> ActorData(actor = actor, roleString = second?.toString())
+                    }
+                }
+            }
+            else -> null
+        }
+
+        @JvmName("addActors")
         fun LoadResponse.addActors(actorsList: List<Pair<Actor, String?>>?) {
             if (actorsList != null) {
-                actors = actorsList.map { (actor, role) -> ActorData(actor = actor, roleString = role) }
+                actors = (actorsList as List<*>).mapNotNull(::parseActorData)
+            }
+        }
+
+        @JvmName("addActorNames")
+        fun LoadResponse.addActors(actorsList: List<String>?) {
+            if (actorsList != null) {
+                actors = (actorsList as List<*>).mapNotNull(::parseActorData)
+            }
+        }
+
+        @JvmName("addActorsRole")
+        fun LoadResponse.addActors(actorsList: List<Pair<Actor, ActorRole?>>?) {
+            if (actorsList != null) {
+                actors = (actorsList as List<*>).mapNotNull(::parseActorData)
+            }
+        }
+
+        @JvmName("addActorsOnly")
+        fun LoadResponse.addActors(actorsList: List<Actor>?) {
+            if (actorsList != null) {
+                actors = (actorsList as List<*>).mapNotNull(::parseActorData)
+            }
+        }
+
+        @JvmName("addActorsData")
+        fun LoadResponse.addActors(actorsList: List<ActorData>?) {
+            if (actorsList != null) {
+                actors = (actorsList as List<*>).mapNotNull(::parseActorData)
+            }
+        }
+
+        @JvmName("addActorsStringPair")
+        fun LoadResponse.addActors(actorsList: List<Pair<String, String?>>?) {
+            if (actorsList != null) {
+                actors = (actorsList as List<*>).mapNotNull(::parseActorData)
             }
         }
 
@@ -458,9 +548,9 @@ data class LiveStreamLoadResponse(
 ) : LoadResponse
 
 data class SubtitleFile(
-    val lang: String,
-    val url: String,
-    val headers: Map<String, String>? = null
+    var lang: String,
+    var url: String,
+    var headers: Map<String, String>? = null
 )
 
 fun imdbUrlToId(url: String?): String? {

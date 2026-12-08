@@ -2,7 +2,6 @@ package com.lagradost.cloudstream3.utils
 
 import android.util.Log
 import com.keyif.tv.cloudstream.CloudStreamExtractorRegistry
-import com.lagradost.cloudstream3.Qualities
 import com.lagradost.cloudstream3.SubtitleFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -29,14 +28,14 @@ object DRMSystems {
 }
 
 open class ExtractorLink(
-    open val source: String,
-    open val name: String,
-    open val url: String,
-    open val referer: String,
-    open val quality: Int,
-    open val type: ExtractorLinkType = ExtractorLinkType.VIDEO,
-    open val headers: Map<String, String> = mapOf(),
-    open val extractorData: String? = null
+    open var source: String,
+    open var name: String,
+    open var url: String,
+    open var referer: String,
+    open var quality: Int,
+    open var type: ExtractorLinkType = ExtractorLinkType.VIDEO,
+    open var headers: Map<String, String> = mapOf(),
+    open var extractorData: String? = null
 ) {
     val isM3u8: Boolean
         get() = type == ExtractorLinkType.M3U8 || url.contains(".m3u8", ignoreCase = true)
@@ -45,14 +44,14 @@ open class ExtractorLink(
 }
 
 data class DrmExtractorLink(
-    override val source: String,
-    override val name: String,
-    override val url: String,
-    override val referer: String,
-    override val quality: Int,
-    override val type: ExtractorLinkType = ExtractorLinkType.DASH,
-    override val headers: Map<String, String> = emptyMap(),
-    override val extractorData: String? = null,
+    override var source: String,
+    override var name: String,
+    override var url: String,
+    override var referer: String,
+    override var quality: Int,
+    override var type: ExtractorLinkType = ExtractorLinkType.DASH,
+    override var headers: Map<String, String> = emptyMap(),
+    override var extractorData: String? = null,
     val kid: String? = null,
     val key: String? = null,
     val uuid: String = DRMSystems.widevine,
@@ -139,20 +138,24 @@ fun inferLinkTypeFromUrl(url: String): ExtractorLinkType {
     }
 }
 
+fun getQualityFromName(quality: String?): Int = Qualities.getQualityFromName(quality)
+
 suspend fun newExtractorLink(
     source: String,
     name: String,
     url: String,
     type: ExtractorLinkType? = null,
-    initializer: suspend ExtractorLinkBuilder.() -> Unit = {}
+    initializer: suspend ExtractorLink.() -> Unit = {}
 ): ExtractorLink {
     val resolvedType = type ?: inferLinkTypeFromUrl(url)
-    return ExtractorLinkBuilder(
+    return ExtractorLink(
         source = source,
         name = name,
         url = url,
+        referer = "",
+        quality = Qualities.Unknown.value,
         type = resolvedType
-    ).apply { initializer() }.build()
+    ).apply { initializer() }
 }
 
 suspend fun newDrmExtractorLink(
@@ -161,15 +164,17 @@ suspend fun newDrmExtractorLink(
     url: String,
     type: ExtractorLinkType,
     uuid: String = DRMSystems.widevine,
-    initializer: suspend DrmExtractorLinkBuilder.() -> Unit = {}
+    initializer: suspend DrmExtractorLink.() -> Unit = {}
 ): DrmExtractorLink {
-    return DrmExtractorLinkBuilder(
+    return DrmExtractorLink(
         source = source,
         name = name,
         url = url,
+        referer = "",
+        quality = Qualities.Unknown.value,
         type = type,
         uuid = uuid
-    ).apply { initializer() }.build()
+    ).apply { initializer() }
 }
 
 abstract class ExtractorApi {
@@ -193,6 +198,17 @@ abstract class ExtractorApi {
 
 val extractorApis: MutableList<ExtractorApi>
     get() = CloudStreamExtractorRegistry.mutableView()
+
+suspend fun loadExtractor(
+    url: String,
+    subtitleCallback: (SubtitleFile) -> Unit,
+    callback: (ExtractorLink) -> Unit
+): Boolean = loadExtractor(
+    url = url,
+    referer = null,
+    subtitleCallback = subtitleCallback,
+    callback = callback
+)
 
 suspend fun loadExtractor(
     url: String,

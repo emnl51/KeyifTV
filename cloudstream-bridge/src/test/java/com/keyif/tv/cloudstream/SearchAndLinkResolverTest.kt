@@ -1,7 +1,11 @@
 package com.keyif.tv.cloudstream
 
+import com.lagradost.cloudstream3.Actor
+import com.lagradost.cloudstream3.ActorData
+import com.lagradost.cloudstream3.ActorRole
 import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.LoadResponse
+import com.lagradost.cloudstream3.LoadResponse.Companion.addActors
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MovieLoadResponse
 import com.lagradost.cloudstream3.MovieSearchResponse
@@ -11,9 +15,13 @@ import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvSeriesLoadResponse
 import com.lagradost.cloudstream3.TvSeriesSearchResponse
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.newEpisode
+import com.lagradost.cloudstream3.newMovieLoadResponse
+import com.lagradost.cloudstream3.newTvSeriesLoadResponse
 import com.lagradost.cloudstream3.utils.DrmExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
+import com.lagradost.cloudstream3.utils.newExtractorLink
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
@@ -242,5 +250,274 @@ class SearchAndLinkResolverTest {
         assertEquals(1, link.subtitles.size)
         assertEquals("text/vtt", link.subtitles.first().mimeType)
         assertFalse(resolved.links.any { it.url.startsWith("magnet:") })
+    }
+
+    @Test
+    fun `coordinator uses search(query, page) and surfaces raw fallback candidates with TV season episode when TMDB match is weak`() = runTest {
+        val pagedQueries = mutableListOf<Pair<String, Int>>()
+        val pagedTvProvider = object : MainAPI() {
+            override var name = "BigBullStyleProvider"
+            override var lang = "tr"
+            override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries)
+
+            override suspend fun search(query: String, page: Int): com.lagradost.cloudstream3.SearchResponseList {
+                pagedQueries += query to page
+                return com.lagradost.cloudstream3.SearchResponseList(
+                    items = listOf(
+                        TvSeriesSearchResponse(
+                            name = "Tamamen Farklı Yerel İsim",
+                            url = "https://bb.example.com/dizi/ozel",
+                            apiName = name,
+                            type = TvType.TvSeries,
+                            year = 2023
+                        )
+                    ),
+                    hasNext = false
+                )
+            }
+        }
+
+        val coordinator = CloudStreamSearchCoordinator(
+            providersSupplier = { listOf(pagedTvProvider) },
+            providerTimeoutMs = 5_000L
+        )
+        val tmdb = TmdbSearchContext(
+            tmdbId = 777,
+            mediaTypeRaw = "tv",
+            title = "Completely Unmatched Title",
+            originalTitle = "Original Title",
+            releaseYear = 2023,
+            season = 3,
+            episode = 4
+        )
+
+        val events = coordinator.searchProgressively("s_paged", tmdb).toList()
+        assertEquals(listOf("Completely Unmatched Title" to 1, "Original Title" to 1), pagedQueries)
+
+        val foundEvent = events.filterIsInstance<ProviderSearchEvent.ResultFound>().firstOrNull()
+        assertTrue("Expected raw fallback ResultFound event, got $events", foundEvent != null)
+        assertEquals(MatchConfidence.CANDIDATE, foundEvent!!.result.matchConfidence)
+        assertEquals("Tamamen Farklı Yerel İsim", foundEvent.result.title)
+        assertEquals(3, foundEvent.result.season)
+        assertEquals(4, foundEvent.result.episode)
+    }
+
+    @Test
+    fun `link resolver falls back to first episode with warning when S0E0 is passed for TvSeries`() = runTest {
+        val requestedData = mutableListOf<String>()
+        val tvProvider = object : MainAPI() {
+            override var name = "SeriesFallbackProvider"
+            override suspend fun load(url: String): LoadResponse = TvSeriesLoadResponse(
+                name = "Mini Show",
+                url = url,
+                apiName = name,
+                type = TvType.TvSeries,
+                episodes = listOf(
+                    Episode(data = "ep_1_1_data", name = "Bölüm 1", season = 1, episode = 1),
+                    Episode(data = "ep_1_2_data", name = "Bölüm 2", season = 1, episode = 2)
+                )
+            )
+
+            override suspend fun loadLinks(
+                data: String,
+                isCasting: Boolean,
+                subtitleCallback: (SubtitleFile) -> Unit,
+                callback: (ExtractorLink) -> Unit
+            ): Boolean {
+                requestedData += data
+                callback(
+                    ExtractorLink(
+                        source = name,
+                        name = "Stream",
+                        url = "https://cdn.example.com/$data/master.m3u8",
+                        referer = "",
+                        quality = Qualities.P1080.value,
+                        type = ExtractorLinkType.M3U8
+                    )
+                )
+                return true
+            }
+        }
+
+        val resolver = CloudStreamLinkResolver(apiLookup = { if (it == "SeriesFallbackProvider") tvProvider else null })
+        val resolved = resolver.resolveLinks(
+            ProviderSearchResult(
+                providerId = "SeriesFallbackProvider",
+                providerName = "SeriesFallbackProvider",
+                providerLang = "tr",
+                title = "Mini Show",
+                url = "https://series.example.com/mini",
+                season = 0,
+                episode = 0
+            )
+        ).getOrThrow()
+
+        assertEquals(listOf("ep_1_1_data"), requestedData)
+        assertTrue(resolved.warnings.isNotEmpty())
+        assertEquals(1, resolved.links.size)
+    }
+
+    @Test
+    fun `addActors handles Pair of String, Actor models, empty and null lists across movie and series load and loadLinks`() = runTest {
+        val bbSeriesProvider = object : MainAPI() {
+            override var name = "BigBullActorsTestProvider"
+
+            override suspend fun load(url: String): LoadResponse {
+                return when {
+                    url.endsWith("/tv/1396") -> newTvSeriesLoadResponse(
+                        name = "Breaking Bad",
+                        url = url,
+                        type = TvType.TvSeries,
+                        episodes = listOf(
+                            newEpisode("https://vidy.st/embed/1396/1/1") {
+                                name = "Pilot"
+                                season = 1
+                                episode = 1
+                            }
+                        )
+                    ) {
+                        addActors(
+                            listOf(
+                                Actor("Bryan Cranston", "https://img.example/bc.jpg") to "Walter White",
+                                Actor("Aaron Paul", "https://img.example/ap.jpg") to null
+                            )
+                        )
+                    }
+                    url.endsWith("/movie/stringpair") -> newMovieLoadResponse(
+                        name = "String Pair Movie",
+                        url = url,
+                        type = TvType.Movie,
+                        dataUrl = "https://vidy.st/embed/movie/1"
+                    ) {
+                        addActors(listOf("Al Pacino" to "Michael Corleone", "Marlon Brando" to "Vito"))
+                    }
+                    url.endsWith("/movie/empty") -> newMovieLoadResponse(
+                        name = "Empty Actors Movie",
+                        url = url,
+                        type = TvType.Movie,
+                        dataUrl = "https://vidy.st/embed/movie/empty"
+                    ) {
+                        val emptyActorPairs: List<Pair<Actor, String?>> = emptyList()
+                        addActors(emptyActorPairs)
+                    }
+                    url.endsWith("/movie/null") -> newMovieLoadResponse(
+                        name = "Null Actors Movie",
+                        url = url,
+                        type = TvType.Movie,
+                        dataUrl = "https://vidy.st/embed/movie/null"
+                    ) {
+                        val nullActors: List<Pair<Actor, String?>>? = null
+                        addActors(nullActors)
+                    }
+                    url.endsWith("/movie/roles") -> newMovieLoadResponse(
+                        name = "Role And ActorData Movie",
+                        url = url,
+                        type = TvType.Movie,
+                        dataUrl = "https://vidy.st/embed/movie/roles"
+                    ) {
+                        addActors(listOf(Actor("Robert De Niro") to ActorRole.Main))
+                    }
+                    else -> newMovieLoadResponse(
+                        name = "Actor Only Movie",
+                        url = url,
+                        type = TvType.Movie,
+                        dataUrl = "https://vidy.st/embed/movie/only"
+                    ) {
+                        addActors(listOf(Actor("Cillian Murphy")))
+                    }
+                }
+            }
+
+            override suspend fun loadLinks(
+                data: String,
+                isCasting: Boolean,
+                subtitleCallback: (SubtitleFile) -> Unit,
+                callback: (ExtractorLink) -> Unit
+            ): Boolean {
+                callback(
+                    newExtractorLink(
+                        source = name,
+                        name = "Direct Stream",
+                        url = "https://cdn.example.com/play.m3u8?src=${data.substringAfterLast('/')}",
+                        type = ExtractorLinkType.M3U8
+                    ) {
+                        quality = Qualities.P1080.value
+                    }
+                )
+                return true
+            }
+        }
+
+        val resolver = CloudStreamLinkResolver(apiLookup = { if (it == bbSeriesProvider.name) bbSeriesProvider else null })
+
+        // 1. TV Series with List<Pair<Actor, String?>> (exact BigBullPremium loadTmdb shape) + loadLinks()
+        val seriesResolved = resolver.resolveLinks(
+            ProviderSearchResult(
+                providerId = bbSeriesProvider.name,
+                providerName = bbSeriesProvider.name,
+                providerLang = "tr",
+                title = "Breaking Bad",
+                url = "https://www.vidy.st/tv/1396",
+                season = 1,
+                episode = 1
+            )
+        ).getOrThrow()
+        val seriesActors = seriesResolved.loadResponse?.actors.orEmpty()
+        assertEquals(2, seriesActors.size)
+        assertEquals("Bryan Cranston", seriesActors[0].actor.name)
+        assertEquals("https://img.example/bc.jpg", seriesActors[0].actor.image)
+        assertEquals("Walter White", seriesActors[0].roleString)
+        assertEquals("Aaron Paul", seriesActors[1].actor.name)
+        assertEquals(null, seriesActors[1].roleString)
+        assertEquals(1, seriesResolved.links.size)
+
+        // 2. Movie with List<Pair<String, String>> + loadLinks()
+        val stringPairResolved = resolver.resolveLinks(
+            ProviderSearchResult(
+                providerId = bbSeriesProvider.name,
+                providerName = bbSeriesProvider.name,
+                providerLang = "tr",
+                title = "String Pair Movie",
+                url = "https://www.vidy.st/movie/stringpair"
+            )
+        ).getOrThrow()
+        val spActors = stringPairResolved.loadResponse?.actors.orEmpty()
+        assertEquals(2, spActors.size)
+        assertEquals("Al Pacino", spActors[0].actor.name)
+        assertEquals("Michael Corleone", spActors[0].roleString)
+        assertEquals(1, stringPairResolved.links.size)
+
+        // 3. Empty & Null actor lists + ActorRole / Actor-only / ActorData
+        val emptyResp = bbSeriesProvider.load("https://www.vidy.st/movie/empty")
+        assertEquals(emptyList<ActorData>(), emptyResp.actors)
+
+        val nullResp = bbSeriesProvider.load("https://www.vidy.st/movie/null")
+        assertEquals(null, nullResp.actors)
+
+        val roleResp = bbSeriesProvider.load("https://www.vidy.st/movie/roles")
+        assertEquals(ActorRole.Main, roleResp.actors?.first()?.role)
+
+        val actorOnlyResp = bbSeriesProvider.load("https://www.vidy.st/movie/only")
+        assertEquals("Cillian Murphy", actorOnlyResp.actors?.first()?.actor?.name)
+
+        // 4. Erased JVM invocation of LoadResponse$Companion.addActors(LoadResponse, List) with mixed runtime types
+        val companionClass = LoadResponse.Companion::class.java
+        val erasedAddActorsMethod = companionClass.getMethod("addActors", LoadResponse::class.java, List::class.java)
+        val erasedTarget = MovieLoadResponse("Erased", "https://ex.com/e", "Test", dataUrl = "https://ex.com/e")
+        erasedAddActorsMethod.invoke(
+            LoadResponse.Companion,
+            erasedTarget,
+            listOf(
+                "Plain Name",
+                "String Pair" to "Detective",
+                Actor("Structured Actor", "https://img.example/s.jpg") to "Lead",
+                ActorData(Actor("Direct Data"), role = ActorRole.Supporting)
+            )
+        )
+        assertEquals(4, erasedTarget.actors?.size)
+        assertEquals("Plain Name", erasedTarget.actors?.get(0)?.actor?.name)
+        assertEquals("Detective", erasedTarget.actors?.get(1)?.roleString)
+        assertEquals("Structured Actor", erasedTarget.actors?.get(2)?.actor?.name)
+        assertEquals(ActorRole.Supporting, erasedTarget.actors?.get(3)?.role)
     }
 }

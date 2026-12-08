@@ -30,10 +30,24 @@ data class CloudStreamPluginMetadata(
     val tvTypes: List<String> = emptyList(),
     val iconUrl: String? = null,
     val apiVersion: Int = 1,
-    val sha256: String? = null
+    val sha256: String? = null,
+    val fileHash: String? = null
 ) {
     val effectiveId: String
         get() = internalName.ifBlank { name }.ifBlank { url }
+
+    val effectiveSha256: String?
+        get() {
+            val raw = sha256?.takeIf { it.isNotBlank() } ?: fileHash?.takeIf { it.isNotBlank() } ?: return null
+            return raw.trim()
+                .removePrefix("sha256-")
+                .removePrefix("SHA256-")
+                .removePrefix("sha256:")
+                .removePrefix("SHA256:")
+                .trim()
+                .lowercase()
+                .takeIf { it.isNotEmpty() }
+        }
 }
 
 @Serializable

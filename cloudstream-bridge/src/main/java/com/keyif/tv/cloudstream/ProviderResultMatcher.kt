@@ -12,12 +12,14 @@ import kotlin.math.abs
 
 data class MatchedProviderBatch(
     val results: List<ProviderSearchResult>,
-    val isAmbiguous: Boolean
+    val isAmbiguous: Boolean,
+    val hasStrictMatch: Boolean = results.isNotEmpty()
 )
 
 /**
  * Normalizes titles and matches CloudStream provider `SearchResponse` items against
- * KeyifTV's TMDB `TmdbSearchContext` with explicit ambiguity flagging and TV episode preservation.
+ * KeyifTV's TMDB `TmdbSearchContext` with explicit ambiguity flagging, raw fallback candidates
+ * when strict matching yields zero results, and TV season/episode preservation.
  */
 object ProviderResultMatcher {
 
@@ -46,6 +48,8 @@ object ProviderResultMatcher {
             types.any {
                 it == TvType.Movie ||
                     it == TvType.AnimeMovie ||
+                    it == TvType.Anime ||
+                    it == TvType.OVA ||
                     it == TvType.Documentary ||
                     it == TvType.Cartoon ||
                     it == TvType.Others ||
@@ -57,20 +61,28 @@ object ProviderResultMatcher {
     fun matchAndRank(
         provider: MainAPI,
         context: TmdbSearchContext,
-        rawResponses: List<SearchResponse>
+        rawResponses: List<SearchResponse>,
+        allowRawFallback: Boolean = true
     ): MatchedProviderBatch {
         if (rawResponses.isEmpty()) {
-            return MatchedProviderBatch(results = emptyList(), isAmbiguous = false)
+            return MatchedProviderBatch(results = emptyList(), isAmbiguous = false, hasStrictMatch = false)
         }
 
         val normTitle = normalizeTitle(context.title)
         val normOriginal = normalizeTitle(context.originalTitle)
         val expectTv = context.mediaTypeRaw.equals("tv", ignoreCase = true)
 
-        val scored = rawResponses
+        val validResponses = rawResponses
             .asSequence()
             .filter { it.url.isNotBlank() && it.name.isNotBlank() }
             .distinctBy { "${it.url.trim().lowercase(Locale.ROOT)}|${normalizeTitle(it.name)}" }
+            .toList()
+
+        if (validResponses.isEmpty()) {
+            return MatchedProviderBatch(results = emptyList(), isAmbiguous = false, hasStrictMatch = false)
+        }
+
+        val scored = validResponses
             .mapNotNull { resp ->
                 scoreCandidate(
                     provider = provider,
@@ -85,10 +97,37 @@ object ProviderResultMatcher {
                 compareByDescending<ProviderSearchResult> { it.matchScore }
                     .thenBy { it.title.length }
             )
-            .toList()
 
         if (scored.isEmpty()) {
-            return MatchedProviderBatch(results = emptyList(), isAmbiguous = false)
+            if (!allowRawFallback) {
+                return MatchedProviderBatch(results = emptyList(), isAmbiguous = false, hasStrictMatch = false)
+            }
+            val fallbackResults = validResponses
+                .take(MAX_RETURNED_RESULTS)
+                .map { resp ->
+                    val candYear = extractYear(resp)
+                    ProviderSearchResult(
+                        providerId = provider.name,
+                        providerName = provider.name,
+                        providerLang = provider.lang,
+                        title = resp.name.trim(),
+                        url = resp.url.trim(),
+                        posterUrl = resp.posterUrl,
+                        year = candYear,
+                        tvTypeName = resp.type?.name ?: if (expectTv) "TvSeries" else "Movie",
+                        matchScore = 10,
+                        matchConfidence = MatchConfidence.CANDIDATE,
+                        matchReason = "Ham sağlayıcı sonucu (zayıf TMDB eşleşmesi)",
+                        season = if (expectTv) context.season else 0,
+                        episode = if (expectTv) context.episode else 0,
+                        rawResponse = resp
+                    )
+                }
+            return MatchedProviderBatch(
+                results = fallbackResults,
+                isAmbiguous = fallbackResults.size > 1,
+                hasStrictMatch = false
+            )
         }
 
         val top = scored.first()
@@ -99,7 +138,7 @@ object ProviderResultMatcher {
 
         val ambiguous = closeSecondExists || (scored.size > 1 && top.matchScore < 72)
 
-        val finalized = scored.take(6).mapIndexed { index, item ->
+        val finalized = scored.take(MAX_RETURNED_RESULTS).mapIndexed { index, item ->
             val adjustedConfidence = when {
                 ambiguous && (index == 0 || (top.matchScore - item.matchScore) <= 15) -> MatchConfidence.AMBIGUOUS
                 else -> item.matchConfidence
@@ -107,7 +146,11 @@ object ProviderResultMatcher {
             item.copy(matchConfidence = adjustedConfidence)
         }
 
-        return MatchedProviderBatch(results = finalized, isAmbiguous = ambiguous)
+        return MatchedProviderBatch(
+            results = finalized,
+            isAmbiguous = ambiguous,
+            hasStrictMatch = true
+        )
     }
 
     private fun scoreCandidate(
@@ -147,6 +190,7 @@ object ProviderResultMatcher {
         val candType = resp.type
         val typeMatches = when {
             candType == null -> true
+            candType == TvType.Others || candType == TvType.CustomMedia -> true
             expectTv -> candType in setOf(
                 TvType.TvSeries,
                 TvType.Anime,
@@ -158,6 +202,8 @@ object ProviderResultMatcher {
             else -> candType in setOf(
                 TvType.Movie,
                 TvType.AnimeMovie,
+                TvType.Anime,
+                TvType.OVA,
                 TvType.Documentary,
                 TvType.Cartoon
             )
@@ -167,7 +213,7 @@ object ProviderResultMatcher {
                 score += 20
                 reasons += if (expectTv) "Dizi türü" else "Film türü"
             } else {
-                score -= 35
+                score -= 18
             }
         }
 
@@ -252,6 +298,7 @@ object ProviderResultMatcher {
     fun normalizeTitle(raw: String): String {
         if (raw.isBlank()) return ""
         val trMapped = raw
+            .replace("&", " and ")
             .replace('İ', 'i')
             .replace('I', 'i')
             .replace('ı', 'i')
@@ -289,4 +336,6 @@ object ProviderResultMatcher {
         if (explicit != null && explicit in 1900..2100) return explicit
         return yearRegex.findAll(resp.name).lastOrNull()?.value?.toIntOrNull()
     }
+
+    private const val MAX_RETURNED_RESULTS = 6
 }

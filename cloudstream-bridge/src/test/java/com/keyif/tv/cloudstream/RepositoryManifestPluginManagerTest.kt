@@ -318,6 +318,78 @@ class RepositoryManifestPluginManagerTest {
         assertFalse(untrustedAfter.enabled)
     }
 
+    @Test
+    fun `fileHash with sha256 prefix verifies archive and ensureInitialized awaits startup loading`() = runTest {
+        val fakeClient = buildFakeClient(
+            mapOf(
+                "https://repo.example.com/repo.json" to MockPayload.Json(
+                    """
+                    {
+                      "name": "BigBullTestRepo",
+                      "manifestVersion": 1,
+                      "pluginLists": ["https://repo.example.com/plugins.json"]
+                    }
+                    """.trimIndent()
+                ),
+                "https://repo.example.com/plugins.json" to MockPayload.Json(
+                    """
+                    [
+                      {
+                        "name": "BigBullMockPlugin",
+                        "internalName": "BigBullMockPlugin",
+                        "url": "https://cdn.example.com/BigBullMockPlugin.cs3",
+                        "version": 2,
+                        "apiVersion": 1,
+                        "fileHash": "sha256-$cs3Sha256"
+                      }
+                    ]
+                    """.trimIndent()
+                ),
+                "https://cdn.example.com/BigBullMockPlugin.cs3" to MockPayload.Binary(cs3Bytes)
+            )
+        )
+
+        val store = InMemoryPrefsStore()
+        val loader = CloudStreamPluginLoader(
+            context = context,
+            classLoaderFactory = { _, parent ->
+                URLClassLoader(arrayOf(jvmJarFile.toURI().toURL()), parent).also { openedLoaders += it }
+            }
+        )
+        val dm = PluginDownloadManager(context, fakeClient, loader, testRootDir)
+        val manager = CloudStreamPluginManager(
+            manifestClient = RepositoryManifestClient(fakeClient),
+            downloadManager = dm,
+            pluginLoader = loader,
+            preferencesStore = store
+        )
+
+        val repo = manager.addRepository("https://repo.example.com/repo.json").getOrThrow()
+        manager.grantRepositoryConsent(repo.url)
+        val enabled = manager.enablePlugin("BigBullMockPlugin")
+        assertTrue("Expected plugin with fileHash sha256- prefix to load, got $enabled", enabled is PluginLoadOutcome.Success)
+
+        // Simulate cold restart where preferences already persist consent + enabled plugin
+        CloudStreamProviderRegistry.clearAll()
+        CloudStreamExtractorRegistry.clearAll()
+        val coldLoader = CloudStreamPluginLoader(
+            context = context,
+            classLoaderFactory = { _, parent ->
+                URLClassLoader(arrayOf(jvmJarFile.toURI().toURL()), parent).also { openedLoaders += it }
+            }
+        )
+        val coldManager = CloudStreamPluginManager(
+            manifestClient = RepositoryManifestClient(fakeClient),
+            downloadManager = PluginDownloadManager(context, fakeClient, coldLoader, testRootDir),
+            pluginLoader = coldLoader,
+            preferencesStore = store
+        )
+        assertFalse(coldManager.isInitialized())
+        coldManager.ensureInitialized()
+        assertTrue(coldManager.isInitialized())
+        assertNotNull(CloudStreamProviderRegistry.getApiByName("SampleProvider"))
+    }
+
     private class InMemoryPrefsStore(
         initial: CloudStreamPluginPreferencesSnapshot = CloudStreamPluginPreferencesSnapshot()
     ) : CloudStreamPreferencesStore {

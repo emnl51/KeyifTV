@@ -130,9 +130,18 @@ class CloudStreamLinkResolver(
     private val apiLookup: (String) -> MainAPI? = { CloudStreamProviderRegistry.getApiByName(it) },
     private val resolveTimeoutMs: Long = DEFAULT_RESOLVE_TIMEOUT_MS
 ) {
+    private val tag = "CloudStreamLinkResolver"
+
     suspend fun resolveLinks(candidate: ProviderSearchResult): Result<LinkResolutionResult> {
         val api = apiLookup(candidate.providerId)
             ?: return Result.failure(IllegalStateException("${candidate.providerName} sağlayıcısı yüklü değil"))
+
+        val redactedUrl = CloudStreamRuntimeHost.redactUrlForLogs(candidate.url)
+        BridgeLog.d(
+            tag,
+            "resolveLinks start: provider=${candidate.providerName} target=$redactedUrl " +
+                "S${candidate.season}E${candidate.episode}"
+        )
 
         return try {
             val resolved = withTimeout(resolveTimeoutMs) {
@@ -164,6 +173,12 @@ class CloudStreamLinkResolver(
                     rawSubtitles = collectedSubs.toList()
                 )
 
+                BridgeLog.d(
+                    tag,
+                    "resolveLinks done: provider=${candidate.providerName} loadedType=${loadResponse.javaClass.simpleName} " +
+                        "rawLinks=${collectedLinks.size} mappedLinks=${links.size} subs=${subtitles.size} loadedOk=$loadedOk"
+                )
+
                 if (!loadedOk && links.isEmpty()) {
                     error("${candidate.providerName} bu içerik için oynatılabilir bağlantı döndürmedi")
                 }
@@ -182,10 +197,16 @@ class CloudStreamLinkResolver(
             }
             Result.success(resolved)
         } catch (tce: TimeoutCancellationException) {
+            BridgeLog.w(tag, "resolveLinks timeout: provider=${candidate.providerName} target=$redactedUrl")
             Result.failure(IllegalStateException("${candidate.providerName} bağlantı çözümleme zaman aşımına uğradı", tce))
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
+            BridgeLog.e(
+                tag,
+                "resolveLinks error: provider=${candidate.providerName} target=$redactedUrl reason=${t.message?.take(120)}",
+                t
+            )
             Result.failure(t)
         }
     }
@@ -253,10 +274,15 @@ class CloudStreamLinkResolver(
             }
         }
 
+        if (targetSeason == 0 && targetEpisode == 0) {
+            warnings += "Sezon/bölüm seçilmediği için ilk bölüm açıldı."
+            return validEpisodes.first().data
+        }
+
         error("İstenen S${targetSeason}B${targetEpisode} bölümü sağlayıcıda bulunamadı")
     }
 
     companion object {
-        const val DEFAULT_RESOLVE_TIMEOUT_MS = 15_000L
+        const val DEFAULT_RESOLVE_TIMEOUT_MS = 25_000L
     }
 }

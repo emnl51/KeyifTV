@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.plugins
 
 import android.content.Context
 import android.content.res.Resources
+import com.keyif.tv.cloudstream.BridgeLog
 import com.keyif.tv.cloudstream.CloudStreamExtractorRegistry
 import com.keyif.tv.cloudstream.CloudStreamProviderRegistry
 import com.lagradost.cloudstream3.MainAPI
@@ -33,16 +34,26 @@ abstract class BasePlugin {
     }
 
     fun registerMainAPI(api: MainAPI) {
+        val ownerPluginId = registeredPluginId.ifBlank { api.name }
         CloudStreamProviderRegistry.registerProvider(
-            pluginId = registeredPluginId.ifBlank { api.name },
+            pluginId = ownerPluginId,
             provider = api
+        )
+        BridgeLog.d(
+            "CloudStreamPlugin",
+            "registerMainAPI: plugin=$ownerPluginId api=${api.name} lang=${api.lang} types=${api.supportedTypes.map { it.name }}"
         )
     }
 
     fun registerExtractorAPI(extractor: ExtractorApi) {
+        val ownerPluginId = registeredPluginId.ifBlank { extractor.name }
         CloudStreamExtractorRegistry.registerExtractor(
-            pluginId = registeredPluginId.ifBlank { extractor.name },
+            pluginId = ownerPluginId,
             extractor = extractor
+        )
+        BridgeLog.d(
+            "CloudStreamPlugin",
+            "registerExtractorAPI: plugin=$ownerPluginId extractor=${extractor.name}"
         )
     }
 }

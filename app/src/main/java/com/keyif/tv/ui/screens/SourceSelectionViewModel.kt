@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.keyif.tv.cloudstream.CloudStreamLinkResolver
+import com.keyif.tv.cloudstream.CloudStreamPluginManager
 import com.keyif.tv.cloudstream.CloudStreamProviderRegistry
 import com.keyif.tv.cloudstream.CloudStreamSearchCoordinator
 import com.keyif.tv.cloudstream.LinkResolutionResult
@@ -17,11 +18,13 @@ import com.keyif.tv.domain.model.MediaType
 import com.keyif.tv.domain.player.EmbedPlayerCatalog
 import com.keyif.tv.domain.player.PlaybackSessionStore
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class ProviderRowUiState(
     val providerId: String,
@@ -70,7 +73,8 @@ class SourceSelectionViewModel(
     private val repository: KeyifTvRepository,
     private val searchCoordinator: CloudStreamSearchCoordinator,
     private val linkResolver: CloudStreamLinkResolver,
-    private val playbackSessionStore: PlaybackSessionStore
+    private val playbackSessionStore: PlaybackSessionStore,
+    private val pluginManager: CloudStreamPluginManager? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -111,6 +115,16 @@ class SourceSelectionViewModel(
         activeSearchId = searchId
 
         searchJob = viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(
+                isSearchingProviders = pluginManager != null && !pluginManager.isInitialized(),
+                linkResolution = LinkResolutionUiState.Idle
+            )
+            if (pluginManager != null && !pluginManager.isInitialized()) {
+                withContext(Dispatchers.IO) {
+                    runCatching { pluginManager.ensureInitialized() }
+                }
+            }
+
             val activeApis = CloudStreamProviderRegistry.allApis()
             val initialRows = activeApis.map { api ->
                 ProviderRowUiState(
@@ -288,7 +302,8 @@ class SourceSelectionViewModel(
         private val repository: KeyifTvRepository,
         private val searchCoordinator: CloudStreamSearchCoordinator,
         private val linkResolver: CloudStreamLinkResolver,
-        private val playbackSessionStore: PlaybackSessionStore
+        private val playbackSessionStore: PlaybackSessionStore,
+        private val pluginManager: CloudStreamPluginManager? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -300,7 +315,8 @@ class SourceSelectionViewModel(
                 repository = repository,
                 searchCoordinator = searchCoordinator,
                 linkResolver = linkResolver,
-                playbackSessionStore = playbackSessionStore
+                playbackSessionStore = playbackSessionStore,
+                pluginManager = pluginManager
             ) as T
         }
     }

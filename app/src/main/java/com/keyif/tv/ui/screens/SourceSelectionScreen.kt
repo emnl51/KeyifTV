@@ -42,6 +42,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.keyif.tv.cloudstream.CloudStreamLinkResolver
+import com.keyif.tv.cloudstream.CloudStreamPluginManager
 import com.keyif.tv.cloudstream.CloudStreamSearchCoordinator
 import com.keyif.tv.cloudstream.MatchConfidence
 import com.keyif.tv.cloudstream.ProviderSearchResult
@@ -70,7 +71,8 @@ fun SourceSelectionScreen(
     onBack: () -> Unit,
     onManagePlugins: () -> Unit,
     onPlayCloudStreamSession: (sessionId: String) -> Unit,
-    onPlayBuiltInSource: (sourceIndex: Int) -> Unit
+    onPlayBuiltInSource: (sourceIndex: Int) -> Unit,
+    pluginManager: CloudStreamPluginManager? = null
 ) {
     val vm: SourceSelectionViewModel = viewModel(
         key = "source_select_${mediaType.apiValue}_${mediaId}_${season}_${episode}",
@@ -82,7 +84,8 @@ fun SourceSelectionScreen(
             repository = repository,
             searchCoordinator = searchCoordinator,
             linkResolver = linkResolver,
-            playbackSessionStore = playbackSessionStore
+            playbackSessionStore = playbackSessionStore,
+            pluginManager = pluginManager
         )
     )
     val state by vm.uiState.collectAsStateWithLifecycle()

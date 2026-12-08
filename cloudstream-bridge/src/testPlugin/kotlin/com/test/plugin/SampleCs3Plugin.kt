@@ -3,18 +3,33 @@ package com.test.plugin
 import android.content.Context
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.cloudstream3.AcraApplication
-import com.lagradost.cloudstream3.Episode
+import com.lagradost.cloudstream3.Actor
+import com.lagradost.cloudstream3.CloudStreamApp
+import com.lagradost.cloudstream3.ErrorLoadingException
 import com.lagradost.cloudstream3.LoadResponse
+import com.lagradost.cloudstream3.LoadResponse.Companion.addActors
 import com.lagradost.cloudstream3.LoadResponse.Companion.addImdbId
+import com.lagradost.cloudstream3.LoadResponse.Companion.addTrailer
 import com.lagradost.cloudstream3.MainAPI
-import com.lagradost.cloudstream3.Qualities
+import com.lagradost.cloudstream3.MovieLoadResponse
+import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.SearchResponseList
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.base64Decode
 import com.lagradost.cloudstream3.base64Encode
+import com.lagradost.cloudstream3.fixUrlNull
 import com.lagradost.cloudstream3.getBaseDomain
 import com.lagradost.cloudstream3.httpsify
+import com.lagradost.cloudstream3.newEpisode
+import com.lagradost.cloudstream3.newMovieLoadResponse
+import com.lagradost.cloudstream3.newMovieSearchResponse
+import com.lagradost.cloudstream3.newSearchResponseList
+import com.lagradost.cloudstream3.newSubtitleFile
+import com.lagradost.cloudstream3.newTvSeriesLoadResponse
+import com.lagradost.cloudstream3.newTvSeriesSearchResponse
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.plugins.Plugin
 import com.lagradost.cloudstream3.utils.AppUtils
@@ -22,6 +37,8 @@ import com.lagradost.cloudstream3.utils.ExtractorApi
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.JsUnpacker
+import com.lagradost.cloudstream3.utils.Qualities
+import com.lagradost.cloudstream3.utils.getQualityFromName
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import org.jsoup.Jsoup
@@ -55,7 +72,7 @@ class SampleHostExtractor : ExtractorApi() {
         callback: (ExtractorLink) -> Unit
     ) {
         subtitleCallback(
-            SubtitleFile(
+            newSubtitleFile(
                 lang = "Türkçe",
                 url = "https://cdn.example.com/subs/tr.vtt"
             )
@@ -68,7 +85,7 @@ class SampleHostExtractor : ExtractorApi() {
                 type = ExtractorLinkType.M3U8
             ) {
                 this.referer = referer ?: mainUrl
-                this.quality = Qualities.P1080.value
+                this.quality = getQualityFromName("1080p")
                 this.headers = mapOf("X-Test-Header" to "ok")
             }
         )
@@ -91,6 +108,8 @@ class SampleStreamProvider : MainAPI() {
                 type = TvType.Movie
             ) {
                 year = 2024
+                score = Score.from10(8.6)
+                posterUrl = fixUrlNull("/poster/movie.jpg")
             },
             newTvSeriesSearchResponse(
                 name = "$title Dizi",
@@ -98,11 +117,13 @@ class SampleStreamProvider : MainAPI() {
                 type = TvType.TvSeries
             ) {
                 year = 2024
+                score = Score.from10(9.1)
             }
         )
     }
 
     override suspend fun load(url: String): LoadResponse {
+        require(CloudStreamApp.context != null) { "CloudStreamApp.context must be bound" }
         return if (url.contains("series-1")) {
             val eps = listOf(
                 newEpisode("ep:s1:e2") {
@@ -118,7 +139,10 @@ class SampleStreamProvider : MainAPI() {
                 episodes = eps
             ) {
                 year = 2024
+                score = Score.from10(9.1)
                 addImdbId("tt1234567")
+                addActors(listOf(Actor("Bryan Cranston", "https://img.example/bc.jpg") to "Walter White"))
+                addTrailer("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
             }
         } else {
             newMovieLoadResponse(
@@ -128,7 +152,10 @@ class SampleStreamProvider : MainAPI() {
                 dataUrl = "https://samplehost.example/embed/abc"
             ) {
                 year = 2024
+                score = Score.from10(8.6)
                 addImdbId("tt7654321")
+                addActors(listOf("Matthew McConaughey"))
+                addTrailer("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
             }
         }
     }
@@ -163,6 +190,60 @@ class SampleStreamProvider : MainAPI() {
                 }
             )
         }
+        return true
+    }
+}
+
+/**
+ * Mirrors CloudStream v2 plugins (like BigBullPremium) that override search(query, page)
+ * returning SearchResponseList and access top-level MainActivityKt.getApp() + ErrorLoadingException.
+ */
+class PagedSearchAbiProvider : MainAPI() {
+    override var name: String = "PagedAbiProvider"
+    override var mainUrl: String = "https://paged.example"
+    override var lang: String = "tr"
+    override val supportedTypes: Set<TvType> = setOf(TvType.Movie, TvType.TvSeries)
+
+    override suspend fun search(query: String, page: Int): SearchResponseList {
+        if (query == "error_trigger") {
+            throw ErrorLoadingException("Test error loading exception")
+        }
+        val items = listOf(
+            newMovieSearchResponse("$query ($page)", "/paged/$query", TvType.Movie) {
+                year = 2025
+                score = Score.from10(8.2)
+            }
+        )
+        return newSearchResponseList(items, hasNext = false)
+    }
+
+    suspend fun fetchWithAppClient(url: String): String {
+        return app.get(url).text
+    }
+
+    override suspend fun load(url: String): LoadResponse {
+        return newMovieLoadResponse(
+            name = "Paged Movie",
+            url = url,
+            type = TvType.Movie,
+            dataUrl = "https://cdn.example.com/paged.m3u8"
+        ) {
+            year = 2025
+        }
+    }
+
+    override suspend fun loadLinks(
+        data: String,
+        isCasting: Boolean,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        callback(
+            newExtractorLink(name, "$name HLS", data, ExtractorLinkType.M3U8) {
+                this.quality = Qualities.P1080.value
+                this.referer = mainUrl
+            }
+        )
         return true
     }
 }
