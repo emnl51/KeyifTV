@@ -52,10 +52,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import com.keyif.tv.cloudstream.CloudStreamInstalledPluginConfig
+import com.keyif.tv.cloudstream.CloudStreamManagerUiState
+import com.keyif.tv.cloudstream.CloudStreamPluginManager
+import com.keyif.tv.cloudstream.CloudStreamRepoConfig
 import com.keyif.tv.data.repository.KeyifTvEngineSnapshot
 import com.keyif.tv.data.repository.KeyifTvRepository
 import com.keyif.tv.domain.model.AppCacheStats
@@ -63,13 +67,15 @@ import com.keyif.tv.domain.model.GenreCatalog
 import com.keyif.tv.domain.model.LocalDatabaseStats
 import com.keyif.tv.ui.theme.KeyifTvColors
 import com.keyif.tv.ui.theme.TvOverscan
+import kotlinx.coroutines.launch
 
-private enum class SettingsTab(
+enum class SettingsTab(
     val labelTr: String,
     val testTag: String
 ) {
     ACCOUNT("Hesap", "settings_tab_account"),
     API("API", "settings_tab_api"),
+    PLUGINS("Eklentiler", "settings_tab_plugins"),
     RECOMMENDATION("Öneri", "settings_tab_recommendation"),
     FILTERS("Filtre", "settings_tab_filters"),
     CACHE("Önbellek", "settings_tab_cache")
@@ -78,18 +84,46 @@ private enum class SettingsTab(
 @Composable
 fun SettingsScreen(
     snapshot: KeyifTvEngineSnapshot,
-    repository: KeyifTvRepository
+    repository: KeyifTvRepository,
+    pluginManager: CloudStreamPluginManager? = null,
+    initialTabKey: String = ""
 ) {
     val prefs = snapshot.preferences
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var selectedTab by rememberSaveable { mutableStateOf(SettingsTab.ACCOUNT) }
+    val initialTab = remember(initialTabKey) {
+        SettingsTab.entries.firstOrNull { it.name.equals(initialTabKey, ignoreCase = true) }
+            ?: SettingsTab.ACCOUNT
+    }
+    var selectedTab by rememberSaveable(initialTabKey) { mutableStateOf(initialTab) }
+
+    LaunchedEffect(initialTabKey) {
+        val matched = SettingsTab.entries.firstOrNull { it.name.equals(initialTabKey, ignoreCase = true) }
+        if (matched != null) {
+            selectedTab = matched
+        }
+    }
 
     val tmdbAccountState = rememberTmdbAccountSettingsState()
     var apiKeyDraft by remember(prefs.tmdbApiKey) { mutableStateOf(prefs.tmdbApiKey) }
     var apiStatusMessage by remember { mutableStateOf<String?>(null) }
     var presetStatusMessage by remember { mutableStateOf<String?>(null) }
     var isSyncing by remember { mutableStateOf(false) }
+
+    var repoUrlDraft by rememberSaveable { mutableStateOf("") }
+    var pendingConsentRepo by remember { mutableStateOf<CloudStreamRepoConfig?>(null) }
+    var pendingEnableAfterConsentPluginId by remember { mutableStateOf<String?>(null) }
+
+    val pluginStateFlow = pluginManager?.state
+    val pluginUiState by if (pluginStateFlow != null) {
+        pluginStateFlow.collectAsStateWithLifecycle()
+    } else {
+        remember { mutableStateOf(CloudStreamManagerUiState()) }
+    }
+
+    LaunchedEffect(pluginManager) {
+        pluginManager?.initializeFromStorage()
+    }
 
     var dbStats by remember { mutableStateOf<LocalDatabaseStats?>(null) }
     var appCacheStats by remember { mutableStateOf<AppCacheStats?>(null) }
@@ -116,132 +150,214 @@ fun SettingsScreen(
         refreshLocalStats()
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(KeyifTvColors.Background)
     ) {
-        // Compact single-row top header + horizontal tabs
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    start = TvOverscan.Horizontal,
-                    end = TvOverscan.Horizontal,
-                    top = TvOverscan.Vertical,
-                    bottom = 10.dp
-                ),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Ayarlar",
-                style = MaterialTheme.typography.titleLarge,
-                color = KeyifTvColors.TextPrimary
-            )
-
-            Box(modifier = Modifier.weight(1f)) {
-                SettingsTopTabBar(
-                    selectedTab = selectedTab,
-                    onSelectTab = { selectedTab = it }
-                )
-            }
-        }
-
-        // Focused single-category content area
-        AnimatedContent(
-            targetState = selectedTab,
-            transitionSpec = {
-                fadeIn(animationSpec = tween(100)) togetherWith fadeOut(animationSpec = tween(80))
-            },
-            modifier = Modifier.weight(1f),
-            label = "settingsTabContent"
-        ) { activeTab ->
-            val tabListState = rememberLazyListState()
-
-            LaunchedEffect(activeTab) {
-                tabListState.scrollToItem(0)
-            }
-
-            LazyColumn(
-                state = tabListState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = TvOverscan.Horizontal,
-                    end = TvOverscan.Horizontal,
-                    top = 4.dp,
-                    bottom = TvOverscan.Vertical
-                ),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Compact single-row top header + horizontal tabs
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = TvOverscan.Horizontal,
+                        end = TvOverscan.Horizontal,
+                        top = TvOverscan.Vertical,
+                        bottom = 10.dp
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                when (activeTab) {
-                    SettingsTab.ACCOUNT -> {
-                        tmdbAccountSettingsItems(
-                            snapshot = snapshot,
-                            repository = repository,
-                            scope = scope,
-                            state = tmdbAccountState,
-                            onOpenConnectionSettings = {
-                                selectedTab = SettingsTab.API
-                            }
-                        )
-                    }
+                Text(
+                    text = "Ayarlar",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = KeyifTvColors.TextPrimary
+                )
 
-                    SettingsTab.API -> {
-                        apiConnectionSettingsItems(
-                            context = context,
-                            prefs = prefs,
-                            repository = repository,
-                            scope = scope,
-                            apiKeyDraft = apiKeyDraft,
-                            onApiKeyDraftChange = { apiKeyDraft = it },
-                            isSyncing = isSyncing,
-                            onSetSyncing = { isSyncing = it },
-                            statusMessage = apiStatusMessage,
-                            onSetStatusMessage = { apiStatusMessage = it },
-                            tmdbAccountState = tmdbAccountState,
-                            onRefreshStats = refreshLocalStats
-                        )
-                    }
+                Box(modifier = Modifier.weight(1f)) {
+                    SettingsTopTabBar(
+                        selectedTab = selectedTab,
+                        onSelectTab = { selectedTab = it }
+                    )
+                }
+            }
 
-                    SettingsTab.RECOMMENDATION -> {
-                        recommendationSettingsItems(
-                            prefs = prefs,
-                            repository = repository,
-                            scope = scope,
-                            presetStatusMessage = presetStatusMessage,
-                            onSetPresetStatusMessage = { presetStatusMessage = it }
-                        )
-                    }
+            // Focused single-category content area
+            AnimatedContent(
+                targetState = selectedTab,
+                transitionSpec = {
+                    fadeIn(animationSpec = tween(100)) togetherWith fadeOut(animationSpec = tween(80))
+                },
+                modifier = Modifier.weight(1f),
+                label = "settingsTabContent"
+            ) { activeTab ->
+                val tabListState = rememberLazyListState()
 
-                    SettingsTab.FILTERS -> {
-                        filterSettingsItems(
-                            prefs = prefs,
-                            allGenres = allGenres,
-                            repository = repository,
-                            scope = scope
-                        )
-                    }
+                LaunchedEffect(activeTab) {
+                    tabListState.scrollToItem(0)
+                }
 
-                    SettingsTab.CACHE -> {
-                        cacheManagementSettingsItems(
-                            context = context,
-                            snapshot = snapshot,
-                            repository = repository,
-                            scope = scope,
-                            dbStats = dbStats,
-                            appCacheStats = appCacheStats,
-                            onSetAppCacheStats = { appCacheStats = it },
-                            isClearingImageCache = isClearingImageCache,
-                            onSetClearingImageCache = { isClearingImageCache = it },
-                            isClearingDataCache = isClearingDataCache,
-                            onSetClearingDataCache = { isClearingDataCache = it },
-                            cacheStatusMessage = cacheStatusMessage,
-                            onSetCacheStatusMessage = { cacheStatusMessage = it }
-                        )
+                LazyColumn(
+                    state = tabListState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = TvOverscan.Horizontal,
+                        end = TvOverscan.Horizontal,
+                        top = 4.dp,
+                        bottom = TvOverscan.Vertical
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    when (activeTab) {
+                        SettingsTab.ACCOUNT -> {
+                            tmdbAccountSettingsItems(
+                                snapshot = snapshot,
+                                repository = repository,
+                                scope = scope,
+                                state = tmdbAccountState,
+                                onOpenConnectionSettings = {
+                                    selectedTab = SettingsTab.API
+                                }
+                            )
+                        }
+
+                        SettingsTab.API -> {
+                            apiConnectionSettingsItems(
+                                context = context,
+                                prefs = prefs,
+                                repository = repository,
+                                scope = scope,
+                                apiKeyDraft = apiKeyDraft,
+                                onApiKeyDraftChange = { apiKeyDraft = it },
+                                isSyncing = isSyncing,
+                                onSetSyncing = { isSyncing = it },
+                                statusMessage = apiStatusMessage,
+                                onSetStatusMessage = { apiStatusMessage = it },
+                                tmdbAccountState = tmdbAccountState,
+                                onRefreshStats = refreshLocalStats
+                            )
+                        }
+
+                        SettingsTab.PLUGINS -> {
+                            pluginManagementSettingsItems(
+                                uiState = pluginUiState,
+                                repoUrlDraft = repoUrlDraft,
+                                onRepoUrlDraftChange = { repoUrlDraft = it },
+                                onAddRepository = {
+                                    val mgr = pluginManager ?: return@pluginManagementSettingsItems
+                                    val cleanUrl = repoUrlDraft.trim()
+                                    if (cleanUrl.isNotEmpty()) {
+                                        scope.launch {
+                                            mgr.addRepository(cleanUrl).onSuccess { added ->
+                                                repoUrlDraft = ""
+                                                pendingConsentRepo = added
+                                            }
+                                        }
+                                    }
+                                },
+                                onRequestConsent = { repo ->
+                                    pendingEnableAfterConsentPluginId = null
+                                    pendingConsentRepo = repo
+                                },
+                                onRevokeConsent = { repoUrl ->
+                                    scope.launch { pluginManager?.revokeRepositoryConsent(repoUrl) }
+                                },
+                                onSyncRepository = { repoUrl ->
+                                    scope.launch { pluginManager?.syncRepository(repoUrl) }
+                                },
+                                onToggleRepoEnabled = { repoUrl, nextEnabled ->
+                                    scope.launch { pluginManager?.toggleRepositoryEnabled(repoUrl, nextEnabled) }
+                                },
+                                onRemoveRepository = { repoUrl ->
+                                    scope.launch { pluginManager?.removeRepository(repoUrl) }
+                                },
+                                onEnableOrRequestConsentPlugin = { plugin: CloudStreamInstalledPluginConfig ->
+                                    val mgr = pluginManager ?: return@pluginManagementSettingsItems
+                                    val repo = pluginUiState.repositories.firstOrNull {
+                                        it.url.equals(plugin.repoUrl, ignoreCase = true)
+                                    }
+                                    if (repo != null && !repo.consentGranted) {
+                                        pendingEnableAfterConsentPluginId = plugin.pluginId
+                                        pendingConsentRepo = repo
+                                    } else {
+                                        scope.launch { mgr.enablePlugin(plugin.pluginId) }
+                                    }
+                                },
+                                onDisablePlugin = { pluginId ->
+                                    scope.launch { pluginManager?.disablePlugin(pluginId) }
+                                },
+                                onUpdatePlugin = { pluginId ->
+                                    scope.launch { pluginManager?.updatePlugin(pluginId) }
+                                },
+                                onUninstallPlugin = { pluginId ->
+                                    scope.launch { pluginManager?.uninstallPlugin(pluginId) }
+                                }
+                            )
+                        }
+
+                        SettingsTab.RECOMMENDATION -> {
+                            recommendationSettingsItems(
+                                prefs = prefs,
+                                repository = repository,
+                                scope = scope,
+                                presetStatusMessage = presetStatusMessage,
+                                onSetPresetStatusMessage = { presetStatusMessage = it }
+                            )
+                        }
+
+                        SettingsTab.FILTERS -> {
+                            filterSettingsItems(
+                                prefs = prefs,
+                                allGenres = allGenres,
+                                repository = repository,
+                                scope = scope
+                            )
+                        }
+
+                        SettingsTab.CACHE -> {
+                            cacheManagementSettingsItems(
+                                context = context,
+                                snapshot = snapshot,
+                                repository = repository,
+                                scope = scope,
+                                dbStats = dbStats,
+                                appCacheStats = appCacheStats,
+                                onSetAppCacheStats = { appCacheStats = it },
+                                isClearingImageCache = isClearingImageCache,
+                                onSetClearingImageCache = { isClearingImageCache = it },
+                                isClearingDataCache = isClearingDataCache,
+                                onSetClearingDataCache = { isClearingDataCache = it },
+                                cacheStatusMessage = cacheStatusMessage,
+                                onSetCacheStatusMessage = { cacheStatusMessage = it }
+                            )
+                        }
                     }
                 }
             }
+        }
+
+        val consentRepo = pendingConsentRepo
+        if (consentRepo != null) {
+            RepositorySecurityConsentDialog(
+                repo = consentRepo,
+                onAccept = {
+                    val targetRepoUrl = consentRepo.url
+                    val pluginToEnable = pendingEnableAfterConsentPluginId
+                    pendingConsentRepo = null
+                    pendingEnableAfterConsentPluginId = null
+                    scope.launch {
+                        pluginManager?.grantRepositoryConsent(targetRepoUrl)
+                        if (pluginToEnable != null) {
+                            pluginManager?.enablePlugin(pluginToEnable)
+                        }
+                    }
+                },
+                onDismiss = {
+                    pendingConsentRepo = null
+                    pendingEnableAfterConsentPluginId = null
+                }
+            )
         }
     }
 }

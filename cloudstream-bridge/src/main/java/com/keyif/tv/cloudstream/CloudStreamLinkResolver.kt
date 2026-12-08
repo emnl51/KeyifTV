@@ -1,0 +1,262 @@
+package com.keyif.tv.cloudstream
+
+import com.lagradost.cloudstream3.AnimeLoadResponse
+import com.lagradost.cloudstream3.Episode
+import com.lagradost.cloudstream3.LiveStreamLoadResponse
+import com.lagradost.cloudstream3.LoadResponse
+import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.MovieLoadResponse
+import com.lagradost.cloudstream3.Qualities
+import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.TvSeriesLoadResponse
+import com.lagradost.cloudstream3.utils.DrmExtractorLink
+import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.ExtractorLinkType
+import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
+
+object CloudStreamLinkMapper {
+
+    fun mapLinksAndSubtitles(
+        providerId: String,
+        providerName: String,
+        rawLinks: List<ExtractorLink>,
+        rawSubtitles: List<SubtitleFile>
+    ): Pair<List<ResolvedCloudStreamLink>, List<ResolvedSubtitleTrack>> {
+        val mappedSubtitles = rawSubtitles
+            .filter { CloudStreamRuntimeHost.isSupportedMediaOrWebUrl(it.url) }
+            .distinctBy { it.url.trim() }
+            .map { sub ->
+                val urlClean = sub.url.trim()
+                val mime = when {
+                    urlClean.contains(".srt", ignoreCase = true) -> "application/x-subrip"
+                    urlClean.contains(".ass", ignoreCase = true) || urlClean.contains(".ssa", ignoreCase = true) -> "text/x-ssa"
+                    else -> "text/vtt"
+                }
+                ResolvedSubtitleTrack(
+                    url = urlClean,
+                    language = sub.lang.trim().ifBlank { "und" },
+                    label = sub.lang.trim().ifBlank { "Altyazı" },
+                    mimeType = mime
+                )
+            }
+
+        val mappedLinks = rawLinks
+            .filter { link ->
+                link.type != ExtractorLinkType.TORRENT &&
+                    link.type != ExtractorLinkType.MAGNET &&
+                    link.type != ExtractorLinkType.NONE &&
+                    CloudStreamRuntimeHost.isSupportedMediaOrWebUrl(link.url)
+            }
+            .distinctBy { "${it.url.trim()}|${it.quality}|${it.source}|${it.name}" }
+            .mapIndexed { idx, link ->
+                val cookieHeader = link.headers.entries
+                    .firstOrNull { it.key.equals("cookie", ignoreCase = true) }
+                    ?.value
+
+                val isDirect = link.isM3u8 ||
+                    link.isDash ||
+                    link.type == ExtractorLinkType.M3U8 ||
+                    link.type == ExtractorLinkType.DASH ||
+                    link.type == ExtractorLinkType.VIDEO
+
+                val streamTypeName = when {
+                    link.isM3u8 || link.type == ExtractorLinkType.M3U8 -> "HLS (M3U8)"
+                    link.isDash || link.type == ExtractorLinkType.DASH -> "DASH (MPD)"
+                    else -> "Doğrudan Video"
+                }
+
+                val drmInfo = if (link is DrmExtractorLink && link.licenseUrl.isNotBlank()) {
+                    ResolvedDrmInfo(
+                        scheme = link.uuid,
+                        licenseUrl = link.licenseUrl,
+                        headers = link.keyRequestParameters
+                    )
+                } else {
+                    null
+                }
+
+                val qualityStr = when {
+                    link.quality >= Qualities.P2160.value -> "4K (2160p)"
+                    link.quality >= Qualities.P1440.value -> "1440p"
+                    link.quality >= Qualities.P1080.value -> "1080p"
+                    link.quality >= Qualities.P720.value -> "720p"
+                    link.quality >= Qualities.P480.value -> "480p"
+                    link.quality >= Qualities.P360.value -> "360p"
+                    link.quality > 0 && link.quality != Qualities.Unknown.value -> "${link.quality}p"
+                    else -> "Oto"
+                }
+
+                val displaySource = link.source.ifBlank { providerName }
+                val displayName = link.name.ifBlank { displaySource }
+
+                ResolvedCloudStreamLink(
+                    id = "${providerId}_${idx}_${link.url.hashCode()}",
+                    providerId = providerId,
+                    providerName = providerName,
+                    sourceName = displaySource,
+                    label = displayName,
+                    url = link.url.trim(),
+                    referer = link.referer.trim(),
+                    headers = link.headers,
+                    cookies = cookieHeader,
+                    quality = link.quality,
+                    qualityLabel = qualityStr,
+                    language = "",
+                    streamTypeName = streamTypeName,
+                    isDirectStream = isDirect,
+                    subtitles = mappedSubtitles,
+                    drmConfig = drmInfo
+                )
+            }
+            .sortedWith(
+                compareByDescending<ResolvedCloudStreamLink> { it.isDirectStream }
+                    .thenByDescending { it.quality }
+                    .thenBy { it.sourceName.lowercase(Locale.ROOT) }
+            )
+
+        return mappedLinks to mappedSubtitles
+    }
+}
+
+/**
+ * Resolves playable links for a single selected `ProviderSearchResult` strictly on demand
+ * via `MainAPI.load(url)` and `MainAPI.loadLinks(...)`.
+ */
+class CloudStreamLinkResolver(
+    private val apiLookup: (String) -> MainAPI? = { CloudStreamProviderRegistry.getApiByName(it) },
+    private val resolveTimeoutMs: Long = DEFAULT_RESOLVE_TIMEOUT_MS
+) {
+    suspend fun resolveLinks(candidate: ProviderSearchResult): Result<LinkResolutionResult> {
+        val api = apiLookup(candidate.providerId)
+            ?: return Result.failure(IllegalStateException("${candidate.providerName} sağlayıcısı yüklü değil"))
+
+        return try {
+            val resolved = withTimeout(resolveTimeoutMs) {
+                val loadResponse = api.load(candidate.url)
+                    ?: error("${candidate.providerName} içerik detayını yükleyemedi")
+
+                val warnings = mutableListOf<String>()
+                val targetData = selectPlayableData(
+                    loadResponse = loadResponse,
+                    targetSeason = candidate.season,
+                    targetEpisode = candidate.episode,
+                    warnings = warnings
+                )
+
+                val collectedLinks = CopyOnWriteArrayList<ExtractorLink>()
+                val collectedSubs = CopyOnWriteArrayList<SubtitleFile>()
+
+                val loadedOk = api.loadLinks(
+                    data = targetData,
+                    isCasting = false,
+                    subtitleCallback = { sub -> collectedSubs.add(sub) },
+                    callback = { link -> collectedLinks.add(link) }
+                )
+
+                val (links, subtitles) = CloudStreamLinkMapper.mapLinksAndSubtitles(
+                    providerId = candidate.providerId,
+                    providerName = candidate.providerName,
+                    rawLinks = collectedLinks.toList(),
+                    rawSubtitles = collectedSubs.toList()
+                )
+
+                if (!loadedOk && links.isEmpty()) {
+                    error("${candidate.providerName} bu içerik için oynatılabilir bağlantı döndürmedi")
+                }
+
+                LinkResolutionResult(
+                    providerId = candidate.providerId,
+                    providerName = candidate.providerName,
+                    loadedTitle = loadResponse.name.ifBlank { candidate.title },
+                    targetSeason = candidate.season,
+                    targetEpisode = candidate.episode,
+                    links = links,
+                    subtitles = subtitles,
+                    loadResponse = loadResponse,
+                    warnings = warnings
+                )
+            }
+            Result.success(resolved)
+        } catch (tce: TimeoutCancellationException) {
+            Result.failure(IllegalStateException("${candidate.providerName} bağlantı çözümleme zaman aşımına uğradı", tce))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    private fun selectPlayableData(
+        loadResponse: LoadResponse,
+        targetSeason: Int,
+        targetEpisode: Int,
+        warnings: MutableList<String>
+    ): String {
+        return when (loadResponse) {
+            is MovieLoadResponse -> loadResponse.dataUrl.ifBlank { loadResponse.url }
+            is LiveStreamLoadResponse -> loadResponse.dataUrl.ifBlank { loadResponse.url }
+            is TvSeriesLoadResponse -> pickEpisodeData(
+                episodes = loadResponse.episodes,
+                targetSeason = targetSeason,
+                targetEpisode = targetEpisode,
+                warnings = warnings
+            )
+            is AnimeLoadResponse -> {
+                val allEpisodes = loadResponse.episodes.values.flatten()
+                pickEpisodeData(
+                    episodes = allEpisodes,
+                    targetSeason = targetSeason,
+                    targetEpisode = targetEpisode,
+                    warnings = warnings
+                )
+            }
+            else -> loadResponse.url
+        }
+    }
+
+    private fun pickEpisodeData(
+        episodes: List<Episode>,
+        targetSeason: Int,
+        targetEpisode: Int,
+        warnings: MutableList<String>
+    ): String {
+        if (episodes.isEmpty()) {
+            error("Sağlayıcıda oynatılabilir bölüm bulunamadı")
+        }
+        val validEpisodes = episodes.filter { it.data.isNotBlank() }
+        if (validEpisodes.isEmpty()) {
+            error("Bölümler için geçerli veri bağlantısı bulunamadı")
+        }
+
+        if (targetSeason > 0 && targetEpisode > 0) {
+            val exact = validEpisodes.firstOrNull {
+                it.season == targetSeason && it.episode == targetEpisode
+            }
+            if (exact != null) return exact.data
+        }
+
+        if (targetEpisode > 0) {
+            val epOnly = validEpisodes.firstOrNull {
+                (it.season == null || it.season == 1 || it.season == targetSeason) &&
+                    it.episode == targetEpisode
+            } ?: validEpisodes.firstOrNull { it.episode == targetEpisode }
+            if (epOnly != null) return epOnly.data
+
+            val positional = validEpisodes.getOrNull(targetEpisode - 1)
+            if (positional != null && targetSeason <= 1) {
+                warnings += "Bölüm numarası açıkça eşleşmedi, sıra konumu (B$targetEpisode) kullanıldı."
+                return positional.data
+            }
+        }
+
+        error("İstenen S${targetSeason}B${targetEpisode} bölümü sağlayıcıda bulunamadı")
+    }
+
+    companion object {
+        const val DEFAULT_RESOLVE_TIMEOUT_MS = 15_000L
+    }
+}

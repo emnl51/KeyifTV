@@ -13,6 +13,7 @@ import com.keyif.tv.data.local.PersonEntity
 import com.keyif.tv.data.local.TmdbResponseCacheEntity
 import com.keyif.tv.data.local.UserInteractionEntity
 import com.keyif.tv.data.local.UserPreferencesRepository
+import com.keyif.tv.cloudstream.TmdbSearchContext
 import com.keyif.tv.data.remote.KeyifTvAiClient
 import com.keyif.tv.data.remote.RottenTomatoesClient
 import com.keyif.tv.data.remote.TmdbReviewEntry
@@ -460,6 +461,7 @@ class KeyifTvRepository(
         const val CAT_SEARCH = "search"
         const val CAT_DISCOVER = "discover"
         const val CAT_GENRES = "genres"
+        const val CAT_EXTERNAL_IDS = "external_ids"
     }
 
     private data class CachedHomeRailsEntry(
@@ -1978,6 +1980,50 @@ class KeyifTvRepository(
             evaluation = full,
             page = page,
             pageSize = pageSize
+        )
+    }
+
+    suspend fun loadImdbExternalId(
+        mediaId: Int,
+        mediaType: MediaType,
+        forceRefresh: Boolean = false
+    ): String? = withContext(Dispatchers.IO) {
+        val cacheKey = "external_ids:${mediaType.apiValue}:$mediaId"
+        deduplicated("$cacheKey:$forceRefresh") {
+            if (!forceRefresh) {
+                readCacheEntry<String>(cacheKey)?.takeIf { it.isNotBlank() }?.let { return@deduplicated it }
+            }
+            val apiKey = prefsRepo.preferencesFlow.first().tmdbApiKey.trim()
+            if (apiKey.isNotEmpty() && isOnline()) {
+                val imdbId = tmdbClient.fetchImdbExternalId(apiKey, mediaId, mediaType)
+                if (!imdbId.isNullOrBlank()) {
+                    writeCacheEntry(cacheKey, CAT_EXTERNAL_IDS, imdbId, TTL_24_HOURS_MS)
+                    return@deduplicated imdbId
+                }
+            }
+            readCacheEntry<String>(cacheKey, allowExpired = true)?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    suspend fun buildTmdbSearchContext(
+        mediaId: Int,
+        mediaType: MediaType,
+        season: Int = 0,
+        episode: Int = 0
+    ): TmdbSearchContext? {
+        val detail = loadMediaFullDetail(mediaId, mediaType)
+        val fallbackLocal = dao.observeMediaWithCredits("${mediaType.apiValue}_$mediaId").first()?.toDomain()?.media
+        val media = detail?.media ?: fallbackLocal ?: return null
+        val imdbId = loadImdbExternalId(mediaId, mediaType)
+        return TmdbSearchContext(
+            tmdbId = media.id,
+            imdbId = imdbId,
+            mediaTypeRaw = media.mediaType.apiValue,
+            title = media.title,
+            originalTitle = media.originalTitle.ifBlank { media.title },
+            releaseYear = media.releaseYear,
+            season = season,
+            episode = episode
         )
     }
 

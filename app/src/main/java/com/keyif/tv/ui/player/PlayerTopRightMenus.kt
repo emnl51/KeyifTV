@@ -56,6 +56,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
+import com.keyif.tv.cloudstream.ResolvedCloudStreamLink
 import com.keyif.tv.domain.model.EmbedPlayerSource
 import com.keyif.tv.domain.model.EpisodeWatchHistory
 import com.keyif.tv.domain.model.TvEpisodeItem
@@ -81,6 +82,11 @@ fun PlayerTopRightMenuHost(
     sources: List<EmbedPlayerSource>,
     selectedSourceIndex: Int,
     onSelectSource: (Int) -> Unit,
+    cloudStreamProviderName: String = "",
+    cloudStreamLinks: List<ResolvedCloudStreamLink> = emptyList(),
+    selectedCloudStreamIndex: Int = -1,
+    usingCloudStreamSource: Boolean = false,
+    onSelectCloudStreamLink: (Int) -> Unit = {},
     seasons: List<TvSeasonSummary>,
     drawerSeasonNumber: Int,
     onSelectSeason: (Int) -> Unit,
@@ -116,8 +122,8 @@ fun PlayerTopRightMenuHost(
         )
 
         val cardShape = RoundedCornerShape(16.dp)
-        val maxCardWidth = if (activeMenu == PlayerTopRightMenu.SOURCES) 390.dp else 520.dp
-        val maxCardHeight = if (activeMenu == PlayerTopRightMenu.SOURCES) 460.dp else 560.dp
+        val maxCardWidth = if (activeMenu == PlayerTopRightMenu.SOURCES) 420.dp else 520.dp
+        val maxCardHeight = if (activeMenu == PlayerTopRightMenu.SOURCES) 520.dp else 560.dp
 
         Column(
             modifier = Modifier
@@ -144,6 +150,11 @@ fun PlayerTopRightMenuHost(
                     SourcesFloatingCardContent(
                         sources = sources,
                         selectedSourceIndex = selectedSourceIndex,
+                        cloudStreamProviderName = cloudStreamProviderName,
+                        cloudStreamLinks = cloudStreamLinks,
+                        selectedCloudStreamIndex = selectedCloudStreamIndex,
+                        usingCloudStreamSource = usingCloudStreamSource,
+                        onSelectCloudStreamLink = onSelectCloudStreamLink,
                         closeFocusRequester = closeFocusRequester,
                         onSelectSource = onSelectSource,
                         onDismiss = onDismiss
@@ -177,6 +188,11 @@ fun PlayerTopRightMenuHost(
 private fun SourcesFloatingCardContent(
     sources: List<EmbedPlayerSource>,
     selectedSourceIndex: Int,
+    cloudStreamProviderName: String,
+    cloudStreamLinks: List<ResolvedCloudStreamLink>,
+    selectedCloudStreamIndex: Int,
+    usingCloudStreamSource: Boolean,
+    onSelectCloudStreamLink: (Int) -> Unit,
     closeFocusRequester: FocusRequester,
     onSelectSource: (Int) -> Unit,
     onDismiss: () -> Unit
@@ -206,8 +222,13 @@ private fun SourcesFloatingCardContent(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val summaryText = if (cloudStreamLinks.isNotEmpty()) {
+                    "${cloudStreamLinks.size} Eklenti · ${sources.size} Yerleşik"
+                } else {
+                    "${sources.size} Yerleşik Kaynak"
+                }
                 Text(
-                    text = "${sources.size} Yerleşik Kaynak",
+                    text = summaryText,
                     style = MaterialTheme.typography.labelMedium,
                     color = KeyifTvColors.TextSecondary,
                     maxLines = 1
@@ -229,11 +250,80 @@ private fun SourcesFloatingCardContent(
 
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = Modifier.fillMaxWidth()
     ) {
+        if (cloudStreamLinks.isNotEmpty()) {
+            item(key = "cs_header") {
+                Text(
+                    text = cloudStreamProviderName.ifBlank { "CloudStream Bağlantıları" },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = KeyifTvColors.PrimaryAmber,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+                )
+            }
+            itemsIndexed(cloudStreamLinks, key = { idx, link -> "cs_${idx}_${link.id}" }) { idx, link ->
+                val selected = usingCloudStreamSource && idx == selectedCloudStreamIndex
+                KeyifTvButton(
+                    onClick = { onSelectCloudStreamLink(idx) },
+                    containerColor = if (selected) KeyifTvColors.PrimaryAmber else KeyifTvColors.Surface,
+                    contentColor = if (selected) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
+                    focusedContainerColor = Color(0xFFFBBF24),
+                    focusedContentColor = Color(0xFF0B0E14),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("player_cs_link_$idx")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "${link.sourceName} · ${link.qualityLabel}",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = listOfNotNull(
+                                    link.streamTypeName,
+                                    link.subtitles.takeIf { it.isNotEmpty() }?.let { "${it.size} altyazı" },
+                                    link.drmConfig?.let { "DRM" }
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) Color(0xFF0B0E14) else KeyifTvColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (selected) {
+                            Text(
+                                text = "Aktif",
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(start = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            item(key = "builtin_header") {
+                Text(
+                    text = "KeyifTV Yerleşik Kaynakları",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = KeyifTvColors.TextSecondary,
+                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                )
+            }
+        }
+
         itemsIndexed(sources, key = { _, src -> src.id }) { idx, src ->
-            val selected = idx == selectedSourceIndex
+            val selected = !usingCloudStreamSource && idx == selectedSourceIndex
             val tag = buildString {
                 if (src.recommended) append(" ★")
                 else if (src.fast) append(" ⚡")

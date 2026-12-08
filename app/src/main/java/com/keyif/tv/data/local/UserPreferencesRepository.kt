@@ -9,19 +9,29 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.keyif.tv.cloudstream.CloudStreamPluginPreferencesSnapshot
+import com.keyif.tv.cloudstream.CloudStreamPreferencesStore
 import com.keyif.tv.config.ProjectApiConfig
 import com.keyif.tv.domain.model.DiscoveryMode
 import com.keyif.tv.domain.model.PreferredEra
 import com.keyif.tv.domain.model.TmdbAccountSession
 import com.keyif.tv.domain.model.UserPreferences
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 private val Context.userPrefsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "keyif_tv_preferences"
 )
 
-class UserPreferencesRepository(private val context: Context) {
+class UserPreferencesRepository(private val context: Context) : CloudStreamPreferencesStore {
+
+    private val cloudStreamJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
     private object Keys {
         val DIRECTOR_WEIGHT = intPreferencesKey("director_weight")
@@ -42,6 +52,8 @@ class UserPreferencesRepository(private val context: Context) {
         val TMDB_ACCOUNT_ID = intPreferencesKey("tmdb_account_id")
         val TMDB_USERNAME = stringPreferencesKey("tmdb_username")
         val TMDB_AVATAR_PATH = stringPreferencesKey("tmdb_avatar_path")
+
+        val CLOUDSTREAM_SNAPSHOT_JSON = stringPreferencesKey("cloudstream_plugins_snapshot_json")
     }
 
     private fun decodePreferences(prefs: Preferences): UserPreferences {
@@ -81,6 +93,21 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.userPrefsDataStore.data.map(::decodePreferences)
+
+    override suspend fun loadSnapshot(): CloudStreamPluginPreferencesSnapshot {
+        val raw = context.userPrefsDataStore.data.first()[Keys.CLOUDSTREAM_SNAPSHOT_JSON].orEmpty()
+        if (raw.isBlank()) return CloudStreamPluginPreferencesSnapshot()
+        return runCatching {
+            cloudStreamJson.decodeFromString<CloudStreamPluginPreferencesSnapshot>(raw)
+        }.getOrDefault(CloudStreamPluginPreferencesSnapshot())
+    }
+
+    override suspend fun saveSnapshot(snapshot: CloudStreamPluginPreferencesSnapshot) {
+        val encoded = cloudStreamJson.encodeToString(snapshot)
+        context.userPrefsDataStore.edit { prefs ->
+            prefs[Keys.CLOUDSTREAM_SNAPSHOT_JSON] = encoded
+        }
+    }
 
     suspend fun saveTmdbAccountSession(account: TmdbAccountSession?) {
         context.userPrefsDataStore.edit { prefs ->

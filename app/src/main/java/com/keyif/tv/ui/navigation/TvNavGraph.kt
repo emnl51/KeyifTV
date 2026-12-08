@@ -95,9 +95,13 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import com.keyif.tv.cloudstream.CloudStreamLinkResolver
+import com.keyif.tv.cloudstream.CloudStreamPluginManager
+import com.keyif.tv.cloudstream.CloudStreamSearchCoordinator
 import com.keyif.tv.data.repository.KeyifTvEngineSnapshot
 import com.keyif.tv.data.repository.KeyifTvRepository
 import com.keyif.tv.domain.model.MediaType
+import com.keyif.tv.domain.player.PlaybackSessionStore
 import com.keyif.tv.ui.components.KeyifTvPlaySymbol
 import com.keyif.tv.ui.components.ProvideTvFocusReturnHost
 import com.keyif.tv.ui.components.SAVED_RETURN_FOCUS_KEY
@@ -111,6 +115,7 @@ import com.keyif.tv.ui.screens.MediaDetailScreen
 import com.keyif.tv.ui.screens.PersonDetailScreen
 import com.keyif.tv.ui.screens.SearchScreen
 import com.keyif.tv.ui.screens.SettingsScreen
+import com.keyif.tv.ui.screens.SourceSelectionScreen
 import com.keyif.tv.ui.screens.WatchedScreen
 import com.keyif.tv.ui.theme.KeyifTvColors
 
@@ -123,26 +128,41 @@ object TvRoutes {
     const val CALENDAR = "calendar"
     const val AFFINITY = "affinity"
     const val SETTINGS = "settings"
+    const val SETTINGS_PATTERN = "settings?tab={tab}"
     const val MEDIA_DETAIL = "media/{type}/{id}"
     const val PERSON_DETAIL = "person/{id}"
-    const val PLAYER = "player/{type}/{id}?season={season}&episode={episode}&trailerKey={trailerKey}"
+    const val SOURCE_SELECTION = "sources/{type}/{id}?season={season}&episode={episode}"
+    const val PLAYER = "player/{type}/{id}?season={season}&episode={episode}&trailerKey={trailerKey}&sessionId={sessionId}&sourceIndex={sourceIndex}"
 
     fun discover(personId: Int? = null): String =
         if (personId != null && personId > 0) "discover?personId=$personId" else "discover"
 
+    fun settings(tab: String = ""): String =
+        if (tab.isBlank()) SETTINGS else "settings?tab=${Uri.encode(tab)}"
+
     fun mediaDetail(id: Int, type: MediaType): String = "media/${type.apiValue}/$id"
 
     fun personDetail(id: Int): String = "person/$id"
+
+    fun sourceSelection(
+        id: Int,
+        type: MediaType,
+        season: Int = 0,
+        episode: Int = 0
+    ): String = "sources/${type.apiValue}/$id?season=$season&episode=$episode"
 
     fun player(
         id: Int,
         type: MediaType,
         season: Int = 0,
         episode: Int = 0,
-        trailerKey: String = ""
+        trailerKey: String = "",
+        sessionId: String = "",
+        sourceIndex: Int = 0
     ): String {
         val encodedKey = Uri.encode(trailerKey.trim())
-        return "player/${type.apiValue}/$id?season=$season&episode=$episode&trailerKey=$encodedKey"
+        val encodedSession = Uri.encode(sessionId.trim())
+        return "player/${type.apiValue}/$id?season=$season&episode=$episode&trailerKey=$encodedKey&sessionId=$encodedSession&sourceIndex=$sourceIndex"
     }
 }
 
@@ -166,7 +186,11 @@ private val TV_DRAWER_ITEMS = listOf(
 @Composable
 fun TvAppShell(
     snapshot: KeyifTvEngineSnapshot,
-    repository: KeyifTvRepository
+    repository: KeyifTvRepository,
+    pluginManager: CloudStreamPluginManager? = null,
+    searchCoordinator: CloudStreamSearchCoordinator = remember { CloudStreamSearchCoordinator() },
+    linkResolver: CloudStreamLinkResolver = remember { CloudStreamLinkResolver() },
+    playbackSessionStore: PlaybackSessionStore = remember { PlaybackSessionStore() }
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -627,11 +651,22 @@ fun TvAppShell(
                     }
                 }
 
-                composable(TvRoutes.SETTINGS) { entry ->
+                composable(
+                    route = TvRoutes.SETTINGS_PATTERN,
+                    arguments = listOf(
+                        navArgument("tab") {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        }
+                    )
+                ) { entry ->
                     ProvideTvFocusReturnHost(entry) {
+                        val initialTab = entry.arguments?.getString("tab").orEmpty()
                         SettingsScreen(
                             snapshot = snapshot,
-                            repository = repository
+                            repository = repository,
+                            pluginManager = pluginManager,
+                            initialTabKey = initialTab
                         )
                     }
                 }
@@ -653,15 +688,82 @@ fun TvAppShell(
                             repository = repository,
                             onBack = { navController.popBackStack() },
                             onPlayMedia = { id, type, season, episode, trailerKey ->
-                                navController.navigate(
-                                    TvRoutes.player(id, type, season, episode, trailerKey)
-                                )
+                                if (trailerKey.isNotBlank()) {
+                                    navController.navigate(
+                                        TvRoutes.player(id, type, season, episode, trailerKey)
+                                    )
+                                } else {
+                                    navController.navigate(
+                                        TvRoutes.sourceSelection(id, type, season, episode)
+                                    )
+                                }
                             },
                             onOpenPerson = { id ->
                                 navController.navigate(TvRoutes.personDetail(id))
                             },
                             onOpenMedia = { id, type ->
                                 navController.navigate(TvRoutes.mediaDetail(id, type))
+                            }
+                        )
+                    }
+                }
+
+                composable(
+                    route = TvRoutes.SOURCE_SELECTION,
+                    arguments = listOf(
+                        navArgument("type") { type = NavType.StringType },
+                        navArgument("id") { type = NavType.IntType },
+                        navArgument("season") {
+                            type = NavType.IntType
+                            defaultValue = 0
+                        },
+                        navArgument("episode") {
+                            type = NavType.IntType
+                            defaultValue = 0
+                        }
+                    )
+                ) { entry ->
+                    ProvideTvFocusReturnHost(entry) {
+                        val mediaType = MediaType.fromRaw(entry.arguments?.getString("type"))
+                        val mediaId = entry.arguments?.getInt("id") ?: 0
+                        val season = entry.arguments?.getInt("season") ?: 0
+                        val episode = entry.arguments?.getInt("episode") ?: 0
+                        SourceSelectionScreen(
+                            mediaId = mediaId,
+                            mediaType = mediaType,
+                            season = season,
+                            episode = episode,
+                            repository = repository,
+                            searchCoordinator = searchCoordinator,
+                            linkResolver = linkResolver,
+                            playbackSessionStore = playbackSessionStore,
+                            onBack = { navController.popBackStack() },
+                            onManagePlugins = {
+                                navController.navigate(TvRoutes.settings("PLUGINS")) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onPlayCloudStreamSession = { sessionId ->
+                                navController.navigate(
+                                    TvRoutes.player(
+                                        id = mediaId,
+                                        type = mediaType,
+                                        season = season,
+                                        episode = episode,
+                                        sessionId = sessionId
+                                    )
+                                )
+                            },
+                            onPlayBuiltInSource = { sourceIdx ->
+                                navController.navigate(
+                                    TvRoutes.player(
+                                        id = mediaId,
+                                        type = mediaType,
+                                        season = season,
+                                        episode = episode,
+                                        sourceIndex = sourceIdx
+                                    )
+                                )
                             }
                         )
                     }
@@ -708,6 +810,14 @@ fun TvAppShell(
                         navArgument("trailerKey") {
                             type = NavType.StringType
                             defaultValue = ""
+                        },
+                        navArgument("sessionId") {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        },
+                        navArgument("sourceIndex") {
+                            type = NavType.IntType
+                            defaultValue = 0
                         }
                     )
                 ) { entry ->
@@ -716,12 +826,17 @@ fun TvAppShell(
                     val season = entry.arguments?.getInt("season") ?: 0
                     val episode = entry.arguments?.getInt("episode") ?: 0
                     val trailerKey = entry.arguments?.getString("trailerKey").orEmpty()
+                    val sessionId = entry.arguments?.getString("sessionId").orEmpty()
+                    val sourceIndex = entry.arguments?.getInt("sourceIndex") ?: 0
                     TvPlayerScreen(
                         mediaId = mediaId,
                         mediaType = mediaType,
                         initialSeason = season,
                         initialEpisode = episode,
                         initialTrailerKey = trailerKey,
+                        initialSessionId = sessionId,
+                        initialSourceIndex = sourceIndex,
+                        playbackSessionStore = playbackSessionStore,
                         snapshot = snapshot,
                         repository = repository,
                         onBack = { navController.popBackStack() }

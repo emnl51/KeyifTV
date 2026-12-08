@@ -5,6 +5,13 @@ import android.content.ComponentCallbacks2
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import com.keyif.tv.cloudstream.CloudStreamLinkResolver
+import com.keyif.tv.cloudstream.CloudStreamPluginLoader
+import com.keyif.tv.cloudstream.CloudStreamPluginManager
+import com.keyif.tv.cloudstream.CloudStreamRuntimeHost
+import com.keyif.tv.cloudstream.CloudStreamSearchCoordinator
+import com.keyif.tv.cloudstream.PluginDownloadManager
+import com.keyif.tv.cloudstream.RepositoryManifestClient
 import com.keyif.tv.data.local.ImageCacheManager
 import com.keyif.tv.data.local.KeyifTvDatabase
 import com.keyif.tv.data.local.UserPreferencesRepository
@@ -13,6 +20,7 @@ import com.keyif.tv.data.remote.NetworkClientProvider
 import com.keyif.tv.data.remote.RottenTomatoesClient
 import com.keyif.tv.data.remote.TmdbTvClient
 import com.keyif.tv.data.repository.KeyifTvRepository
+import com.keyif.tv.domain.player.PlaybackSessionStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,6 +55,44 @@ class AppContainer(application: Application) {
             isOnline = connectivityCheck
         )
     }
+
+    val cloudStreamPluginLoader: CloudStreamPluginLoader by lazy {
+        CloudStreamPluginLoader(context = appContext)
+    }
+
+    private val repositoryManifestClient: RepositoryManifestClient by lazy {
+        CloudStreamRuntimeHost.initialize(NetworkClientProvider.sharedOkHttp)
+        RepositoryManifestClient(okHttpClient = NetworkClientProvider.sharedOkHttp)
+    }
+
+    private val pluginDownloadManager: PluginDownloadManager by lazy {
+        PluginDownloadManager(
+            context = appContext,
+            okHttpClient = NetworkClientProvider.sharedOkHttp,
+            pluginLoader = cloudStreamPluginLoader
+        )
+    }
+
+    val cloudStreamPluginManager: CloudStreamPluginManager by lazy {
+        CloudStreamPluginManager(
+            manifestClient = repositoryManifestClient,
+            downloadManager = pluginDownloadManager,
+            pluginLoader = cloudStreamPluginLoader,
+            preferencesStore = preferencesRepo
+        )
+    }
+
+    val cloudStreamSearchCoordinator: CloudStreamSearchCoordinator by lazy {
+        CloudStreamSearchCoordinator()
+    }
+
+    val cloudStreamLinkResolver: CloudStreamLinkResolver by lazy {
+        CloudStreamLinkResolver()
+    }
+
+    val playbackSessionStore: PlaybackSessionStore by lazy {
+        PlaybackSessionStore()
+    }
 }
 
 class KeyifTvApplication : Application(), SingletonImageLoader.Factory {
@@ -61,7 +107,13 @@ class KeyifTvApplication : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        CloudStreamRuntimeHost.initialize(NetworkClientProvider.sharedOkHttp)
         container = AppContainer(this)
+
+        appScope.launch {
+            runCatching { container.cloudStreamPluginManager.initializeFromStorage() }
+        }
+
         // Staggered cold-start sync so initial TV UI and Home rails render smoothly on 2 GB RAM / H726
         appScope.launch {
             delay(1_600L)

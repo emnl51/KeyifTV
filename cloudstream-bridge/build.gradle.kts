@@ -1,0 +1,173 @@
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.serialization)
+}
+
+android {
+    namespace = "com.keyif.tv.cloudstream"
+    compileSdk = 35
+
+    defaultConfig {
+        minSdk = 26
+        consumerProguardFiles("consumer-rules.pro")
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlin {
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_17)
+        }
+    }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            it.dependsOn("packageTestCs3Plugin")
+            val outDir = layout.buildDirectory.dir("test-cs3-output").get().asFile
+            it.systemProperty(
+                "keyiftv.test.cs3.path",
+                File(outDir, "SampleTestPlugin.cs3").absolutePath
+            )
+            it.systemProperty(
+                "keyiftv.test.jar.path",
+                File(outDir, "SampleTestPlugin-jvm.jar").absolutePath
+            )
+        }
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.okhttp)
+    implementation(libs.jsoup)
+    implementation(libs.nicehttp)
+    implementation(libs.jackson.module.kotlin)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.test.ext.junit)
+}
+
+val testPluginClassesDir = layout.buildDirectory.dir("test-cs3-classes")
+val testPluginOutDir = layout.buildDirectory.dir("test-cs3-output")
+
+val compileTestPluginKotlin by tasks.registering(JavaExec::class) {
+    dependsOn("compileDebugKotlin")
+    val srcDir = file("src/testPlugin/kotlin")
+    inputs.dir(srcDir)
+    outputs.dir(testPluginClassesDir)
+
+    classpath = configurations.named("kotlinCompilerClasspath").get()
+    mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
+
+    doFirst {
+        val outClasses = testPluginClassesDir.get().asFile
+        outClasses.deleteRecursively()
+        outClasses.mkdirs()
+
+        val bridgeClasses = layout.buildDirectory.dir("tmp/kotlin-classes/debug").get().asFile
+        val androidJar = File(
+            android.sdkDirectory,
+            "platforms/android-${android.compileSdk}/android.jar"
+        )
+        val cpFiles = buildList {
+            add(androidJar)
+            add(bridgeClasses)
+            addAll(configurations.named("debugCompileClasspath").get().files)
+        }.filter { it.exists() }.joinToString(File.pathSeparator) { it.absolutePath }
+
+        val ktSources = srcDir.walkTopDown().filter { it.isFile && it.extension == "kt" }.map { it.absolutePath }.toList()
+        args = listOf(
+            "-d", outClasses.absolutePath,
+            "-jvm-target", "17",
+            "-classpath", cpFiles,
+            "-no-stdlib"
+        ) + ktSources
+    }
+}
+
+val packageTestCs3Plugin by tasks.registering {
+    dependsOn(compileTestPluginKotlin)
+    inputs.dir(testPluginClassesDir)
+    outputs.dir(testPluginOutDir)
+
+    doLast {
+        val classesDir = testPluginClassesDir.get().asFile
+        val outDir = testPluginOutDir.get().asFile
+        outDir.mkdirs()
+
+        val jvmJar = File(outDir, "SampleTestPlugin-jvm.jar")
+        ZipOutputStream(jvmJar.outputStream().buffered()).use { zos ->
+            classesDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                val rel = f.relativeTo(classesDir).invariantSeparatorsPath
+                zos.putNextEntry(ZipEntry(rel))
+                f.inputStream().use { it.copyTo(zos) }
+                zos.closeEntry()
+            }
+        }
+
+        val buildToolsDir = File(android.sdkDirectory, "build-tools/${android.buildToolsRevision}")
+        val d8Executable = File(buildToolsDir, "d8")
+        require(d8Executable.exists()) {
+            "d8 tool not found at ${d8Executable.absolutePath}"
+        }
+
+        val dexOutDir = File(outDir, "dex")
+        dexOutDir.deleteRecursively()
+        dexOutDir.mkdirs()
+
+        val proc = ProcessBuilder(
+            d8Executable.absolutePath,
+            "--min-api",
+            "26",
+            "--output",
+            dexOutDir.absolutePath,
+            jvmJar.absolutePath
+        ).redirectErrorStream(true).start()
+        val d8Output = proc.inputStream.bufferedReader().readText()
+        val exitCode = proc.waitFor()
+        require(exitCode == 0) {
+            "d8 failed with exit code $exitCode:\n$d8Output"
+        }
+
+        val classesDex = File(dexOutDir, "classes.dex")
+        require(classesDex.exists()) {
+            "classes.dex was not generated by d8"
+        }
+
+        val manifestJson = """
+            {
+              "name": "SampleTestPlugin",
+              "pluginClassName": "com.test.plugin.SampleCs3Plugin",
+              "version": 1,
+              "requiresResources": false,
+              "apiVersion": 1
+            }
+        """.trimIndent()
+
+        val cs3File = File(outDir, "SampleTestPlugin.cs3")
+        ZipOutputStream(cs3File.outputStream().buffered()).use { zos ->
+            zos.putNextEntry(ZipEntry("manifest.json"))
+            zos.write(manifestJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("classes.dex"))
+            classesDex.inputStream().use { it.copyTo(zos) }
+            zos.closeEntry()
+        }
+    }
+}

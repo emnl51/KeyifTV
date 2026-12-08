@@ -119,6 +119,12 @@ private data class TmdbGenresListResponse(
 )
 
 @Serializable
+private data class TmdbExternalIdsDto(
+    val id: Int = 0,
+    @SerialName("imdb_id") val imdbId: String? = null
+)
+
+@Serializable
 private data class TmdbCreatorDto(
     val id: Int,
     val name: String,
@@ -1638,6 +1644,21 @@ class TmdbTvClient(
             .distinctBy { it.id }
             .map { GenreEntry(id = it.id, name = it.name.trim()) }
             .toList()
+    }
+
+    suspend fun fetchImdbExternalId(
+        apiKey: String,
+        mediaId: Int,
+        mediaType: MediaType
+    ): String? {
+        if (apiKey.isBlank() || mediaId <= 0) return null
+        return runCatchingCancellable {
+            guardedRequest {
+                client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/${mediaType.apiValue}/$mediaId/external_ids") {
+                    parameter("api_key", apiKey)
+                }.body<TmdbExternalIdsDto>().imdbId?.trim()?.takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
     }
 
     private fun mapMediaDto(dto: TmdbMediaDto, type: MediaType): MediaItem = MediaItem(

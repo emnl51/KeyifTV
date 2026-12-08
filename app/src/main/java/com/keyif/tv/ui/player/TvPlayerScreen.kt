@@ -6,6 +6,7 @@
 package com.keyif.tv.ui.player
 
 import android.annotation.SuppressLint
+import android.net.Uri
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -86,6 +87,7 @@ import com.keyif.tv.domain.model.TvEpisodeItem
 import com.keyif.tv.domain.model.TvSeasonSummary
 import com.keyif.tv.domain.model.formatWatchMinuteLabel
 import com.keyif.tv.domain.player.EmbedPlayerCatalog
+import com.keyif.tv.domain.player.PlaybackSessionStore
 import com.keyif.tv.ui.components.KeyifTvButton
 import com.keyif.tv.ui.components.KeyifTvOutlinedButton
 import com.keyif.tv.ui.components.KeyifTvPlaySymbol
@@ -181,6 +183,9 @@ fun TvPlayerScreen(
     initialSeason: Int = 0,
     initialEpisode: Int = 0,
     initialTrailerKey: String = "",
+    initialSessionId: String = "",
+    initialSourceIndex: Int = 0,
+    playbackSessionStore: PlaybackSessionStore? = null,
     snapshot: KeyifTvEngineSnapshot,
     repository: KeyifTvRepository,
     onBack: () -> Unit
@@ -192,6 +197,15 @@ fun TvPlayerScreen(
         snapshot.catalog.find { it.media.mediaKey == mediaKey }
     }
     val interaction = snapshot.interactionsByKey[mediaKey]
+
+    var cloudSession by remember(initialSessionId) {
+        mutableStateOf(playbackSessionStore?.getSession(initialSessionId))
+    }
+    DisposableEffect(initialSessionId, playbackSessionStore) {
+        onDispose {
+            playbackSessionStore?.removeSession(initialSessionId)
+        }
+    }
 
     val defaultTvEpisode = remember(mediaKey, snapshot.episodeHistories, initialSeason, initialEpisode) {
         if (mediaType != MediaType.TV) {
@@ -216,13 +230,32 @@ fun TvPlayerScreen(
     var activeSeason by remember(defaultTvEpisode) { mutableIntStateOf(defaultTvEpisode.first) }
     var activeEpisode by remember(defaultTvEpisode) { mutableIntStateOf(defaultTvEpisode.second) }
     var isTrailerMode by remember(initialTrailerKey) { mutableStateOf(initialTrailerKey.isNotBlank()) }
-    var selectedSourceIndex by remember { mutableIntStateOf(0) }
+    var selectedSourceIndex by remember(initialSourceIndex) { mutableIntStateOf(initialSourceIndex.coerceAtLeast(0)) }
+    var usingCloudStreamLink by remember(initialSessionId, cloudSession) {
+        mutableStateOf(cloudSession?.links?.isNotEmpty() == true)
+    }
+    var selectedCloudLinkIndex by remember(initialSessionId, cloudSession) {
+        mutableIntStateOf(cloudSession?.activeLinkIndex ?: 0)
+    }
+    var reloadNonce by remember { mutableIntStateOf(0) }
+    var forceWebViewFallback by remember(initialSessionId, selectedCloudLinkIndex, usingCloudStreamLink, reloadNonce) {
+        mutableStateOf(false)
+    }
     var controlsVisible by remember { mutableStateOf(true) }
     var isPageLoading by remember { mutableStateOf(true) }
+    var isMedia3Buffering by remember { mutableStateOf(false) }
     var playerErrorMessage by remember { mutableStateOf<String?>(null) }
-    var reloadNonce by remember { mutableIntStateOf(0) }
     var lastInteractionTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var elapsedWatchSec by remember(activeSeason, activeEpisode, isTrailerMode) { mutableLongStateOf(0L) }
+    var media3PositionMs by remember(activeSeason, activeEpisode, isTrailerMode, usingCloudStreamLink) {
+        mutableLongStateOf(0L)
+    }
+    var media3DurationMs by remember(activeSeason, activeEpisode, isTrailerMode, usingCloudStreamLink) {
+        mutableLongStateOf(0L)
+    }
+    var lastMedia3SaveAtMs by remember(activeSeason, activeEpisode, isTrailerMode, usingCloudStreamLink) {
+        mutableLongStateOf(0L)
+    }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var webViewGeneration by remember { mutableIntStateOf(0) }
 
@@ -325,13 +358,36 @@ fun TvPlayerScreen(
         }
     }
 
+    val cloudLinks = cloudSession?.links.orEmpty()
+    val safeCloudLinkIndex = if (cloudLinks.isEmpty()) 0 else selectedCloudLinkIndex.coerceIn(0, cloudLinks.lastIndex)
+    val activeCloudLink = if (!isTrailerMode && usingCloudStreamLink) cloudLinks.getOrNull(safeCloudLinkIndex) else null
+    val isMedia3Active = !isTrailerMode && activeCloudLink != null && activeCloudLink.isDirectStream && !forceWebViewFallback
+
     val safeSourceIndex = selectedSourceIndex.coerceIn(0, (embedSources.size - 1).coerceAtLeast(0))
     val activeSource = embedSources[safeSourceIndex]
-    val activeUrl = remember(isTrailerMode, initialTrailerKey, activeSource) {
-        if (isTrailerMode && initialTrailerKey.isNotBlank()) {
-            EmbedPlayerCatalog.getYouTubeTrailerEmbedUrl(initialTrailerKey)
-        } else {
-            activeSource.sourceUrl
+    val activeSourceTitle = when {
+        isTrailerMode -> "Resmi Fragman"
+        activeCloudLink != null -> "${activeCloudLink.providerName} · ${activeCloudLink.sourceName} (${activeCloudLink.qualityLabel})"
+        else -> activeSource.title
+    }
+    val activeUrl = remember(isTrailerMode, initialTrailerKey, activeSource, activeCloudLink) {
+        when {
+            isTrailerMode && initialTrailerKey.isNotBlank() ->
+                EmbedPlayerCatalog.getYouTubeTrailerEmbedUrl(initialTrailerKey)
+            activeCloudLink != null -> activeCloudLink.url
+            else -> activeSource.sourceUrl
+        }
+    }
+    val activeCloudWebHeaders = remember(activeCloudLink) {
+        if (activeCloudLink == null) emptyMap()
+        else buildMap {
+            putAll(activeCloudLink.headers)
+            if (activeCloudLink.referer.isNotBlank() && keys.none { it.equals("Referer", true) }) {
+                put("Referer", activeCloudLink.referer)
+            }
+            if (!activeCloudLink.cookies.isNullOrBlank() && keys.none { it.equals("Cookie", true) }) {
+                put("Cookie", activeCloudLink.cookies!!)
+            }
         }
     }
 
@@ -345,45 +401,53 @@ fun TvPlayerScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var rendererAutoRecoverCount by remember(activeUrl) { mutableIntStateOf(0) }
     var useSoftwareLayer by remember(activeUrl) { mutableStateOf(false) }
-    var isPlayerPlaybackReady by remember(activeUrl, reloadNonce) { mutableStateOf(false) }
+    var isPlayerPlaybackReady by remember(activeUrl, reloadNonce, isMedia3Active) { mutableStateOf(false) }
 
-    val webViewInitResult = remember(context, webViewGeneration, useSoftwareLayer) {
-        createConfiguredWebView(
-            context = context,
-            userAgent = DESKTOP_PLAYER_USER_AGENT,
-            useSoftwareLayer = useSoftwareLayer,
-            onShowCustomView = { view, callback ->
-                if (view == null) return@createConfiguredWebView
-                isPlayerPlaybackReady = true
-                isPageLoading = false
-                runCatching { activeCustomViewCallback?.onCustomViewHidden() }
-                activeCustomViewCallback = callback
-                detachFromParent(view)
-                runCatching {
-                    fullscreenContainer.removeAllViews()
-                    fullscreenContainer.addView(
-                        view,
-                        FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
+    val webViewInitResult = remember(context, webViewGeneration, useSoftwareLayer, isMedia3Active) {
+        if (isMedia3Active) {
+            Result.success<WebView?>(null)
+        } else {
+            createConfiguredWebView(
+                context = context,
+                userAgent = DESKTOP_PLAYER_USER_AGENT,
+                useSoftwareLayer = useSoftwareLayer,
+                onShowCustomView = { view, callback ->
+                    if (view == null) return@createConfiguredWebView
+                    isPlayerPlaybackReady = true
+                    isPageLoading = false
+                    runCatching { activeCustomViewCallback?.onCustomViewHidden() }
+                    activeCustomViewCallback = callback
+                    detachFromParent(view)
+                    runCatching {
+                        fullscreenContainer.removeAllViews()
+                        fullscreenContainer.addView(
+                            view,
+                            FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
                         )
-                    )
-                    customFullscreenView = view
+                        customFullscreenView = view
+                    }
+                },
+                onHideCustomView = {
+                    runCatching { fullscreenContainer.removeAllViews() }
+                    customFullscreenView = null
+                    runCatching { activeCustomViewCallback?.onCustomViewHidden() }
+                    activeCustomViewCallback = null
                 }
-            },
-            onHideCustomView = {
-                runCatching { fullscreenContainer.removeAllViews() }
-                customFullscreenView = null
-                runCatching { activeCustomViewCallback?.onCustomViewHidden() }
-                activeCustomViewCallback = null
-            }
-        )
+            ).map { it as WebView? }
+        }
     }
     val webView = webViewInitResult.getOrNull()
-    val webViewInitError = remember(webViewInitResult) {
-        webViewInitResult.exceptionOrNull()?.let { err ->
-            Log.e("TvPlayerScreen", "Failed to initialize WebView", err)
-            PlayerWebViewErrorMapper.describeInitFailure(err)
+    val webViewInitError = remember(webViewInitResult, isMedia3Active) {
+        if (isMedia3Active) {
+            null
+        } else {
+            webViewInitResult.exceptionOrNull()?.let { err ->
+                Log.e("TvPlayerScreen", "Failed to initialize WebView", err)
+                PlayerWebViewErrorMapper.describeInitFailure(err)
+            }
         }
     }
     val webViewDestroyed = remember(webView) { AtomicBoolean(webView == null) }
@@ -465,7 +529,20 @@ fun TvPlayerScreen(
                         return false
                     }
                     val host = reqUri.host?.lowercase()?.removePrefix("www.") ?: ""
-                    val allowed = ALLOWED_TOP_LEVEL_HOSTS.any { host == it || host.endsWith(".$it") }
+                    val activeCloudHost = activeCloudLink?.url
+                        ?.let { runCatching { Uri.parse(it).host?.lowercase()?.removePrefix("www.") }.getOrNull() }
+                        .orEmpty()
+                    val refererHost = activeCloudLink?.referer
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { runCatching { Uri.parse(it).host?.lowercase()?.removePrefix("www.") }.getOrNull() }
+                        .orEmpty()
+                    val matchesCloudHost = activeCloudHost.isNotBlank() &&
+                        (host == activeCloudHost || host.endsWith(".$activeCloudHost"))
+                    val matchesRefererHost = refererHost.isNotBlank() &&
+                        (host == refererHost || host.endsWith(".$refererHost"))
+                    val allowed = matchesCloudHost ||
+                        matchesRefererHost ||
+                        ALLOWED_TOP_LEVEL_HOSTS.any { host == it || host.endsWith(".$it") }
                     return !allowed
                 }
                 return false
@@ -539,7 +616,13 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(activeUrl, reloadNonce, webView, webViewInitError) {
+    LaunchedEffect(activeUrl, reloadNonce, webView, webViewInitError, isMedia3Active) {
+        if (isMedia3Active) {
+            playerErrorMessage = null
+            isPlayerPlaybackReady = false
+            isPageLoading = true
+            return@LaunchedEffect
+        }
         if (webViewInitError != null) {
             isPageLoading = false
             playerErrorMessage = webViewInitError
@@ -563,7 +646,11 @@ fun TvPlayerScreen(
             isPageLoading = true
             runCatching {
                 webView.onResume()
-                webView.loadUrl(activeUrl)
+                if (activeCloudWebHeaders.isNotEmpty()) {
+                    webView.loadUrl(activeUrl, activeCloudWebHeaders)
+                } else {
+                    webView.loadUrl(activeUrl)
+                }
             }.onFailure { err ->
                 Log.e("TvPlayerScreen", "Failed to load URL into WebView", err)
                 isPageLoading = false
@@ -576,6 +663,7 @@ fun TvPlayerScreen(
     }
 
     LaunchedEffect(
+        isMedia3Active,
         isPageLoading,
         isPlayerPlaybackReady,
         activeUrl,
@@ -584,7 +672,8 @@ fun TvPlayerScreen(
         webViewInitError,
         playerErrorMessage
     ) {
-        if (!isPageLoading ||
+        if (isMedia3Active ||
+            !isPageLoading ||
             isPlayerPlaybackReady ||
             webView == null ||
             webViewInitError != null ||
@@ -608,6 +697,7 @@ fun TvPlayerScreen(
     }
 
     LaunchedEffect(
+        isMedia3Active,
         isPageLoading,
         isPlayerPlaybackReady,
         activeUrl,
@@ -615,7 +705,8 @@ fun TvPlayerScreen(
         webViewInitError,
         playerErrorMessage
     ) {
-        if (!PlayerWebViewErrorMapper.shouldTriggerLoadTimeout(
+        if (isMedia3Active ||
+            !PlayerWebViewErrorMapper.shouldTriggerLoadTimeout(
                 isPageLoading = isPageLoading,
                 isPlaybackReady = isPlayerPlaybackReady,
                 hasError = webViewInitError != null || playerErrorMessage != null
@@ -624,7 +715,7 @@ fun TvPlayerScreen(
             return@LaunchedEffect
         }
         delay(PlayerWebViewErrorMapper.PLAYER_LOAD_TIMEOUT_MS)
-        if (PlayerWebViewErrorMapper.shouldTriggerLoadTimeout(
+        if (!isMedia3Active && PlayerWebViewErrorMapper.shouldTriggerLoadTimeout(
                 isPageLoading = isPageLoading,
                 isPlaybackReady = isPlayerPlaybackReady,
                 hasError = playerErrorMessage != null
@@ -635,7 +726,7 @@ fun TvPlayerScreen(
                 runCatching { webView.stopLoading() }
             }
             playerErrorMessage = PlayerWebViewErrorMapper.describeLoadTimeout(
-                sourceTitle = activeSource.title,
+                sourceTitle = activeSourceTitle,
                 isTrailerMode = isTrailerMode
             )
             controlsVisible = true
@@ -643,9 +734,13 @@ fun TvPlayerScreen(
     }
 
     val currentPlaybackPosAndDurMs: () -> Pair<Long, Long> = {
-        val dur = estimatedDurationMs
-        val pos = (resumeBaseMs + elapsedWatchSec * 1000L).coerceAtMost(dur)
-        pos to dur
+        if (isMedia3Active && media3DurationMs > 0L) {
+            media3PositionMs.coerceAtMost(media3DurationMs) to media3DurationMs
+        } else {
+            val dur = estimatedDurationMs
+            val pos = (resumeBaseMs + elapsedWatchSec * 1000L).coerceAtMost(dur)
+            pos to dur
+        }
     }
 
     // Track real playback elapsed time and persist watch progress every 15s (skip loading, trailer, or error state)
@@ -833,6 +928,8 @@ fun TvPlayerScreen(
                     Key.MediaNext -> {
                         if (mediaType == MediaType.TV && !isTrailerMode) {
                             saveCurrentEpisodeIfStarted()
+                            usingCloudStreamLink = false
+                            cloudSession = null
                             activeEpisode += 1
                             true
                         } else {
@@ -842,6 +939,8 @@ fun TvPlayerScreen(
                     Key.MediaPrevious -> {
                         if (mediaType == MediaType.TV && !isTrailerMode && activeEpisode > 1) {
                             saveCurrentEpisodeIfStarted()
+                            usingCloudStreamLink = false
+                            cloudSession = null
                             activeEpisode -= 1
                             true
                         } else {
@@ -852,7 +951,48 @@ fun TvPlayerScreen(
                 }
             }
     ) {
-        if (webView != null && isWebViewAlive && !webViewDestroyed.get()) {
+        val directCloudLink = activeCloudLink?.takeIf { isMedia3Active }
+        if (directCloudLink != null) {
+            Media3DirectPlayerHost(
+                link = directCloudLink,
+                resumePositionMs = resumeBaseMs,
+                reloadNonce = reloadNonce,
+                onBufferingChanged = { buffering ->
+                    isMedia3Buffering = buffering
+                },
+                onPlaybackReady = {
+                    isMedia3Buffering = false
+                    isPageLoading = false
+                    isPlayerPlaybackReady = true
+                    playerErrorMessage = null
+                },
+                onProgressSample = { posMs, durMs ->
+                    media3PositionMs = posMs
+                    media3DurationMs = durMs
+                    val now = System.currentTimeMillis()
+                    if (posMs >= 15_000L && now - lastMedia3SaveAtMs >= 15_000L) {
+                        lastMedia3SaveAtMs = now
+                        scope.launch {
+                            repository.saveWatchProgress(
+                                mediaId = mediaId,
+                                mediaType = mediaType,
+                                positionMs = posMs,
+                                durationMs = durMs,
+                                seasonNumber = activeSeason,
+                                episodeNumber = activeEpisode
+                            )
+                        }
+                    }
+                },
+                onPlaybackError = { errorMsg ->
+                    isMedia3Buffering = false
+                    isPageLoading = false
+                    playerErrorMessage = errorMsg
+                    controlsVisible = true
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (webView != null && isWebViewAlive && !webViewDestroyed.get()) {
             key(webViewGeneration, webView) {
                 AndroidView(
                     factory = {
@@ -897,9 +1037,9 @@ fun TvPlayerScreen(
             ) {
                 Text(
                     text = PlayerWebViewErrorMapper.resolveErrorTitle(
-                        webViewFailed = webViewInitError != null,
+                        webViewFailed = !isMedia3Active && webViewInitError != null,
                         isTrailerMode = isTrailerMode,
-                        activeSourceTitle = activeSource.title
+                        activeSourceTitle = activeSourceTitle
                     ),
                     style = MaterialTheme.typography.titleLarge,
                     color = KeyifTvColors.TextPrimary
@@ -916,7 +1056,8 @@ fun TvPlayerScreen(
                     KeyifTvButton(
                         onClick = {
                             lastInteractionTick = System.currentTimeMillis()
-                            if (PlayerWebViewErrorMapper.shouldRecreateWebViewOnRetry(
+                            playerErrorMessage = null
+                            if (!isMedia3Active && PlayerWebViewErrorMapper.shouldRecreateWebViewOnRetry(
                                     hasWebView = webView != null,
                                     isDestroyed = webViewDestroyed.get()
                                 )
@@ -933,11 +1074,32 @@ fun TvPlayerScreen(
                     ) {
                         Text("Tekrar Dene")
                     }
-                    if (webViewInitError == null && !isTrailerMode && embedSources.size > 1) {
+                    if (activeCloudLink != null && activeCloudLink.isDirectStream && !forceWebViewFallback) {
                         KeyifTvOutlinedButton(
                             onClick = {
                                 lastInteractionTick = System.currentTimeMillis()
-                                selectedSourceIndex = (safeSourceIndex + 1) % embedSources.size
+                                playerErrorMessage = null
+                                forceWebViewFallback = true
+                            },
+                            borderColor = KeyifTvColors.HairlineBorder,
+                            focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                            modifier = Modifier.testTag("player_open_in_webview_button")
+                        ) {
+                            Text("Web Oynatıcıda Aç")
+                        }
+                    }
+                    if (!isTrailerMode && (cloudLinks.size > 1 || embedSources.size > 1)) {
+                        KeyifTvOutlinedButton(
+                            onClick = {
+                                lastInteractionTick = System.currentTimeMillis()
+                                playerErrorMessage = null
+                                if (usingCloudStreamLink && safeCloudLinkIndex + 1 < cloudLinks.size) {
+                                    selectedCloudLinkIndex = safeCloudLinkIndex + 1
+                                    playbackSessionStore?.updateActiveLinkIndex(initialSessionId, selectedCloudLinkIndex)
+                                } else {
+                                    usingCloudStreamLink = false
+                                    selectedSourceIndex = (safeSourceIndex + 1) % embedSources.size
+                                }
                             },
                             borderColor = KeyifTvColors.PrimaryAmber,
                             focusedBorderColor = KeyifTvColors.PrimaryAmber,
@@ -956,16 +1118,20 @@ fun TvPlayerScreen(
                     }
                 }
             }
-        } else if (isPageLoading) {
+        } else if (isPageLoading || (isMedia3Active && isMedia3Buffering)) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .background(KeyifTvColors.Background.copy(alpha = 0.85f), RoundedCornerShape(14.dp))
                     .padding(horizontal = 24.dp, vertical = 14.dp)
             ) {
-                val targetLabel = if (isTrailerMode) "Resmi Fragman" else activeSource.title
+                val loadingText = if (isMedia3Active && isPlayerPlaybackReady && isMedia3Buffering) {
+                    "$activeSourceTitle önbelleğe alınıyor..."
+                } else {
+                    "$activeSourceTitle yükleniyor..."
+                }
                 Text(
-                    text = "$targetLabel yükleniyor...",
+                    text = loadingText,
                     style = MaterialTheme.typography.titleMedium,
                     color = KeyifTvColors.TextPrimary
                 )
@@ -1045,7 +1211,7 @@ fun TvPlayerScreen(
                         val sourceSummary = if (isTrailerMode) {
                             "YouTube Resmi Oynatıcı · Gizlemek için Geri/Bekleyin"
                         } else {
-                            "${activeSource.title}$resumeInfo · İzlenen: ${formatElapsedSeconds(elapsedWatchSec)} · Kontroller için Yukarı Tuş"
+                            "$activeSourceTitle$resumeInfo · İzlenen: ${formatElapsedSeconds(elapsedWatchSec)} · Kontroller için Yukarı Tuş"
                         }
                         Text(
                             text = sourceSummary,
@@ -1063,6 +1229,7 @@ fun TvPlayerScreen(
                     ) {
                         if (!isTrailerMode) {
                             val sourcesOpen = activeTopRightMenu == PlayerTopRightMenu.SOURCES
+                            val totalSourcesCount = embedSources.size + cloudLinks.size
                             KeyifTvOutlinedButton(
                                 onClick = {
                                     lastInteractionTick = System.currentTimeMillis()
@@ -1087,7 +1254,7 @@ fun TvPlayerScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = "Kaynaklar (${embedSources.size})",
+                                    text = "Kaynaklar ($totalSourcesCount)",
                                     modifier = Modifier.padding(start = 6.dp)
                                 )
                             }
@@ -1221,7 +1388,21 @@ fun TvPlayerScreen(
                 selectedSourceIndex = safeSourceIndex,
                 onSelectSource = { idx ->
                     lastInteractionTick = System.currentTimeMillis()
+                    usingCloudStreamLink = false
                     selectedSourceIndex = idx
+                    playerErrorMessage = null
+                    activeTopRightMenu = PlayerTopRightMenu.NONE
+                },
+                cloudStreamProviderName = cloudSession?.providerName.orEmpty(),
+                cloudStreamLinks = cloudLinks,
+                selectedCloudStreamIndex = safeCloudLinkIndex,
+                usingCloudStreamSource = usingCloudStreamLink,
+                onSelectCloudStreamLink = { idx ->
+                    lastInteractionTick = System.currentTimeMillis()
+                    selectedCloudLinkIndex = idx
+                    usingCloudStreamLink = true
+                    playbackSessionStore?.updateActiveLinkIndex(initialSessionId, idx)
+                    playerErrorMessage = null
                     activeTopRightMenu = PlayerTopRightMenu.NONE
                 },
                 seasons = seasons,
@@ -1238,6 +1419,8 @@ fun TvPlayerScreen(
                 episodeHistoryMap = episodeHistoryMap,
                 onSelectEpisode = { seasonNum, episodeNum ->
                     saveCurrentEpisodeIfStarted()
+                    usingCloudStreamLink = false
+                    cloudSession = null
                     activeSeason = seasonNum
                     activeEpisode = episodeNum
                     activeTopRightMenu = PlayerTopRightMenu.NONE
@@ -1246,6 +1429,8 @@ fun TvPlayerScreen(
                 onPreviousEpisode = {
                     if (activeEpisode > 1) {
                         saveCurrentEpisodeIfStarted()
+                        usingCloudStreamLink = false
+                        cloudSession = null
                         activeEpisode -= 1
                     }
                     activeTopRightMenu = PlayerTopRightMenu.NONE
@@ -1261,6 +1446,8 @@ fun TvPlayerScreen(
                             completed = true
                         )
                     }
+                    usingCloudStreamLink = false
+                    cloudSession = null
                     activeEpisode += 1
                     activeTopRightMenu = PlayerTopRightMenu.NONE
                 },
