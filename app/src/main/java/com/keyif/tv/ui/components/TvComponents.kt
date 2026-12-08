@@ -67,7 +67,6 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -288,7 +287,8 @@ fun TvPosterCard(
     inWatchlist: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    cardWidth: Dp = TvCardSizing.PosterWidth
+    cardWidth: Dp = TvCardSizing.PosterWidth,
+    focusRestoreKey: String? = null
 ) {
     val imageUrl = remember(media.posterPath) { tmdbImageUrl(media.posterPath, "w342") }
     val imageRequest = rememberSizedImageRequest(imageUrl, 342, 513)
@@ -320,6 +320,7 @@ fun TvPosterCard(
             onClick = onClick,
             shape = PosterCardShape,
             focusedScale = 1.035f,
+            focusRestoreKey = focusRestoreKey,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
@@ -418,7 +419,8 @@ fun TvPersonCard(
     isFavorite: Boolean,
     watchedCount: Int = 0,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    focusRestoreKey: String? = null
 ) {
     val avatarUrl = remember(profilePath) { tmdbImageUrl(profilePath, "w185") }
     val avatarRequest = rememberSizedImageRequest(avatarUrl, 120, 120)
@@ -434,6 +436,7 @@ fun TvPersonCard(
         onClick = onClick,
         shape = PersonCardShape,
         focusedScale = 1.04f,
+        focusRestoreKey = focusRestoreKey,
         modifier = modifier.width(TvCardSizing.PersonWidth)
     ) {
         Row(
@@ -576,8 +579,7 @@ fun TvHoverScrollableRow(
                 contentPadding = contentPadding,
                 horizontalArrangement = horizontalArrangement,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRestorer(),
+                    .fillMaxWidth(),
                 content = content
             )
         }
@@ -647,8 +649,10 @@ fun KeyifTvButton(
     focusedContentColor: Color = Color(0xFF0B0E14),
     contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
     shape: Shape = RoundedCornerShape(50),
+    focusRestoreKey: String? = null,
     content: @Composable RowScope.() -> Unit
 ) {
+    val wrappedOnClick = rememberFocusRestoreClick(focusRestoreKey, onClick)
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val isHovered by interactionSource.collectIsHoveredAsState()
@@ -685,12 +689,13 @@ fun KeyifTvButton(
             .background(bgColor, shape)
             .then(if (borderStroke != null) Modifier.border(borderStroke, shape) else Modifier)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .tvFocusRestoreTarget(focusRestoreKey)
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
                 role = Role.Button,
-                onClick = onClick
+                onClick = wrappedOnClick
             )
             .padding(contentPadding),
         horizontalArrangement = Arrangement.Center,
@@ -717,8 +722,10 @@ fun KeyifTvOutlinedButton(
     focusedContentColor: Color = KeyifTvColors.TextPrimary,
     contentPadding: PaddingValues = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
     shape: Shape = RoundedCornerShape(50),
+    focusRestoreKey: String? = null,
     content: @Composable RowScope.() -> Unit
 ) {
+    val wrappedOnClick = rememberFocusRestoreClick(focusRestoreKey, onClick)
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val isHovered by interactionSource.collectIsHoveredAsState()
@@ -756,12 +763,13 @@ fun KeyifTvOutlinedButton(
             .background(bgColor, shape)
             .border(borderWidth, activeBorderColor, shape)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .tvFocusRestoreTarget(focusRestoreKey)
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
                 role = Role.Button,
-                onClick = onClick
+                onClick = wrappedOnClick
             )
             .padding(contentPadding),
         horizontalArrangement = Arrangement.Center,
@@ -865,8 +873,10 @@ fun KeyifTvCard(
     focusedContentColor: Color = KeyifTvColors.TextPrimary,
     borderColor: Color = KeyifTvColors.HairlineBorder,
     focusedBorderColor: Color = KeyifTvColors.PrimaryAmber,
+    focusRestoreKey: String? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val wrappedOnClick = rememberFocusRestoreClick(focusRestoreKey, onClick)
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val isHovered by interactionSource.collectIsHoveredAsState()
@@ -894,12 +904,13 @@ fun KeyifTvCard(
             .background(bgColor, shape)
             .border(borderWidth, activeBorderColor, shape)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .tvFocusRestoreTarget(focusRestoreKey)
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
                 role = Role.Button,
-                onClick = onClick
+                onClick = wrappedOnClick
             )
     ) {
         CompositionLocalProvider(LocalContentColor provides fgColor) {

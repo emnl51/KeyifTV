@@ -341,6 +341,7 @@ fun AffinityScreen(
                             affinityPercent = person.affinityPercent,
                             isFavorite = person.isFavorite,
                             watchedCount = person.watchedCount,
+                            focusRestoreKey = "affinity_dir_${person.id}",
                             onClick = { onOpenPerson(person.id) }
                         )
                     }
@@ -363,6 +364,7 @@ fun AffinityScreen(
                             affinityPercent = person.affinityPercent,
                             isFavorite = person.isFavorite,
                             watchedCount = person.watchedCount,
+                            focusRestoreKey = "affinity_writer_${person.id}",
                             onClick = { onOpenPerson(person.id) }
                         )
                     }
@@ -385,6 +387,7 @@ fun AffinityScreen(
                             affinityPercent = person.affinityPercent,
                             isFavorite = person.isFavorite,
                             watchedCount = person.watchedCount,
+                            focusRestoreKey = "affinity_actor_${person.id}",
                             onClick = { onOpenPerson(person.id) }
                         )
                     }

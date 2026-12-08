@@ -30,7 +30,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -100,7 +99,6 @@ fun WatchedScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(KeyifTvColors.Background)
-            .focusRestorer()
     ) {
         item(key = "watched_header", span = { GridItemSpan(maxLineSpan) }) {
             Row(
@@ -115,7 +113,6 @@ fun WatchedScreen(
                 )
 
                 Row(
-                    modifier = Modifier.focusRestorer(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     WatchedFilterChip(
@@ -176,6 +173,7 @@ fun WatchedScreen(
                                 },
                                 shape = shape,
                                 focusedScale = 1.04f,
+                                focusRestoreKey = "watched_ep_${ep.mediaKey}_${ep.seasonNumber}_${ep.episodeNumber}",
                                 modifier = Modifier.width(TvCardSizing.EpisodeWidth)
                             ) {
                                 Column(
@@ -240,6 +238,7 @@ fun WatchedScreen(
                     media = item.media,
                     isWatched = true,
                     subtitleOverride = ratingSub,
+                    focusRestoreKey = "watched_media_${item.media.mediaKey}",
                     onClick = { onOpenMedia(item.media.id, item.media.mediaType) },
                     cardWidth = TvCardSizing.PosterWidth
                 )

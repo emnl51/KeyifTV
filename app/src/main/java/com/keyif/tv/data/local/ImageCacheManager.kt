@@ -6,9 +6,11 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
 import coil3.request.allowRgb565
 import coil3.request.crossfade
+import com.keyif.tv.data.remote.NetworkClientProvider
 import com.keyif.tv.domain.model.ImageCacheStats
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +43,13 @@ object ImageCacheManager {
                     .directory(cacheDirectory(appContext).toOkioPath())
                     .maxSizeBytes(IMAGE_DISK_CACHE_MAX_BYTES)
                     .build()
+            }
+            .components {
+                add(
+                    OkHttpNetworkFetcherFactory(
+                        callFactory = { NetworkClientProvider.sharedOkHttp }
+                    )
+                )
             }
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)

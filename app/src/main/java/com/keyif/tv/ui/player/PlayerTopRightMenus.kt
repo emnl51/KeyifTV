@@ -5,10 +5,11 @@
 
 package com.keyif.tv.ui.player
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +46,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,22 +97,22 @@ fun PlayerTopRightMenuHost(
 ) {
     if (activeMenu == PlayerTopRightMenu.NONE) return
 
+    BackHandler(onBack = onDismiss)
+
     val closeFocusRequester = remember(activeMenu) { FocusRequester() }
     LaunchedEffect(activeMenu) {
         runCatching { closeFocusRequester.requestFocus() }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Click/tap outside scrim to dismiss the floating top-right menu
+        // Touch/mouse tap outside scrim to dismiss without creating a D-pad focus node
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.28f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss
-                )
+                .pointerInput(Unit) {
+                    detectTapGestures { onDismiss() }
+                }
         )
 
         val cardShape = RoundedCornerShape(16.dp)
@@ -130,11 +132,10 @@ fun PlayerTopRightMenuHost(
                 .clip(cardShape)
                 .background(KeyifTvColors.Background.copy(alpha = 0.96f), cardShape)
                 .border(1.5.dp, KeyifTvColors.PrimaryAmber.copy(alpha = 0.85f), cardShape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
-                )
+                .pointerInput(Unit) {
+                    detectTapGestures { }
+                }
+                .focusGroup()
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -230,7 +231,6 @@ private fun SourcesFloatingCardContent(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .focusRestorer()
     ) {
         itemsIndexed(sources, key = { _, src -> src.id }) { idx, src ->
             val selected = idx == selectedSourceIndex
@@ -381,8 +381,7 @@ private fun EpisodesFloatingCardContent(
 
     if (seasons.isNotEmpty()) {
         LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.focusRestorer()
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(seasons, key = { it.id }) { s ->
                 val selected = s.seasonNumber == drawerSeasonNumber
@@ -414,7 +413,6 @@ private fun EpisodesFloatingCardContent(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .focusRestorer()
         ) {
             items(episodes, key = { "${it.seasonNumber}_${it.episodeNumber}" }) { ep ->
                 val isCurrent = ep.seasonNumber == activeSeason && ep.episodeNumber == activeEpisode

@@ -40,6 +40,7 @@ import java.io.IOException
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -471,6 +472,15 @@ class TmdbTvClient(
     private val requestSemaphore = Semaphore(permits = 4)
     private val lenientJson = Json { ignoreUnknownKeys = true }
 
+    private inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
+        try {
+            Result.success(block())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+
     private suspend fun <T> guardedRequest(
         retries: Int = 1,
         block: suspend () -> T
@@ -504,7 +514,7 @@ class TmdbTvClient(
         if (apiKey.isBlank() || !isOnline()) return@coroutineScope emptyList<MediaWithCredits>() to emptyList()
 
         val trendingMoviesDef = async {
-            runCatching {
+            runCatchingCancellable {
                 guardedRequest {
                     client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/trending/movie/week") {
                         parameter("api_key", apiKey)
@@ -514,7 +524,7 @@ class TmdbTvClient(
             }.getOrDefault(emptyList())
         }
         val topMoviesDef = async {
-            runCatching {
+            runCatchingCancellable {
                 guardedRequest {
                     client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/movie/top_rated") {
                         parameter("api_key", apiKey)
@@ -524,7 +534,7 @@ class TmdbTvClient(
             }.getOrDefault(emptyList())
         }
         val trendingTvDef = async {
-            runCatching {
+            runCatchingCancellable {
                 guardedRequest {
                     client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/trending/tv/week") {
                         parameter("api_key", apiKey)
@@ -534,7 +544,7 @@ class TmdbTvClient(
             }.getOrDefault(emptyList())
         }
         val onTheAirTvDef = async {
-            runCatching {
+            runCatchingCancellable {
                 guardedRequest {
                     client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/tv/on_the_air") {
                         parameter("api_key", apiKey)
@@ -575,7 +585,7 @@ class TmdbTvClient(
         dto: TmdbMediaDto,
         type: MediaType
     ): Pair<MediaWithCredits, List<PersonItem>> {
-        val creditsResp = runCatching {
+        val creditsResp = runCatchingCancellable {
             guardedRequest {
                 client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/${type.apiValue}/${dto.id}/credits") {
                     parameter("api_key", apiKey)
@@ -605,7 +615,7 @@ class TmdbTvClient(
                 isLive = false
             )
         }
-        suspend fun fetchEndpoint(path: String): List<MediaItem> = runCatching {
+        suspend fun fetchEndpoint(path: String): List<MediaItem> = runCatchingCancellable {
             guardedRequest {
                 client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/$path") {
                     parameter("api_key", apiKey)
@@ -649,7 +659,7 @@ class TmdbTvClient(
         query: String
     ): List<PersonItem> {
         if (apiKey.isBlank() || query.trim().length < 2) return emptyList()
-        return runCatching {
+        return runCatchingCancellable {
             client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/search/person") {
                 parameter("api_key", apiKey)
                 parameter("language", "tr-TR")
@@ -696,7 +706,7 @@ class TmdbTvClient(
         if (mediaType == MediaType.TV && personIds.isNotEmpty()) {
             val personWorks = personIds.take(3).map { pid ->
                 async {
-                    runCatching {
+                    runCatchingCancellable {
                         fetchPersonFullDetail(apiKey, pid)?.works.orEmpty()
                             .map { it.media }
                             .filter { it.mediaType == MediaType.TV }
@@ -715,7 +725,7 @@ class TmdbTvClient(
 
             return@coroutineScope personWorks.map { tvMedia ->
                 async {
-                    val creditsResp = runCatching {
+                    val creditsResp = runCatchingCancellable {
                         client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/tv/${tvMedia.id}/credits") {
                             parameter("api_key", apiKey)
                             parameter("language", "tr-TR")
@@ -833,7 +843,7 @@ class TmdbTvClient(
 
         // Fallback to English videos if Turkish videos came back empty
         val rawVideos = dto.videos?.results.orEmpty().ifEmpty {
-            runCatching {
+            runCatchingCancellable {
                 client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/${mediaType.apiValue}/$mediaId/videos") {
                     parameter("api_key", apiKey)
                     parameter("language", "en-US")
@@ -957,7 +967,7 @@ class TmdbTvClient(
         }.body<TmdbPersonDetailDto>()
 
         val bio = dto.biography.ifBlank {
-            runCatching {
+            runCatchingCancellable {
                 client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/person/$personId") {
                     parameter("api_key", apiKey)
                     parameter("language", "en-US")
@@ -1066,7 +1076,7 @@ class TmdbTvClient(
 
         val tvDefs = trackedTvSources.keys.take(20).map { tvId ->
             async {
-                runCatching {
+                runCatchingCancellable {
                     val dto = guardedRequest {
                         client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/tv/$tvId") {
                             parameter("api_key", apiKey)
@@ -1075,13 +1085,13 @@ class TmdbTvClient(
                     }
 
                     val isOngoing = dto.status in setOf("Returning Series", "In Production", "Planned")
-                    if (!isOngoing) return@runCatching null
+                    if (!isOngoing) return@runCatchingCancellable null
 
                     val candidates = listOfNotNull(dto.nextEpisodeToAir, dto.lastEpisodeToAir)
                     val ep = candidates.firstOrNull { cand ->
-                        val date = runCatching { LocalDate.parse(cand.airDate.orEmpty()) }.getOrNull()
+                        val date = runCatchingCancellable { LocalDate.parse(cand.airDate.orEmpty()) }.getOrNull()
                         date != null && !date.isBefore(weekStart) && !date.isAfter(weekEnd)
-                    } ?: return@runCatching null
+                    } ?: return@runCatchingCancellable null
 
                     val epDate = LocalDate.parse(ep.airDate!!)
                     val bucket = when {
@@ -1114,7 +1124,7 @@ class TmdbTvClient(
 
         val movieDefs = trackedMovieIds.take(20).map { movieId ->
             async {
-                runCatching {
+                runCatchingCancellable {
                     val dto = guardedRequest {
                         client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/movie/$movieId") {
                             parameter("api_key", apiKey)
@@ -1122,9 +1132,9 @@ class TmdbTvClient(
                         }.body<TmdbDetailDto>()
                     }
                     val rel = dto.releaseDate.orEmpty()
-                    val date = runCatching { LocalDate.parse(rel) }.getOrNull() ?: return@runCatching null
+                    val date = runCatchingCancellable { LocalDate.parse(rel) }.getOrNull() ?: return@runCatchingCancellable null
                     val recentThreshold = today.minusDays(30)
-                    if (date.isBefore(recentThreshold)) return@runCatching null
+                    if (date.isBefore(recentThreshold)) return@runCatchingCancellable null
                     val bucket = when {
                         date == today -> CalendarBucket.TODAY
                         date.isAfter(today) -> CalendarBucket.UPCOMING
@@ -1169,7 +1179,7 @@ class TmdbTvClient(
 
         val collected = seeds.map { seed ->
             async {
-                runCatching {
+                runCatchingCancellable {
                     fetchPersonFullDetail(apiKey, seed.personId)?.works.orEmpty()
                         .map { it.media }
                         .filter { !(it.id == mediaId && it.mediaType == mediaType) }
@@ -1188,7 +1198,7 @@ class TmdbTvClient(
         apiKey: String,
         username: String,
         password: String
-    ): Result<TmdbAccountSession> = runCatching {
+    ): Result<TmdbAccountSession> = runCatchingCancellable {
         require(apiKey.isNotBlank()) { "TMDB hesabı bağlamak için TMDB API anahtarı gerekli." }
         require(username.isNotBlank() && password.isNotBlank()) { "Kullanıcı adı ve şifre boş bırakılamaz." }
 
@@ -1210,7 +1220,7 @@ class TmdbTvClient(
             )
         }
         val validateBody = validateRes.bodyAsText()
-        val validated = runCatching { lenientJson.decodeFromString<TmdbTokenResponseDto>(validateBody) }.getOrNull()
+        val validated = runCatchingCancellable { lenientJson.decodeFromString<TmdbTokenResponseDto>(validateBody) }.getOrNull()
         if (!validateRes.status.isSuccess() || validated?.success != true || validated.requestToken.isNullOrBlank()) {
             throw IllegalStateException(validated?.statusMessage ?: "TMDB kullanıcı adı veya şifre hatalı.")
         }
@@ -1240,7 +1250,7 @@ class TmdbTvClient(
 
     suspend fun logoutTmdbSession(apiKey: String, sessionId: String) {
         if (apiKey.isBlank() || sessionId.isBlank()) return
-        runCatching {
+        runCatchingCancellable {
             client.delete("${ProjectApiConfig.TMDB_API_BASE_URL}/authentication/session") {
                 parameter("api_key", apiKey)
                 contentType(ContentType.Application.Json)
@@ -1249,7 +1259,7 @@ class TmdbTvClient(
         }
     }
 
-    private val watchedListIdCache = mutableMapOf<Int, Int>()
+    private val watchedListIdCache = ConcurrentHashMap<Int, Int>()
 
     private suspend fun resolveWatchedListId(
         apiKey: String,
@@ -1258,7 +1268,7 @@ class TmdbTvClient(
         createIfMissing: Boolean
     ): Int? {
         watchedListIdCache[accountId]?.let { return it }
-        val listsResp = runCatching {
+        val listsResp = runCatchingCancellable {
             client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/account/$accountId/lists") {
                 parameter("api_key", apiKey)
                 parameter("session_id", sessionId)
@@ -1276,7 +1286,7 @@ class TmdbTvClient(
             return existing.id
         }
         if (!createIfMissing) return null
-        val created = runCatching {
+        val created = runCatchingCancellable {
             client.post("${ProjectApiConfig.TMDB_API_BASE_URL}/list") {
                 parameter("api_key", apiKey)
                 parameter("session_id", sessionId)
@@ -1299,14 +1309,14 @@ class TmdbTvClient(
         apiKey: String,
         accountId: Int,
         sessionId: String
-    ): Result<TmdbAccountSyncPayload> = runCatching {
+    ): Result<TmdbAccountSyncPayload> = runCatchingCancellable {
         require(apiKey.isNotBlank() && sessionId.isNotBlank() && accountId > 0) {
             "TMDB hesap oturumu eksik."
         }
         coroutineScope {
             suspend fun <T> withRetry(block: suspend () -> T): T? {
                 for (attempt in 0 until 3) {
-                    val res = runCatching { block() }
+                    val res = runCatchingCancellable { block() }
                     if (res.isSuccess) return res.getOrNull()
                     if (attempt < 2) delay(350L * (attempt + 1))
                 }
@@ -1490,7 +1500,7 @@ class TmdbTvClient(
         mediaId: Int,
         mediaType: MediaType,
         inWatchlist: Boolean
-    ): Boolean = runCatching {
+    ): Boolean = runCatchingCancellable {
         if (apiKey.isBlank() || sessionId.isBlank() || accountId <= 0) return false
         val res = client.post("${ProjectApiConfig.TMDB_API_BASE_URL}/account/$accountId/watchlist") {
             parameter("api_key", apiKey)
@@ -1513,7 +1523,7 @@ class TmdbTvClient(
         sessionId: String,
         mediaId: Int,
         watched: Boolean
-    ): Boolean = runCatching {
+    ): Boolean = runCatchingCancellable {
         if (apiKey.isBlank() || sessionId.isBlank() || accountId <= 0) return false
         val listId = resolveWatchedListId(
             apiKey = apiKey,
@@ -1537,7 +1547,7 @@ class TmdbTvClient(
         mediaId: Int,
         mediaType: MediaType,
         rating: Float
-    ): Boolean = runCatching {
+    ): Boolean = runCatchingCancellable {
         if (apiKey.isBlank() || sessionId.isBlank()) return false
         val res = client.post("${ProjectApiConfig.TMDB_API_BASE_URL}/${mediaType.apiValue}/$mediaId/rating") {
             parameter("api_key", apiKey)
@@ -1553,7 +1563,7 @@ class TmdbTvClient(
         sessionId: String,
         mediaId: Int,
         mediaType: MediaType
-    ): Boolean = runCatching {
+    ): Boolean = runCatchingCancellable {
         if (apiKey.isBlank() || sessionId.isBlank()) return false
         val res = client.delete("${ProjectApiConfig.TMDB_API_BASE_URL}/${mediaType.apiValue}/$mediaId/rating") {
             parameter("api_key", apiKey)
@@ -1566,7 +1576,7 @@ class TmdbTvClient(
         apiKey: String,
         mediaId: Int,
         mediaType: MediaType
-    ): Pair<List<MediaCredit>, List<PersonItem>> = runCatching {
+    ): Pair<List<MediaCredit>, List<PersonItem>> = runCatchingCancellable {
         if (apiKey.isBlank()) return emptyList<MediaCredit>() to emptyList()
         val creditsResp = client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/${mediaType.apiValue}/$mediaId/credits") {
             parameter("api_key", apiKey)
@@ -1582,7 +1592,7 @@ class TmdbTvClient(
     ): List<TmdbReviewEntry> = coroutineScope {
         if (apiKey.isBlank()) return@coroutineScope emptyList()
 
-        suspend fun loadForLanguage(lang: String): List<TmdbReviewDto> = runCatching {
+        suspend fun loadForLanguage(lang: String): List<TmdbReviewDto> = runCatchingCancellable {
             client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/${mediaType.apiValue}/$mediaId/reviews") {
                 parameter("api_key", apiKey)
                 parameter("language", lang)
@@ -1613,7 +1623,7 @@ class TmdbTvClient(
     suspend fun fetchAllTmdbGenres(apiKey: String): List<GenreEntry> = coroutineScope {
         if (apiKey.isBlank()) return@coroutineScope emptyList()
 
-        suspend fun fetchForType(pathType: String): List<TmdbGenreDto> = runCatching {
+        suspend fun fetchForType(pathType: String): List<TmdbGenreDto> = runCatchingCancellable {
             client.get("${ProjectApiConfig.TMDB_API_BASE_URL}/genre/$pathType/list") {
                 parameter("api_key", apiKey)
                 parameter("language", "tr-TR")

@@ -45,7 +45,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
@@ -276,7 +275,6 @@ fun DiscoverScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier
                 .fillMaxSize()
-                .focusRestorer()
         ) {
             // 1. Compact Scrollable Single-Line Header
             item(key = "discover_compact_header", span = { GridItemSpan(maxLineSpan) }) {
@@ -356,6 +354,7 @@ fun DiscoverScreen(
                             focusedContainerColor = KeyifTvColors.PrimaryAmber,
                             focusedContentColor = Color(0xFF0B0E14),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            focusRestoreKey = "discover_open_settings",
                             modifier = Modifier.testTag("discover_open_settings")
                         ) {
                             Text(
@@ -373,7 +372,6 @@ fun DiscoverScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .focusRestorer()
                 ) {
                     item {
                         TvFilterChipButton(
@@ -445,8 +443,7 @@ fun DiscoverScreen(
                     ) {
                         // Genre Filters
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.focusRestorer()
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             item {
                                 Text(
@@ -478,8 +475,7 @@ fun DiscoverScreen(
 
                         // Era, Rating, Votes & Language
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.focusRestorer()
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             item {
                                 Text(
@@ -554,8 +550,7 @@ fun DiscoverScreen(
 
                         // Multi-Person Filter + Search Modal Trigger
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.focusRestorer()
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             item {
                                 KeyifTvOutlinedButton(
@@ -667,7 +662,8 @@ fun DiscoverScreen(
                                 KeyifTvButton(
                                     onClick = onOpenSettings,
                                     containerColor = KeyifTvColors.PrimaryAmber,
-                                    contentColor = Color(0xFF0B0E14)
+                                    contentColor = Color(0xFF0B0E14),
+                                    focusRestoreKey = "discover_empty_settings"
                                 ) {
                                     Text("Ayarlar'a Git")
                                 }
@@ -715,6 +711,7 @@ fun DiscoverScreen(
                         media = ranked.media,
                         affinityPercent = ranked.tasteMatchPercent,
                         subtitleOverride = creditHint,
+                        focusRestoreKey = "discover_${ranked.media.mediaKey}",
                         onClick = { onOpenMedia(ranked.media.id, ranked.media.mediaType) },
                         cardWidth = TvCardSizing.PosterWidth
                     )
@@ -938,7 +935,6 @@ fun DiscoverScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .focusRestorer()
                     ) {
                         val listToShow = if (personQuery.trim().length < 2) selectablePeople else personResults
                         items(listToShow, key = { it.id }) { person ->

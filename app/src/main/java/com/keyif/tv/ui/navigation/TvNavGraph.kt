@@ -99,6 +99,8 @@ import com.keyif.tv.data.repository.KeyifTvEngineSnapshot
 import com.keyif.tv.data.repository.KeyifTvRepository
 import com.keyif.tv.domain.model.MediaType
 import com.keyif.tv.ui.components.KeyifTvPlaySymbol
+import com.keyif.tv.ui.components.ProvideTvFocusReturnHost
+import com.keyif.tv.ui.components.SAVED_RETURN_FOCUS_KEY
 import com.keyif.tv.ui.player.TvPlayerScreen
 import com.keyif.tv.ui.screens.AffinityScreen
 import com.keyif.tv.ui.screens.CalendarScreen
@@ -208,14 +210,24 @@ fun TvAppShell(
         }
     }
 
-    LaunchedEffect(currentRoute, isPlayerRoute) {
+    LaunchedEffect(backStackEntry, currentRoute, isPlayerRoute) {
         hoverOpenJob?.cancel()
         hoverOpenJob = null
         lastCollapseOrNavMs = System.currentTimeMillis()
         isDrawerExpanded = false
         if (!isPlayerRoute) {
-            delay(50L)
-            runCatching { contentFocusRequester.requestFocus() }
+            val savedHandle = backStackEntry?.savedStateHandle
+            val hasPendingReturn = savedHandle?.get<String>(SAVED_RETURN_FOCUS_KEY) != null
+            if (!hasPendingReturn) {
+                delay(50L)
+                runCatching { contentFocusRequester.requestFocus() }
+            } else {
+                delay(800L)
+                if (savedHandle?.get<String>(SAVED_RETURN_FOCUS_KEY) != null) {
+                    savedHandle.remove<String>(SAVED_RETURN_FOCUS_KEY)
+                    runCatching { contentFocusRequester.requestFocus() }
+                }
+            }
         }
     }
 
@@ -486,32 +498,33 @@ fun TvAppShell(
                     .background(KeyifTvColors.Background)
                     .focusRequester(contentFocusRequester)
                     .focusGroup()
-                    .focusRestorer()
             ) {
                 NavHost(
                     navController = navController,
                     startDestination = TvRoutes.HOME,
                     modifier = Modifier.fillMaxSize()
                 ) {
-                composable(TvRoutes.HOME) {
-                    HomeScreen(
-                        snapshot = snapshot,
-                        repository = repository,
-                        onOpenMedia = { id, type ->
-                            navController.navigate(TvRoutes.mediaDetail(id, type))
-                        },
-                        onOpenPerson = { id ->
-                            navController.navigate(TvRoutes.personDetail(id))
-                        },
-                        onPlayMedia = { id, type, season, episode, trailerKey ->
-                            navController.navigate(
-                                TvRoutes.player(id, type, season, episode, trailerKey)
-                            )
-                        },
-                        onOpenSettings = {
-                            navController.navigate(TvRoutes.SETTINGS)
-                        }
-                    )
+                composable(TvRoutes.HOME) { entry ->
+                    ProvideTvFocusReturnHost(entry) {
+                        HomeScreen(
+                            snapshot = snapshot,
+                            repository = repository,
+                            onOpenMedia = { id, type ->
+                                navController.navigate(TvRoutes.mediaDetail(id, type))
+                            },
+                            onOpenPerson = { id ->
+                                navController.navigate(TvRoutes.personDetail(id))
+                            },
+                            onPlayMedia = { id, type, season, episode, trailerKey ->
+                                navController.navigate(
+                                    TvRoutes.player(id, type, season, episode, trailerKey)
+                                )
+                            },
+                            onOpenSettings = {
+                                navController.navigate(TvRoutes.SETTINGS)
+                            }
+                        )
+                    }
                 }
 
                 composable(
@@ -523,90 +536,104 @@ fun TvAppShell(
                         }
                     )
                 ) { entry ->
-                    val argId = entry.arguments?.getInt("personId") ?: -1
-                    DiscoverScreen(
-                        snapshot = snapshot,
-                        repository = repository,
-                        initialPersonId = argId.takeIf { it > 0 },
-                        onOpenMedia = { id, type ->
-                            navController.navigate(TvRoutes.mediaDetail(id, type))
-                        },
-                        onOpenSettings = {
-                            navController.navigate(TvRoutes.SETTINGS)
-                        }
-                    )
-                }
-
-                composable(TvRoutes.SEARCH) {
-                    SearchScreen(
-                        snapshot = snapshot,
-                        repository = repository,
-                        onOpenMedia = { id, type ->
-                            navController.navigate(TvRoutes.mediaDetail(id, type))
-                        },
-                        onOpenPerson = { id ->
-                            navController.navigate(TvRoutes.personDetail(id))
-                        }
-                    )
-                }
-
-                composable(TvRoutes.LIBRARY) {
-                    LibraryScreen(
-                        snapshot = snapshot,
-                        repository = repository,
-                        onOpenMedia = { id, type ->
-                            navController.navigate(TvRoutes.mediaDetail(id, type))
-                        },
-                        onOpenDiscover = {
-                            navController.navigate(TvRoutes.discover()) {
-                                launchSingleTop = true
+                    ProvideTvFocusReturnHost(entry) {
+                        val argId = entry.arguments?.getInt("personId") ?: -1
+                        DiscoverScreen(
+                            snapshot = snapshot,
+                            repository = repository,
+                            initialPersonId = argId.takeIf { it > 0 },
+                            onOpenMedia = { id, type ->
+                                navController.navigate(TvRoutes.mediaDetail(id, type))
+                            },
+                            onOpenSettings = {
+                                navController.navigate(TvRoutes.SETTINGS)
                             }
-                        }
-                    )
+                        )
+                    }
                 }
 
-                composable(TvRoutes.WATCHED) {
-                    WatchedScreen(
-                        snapshot = snapshot,
-                        onOpenMedia = { id, type ->
-                            navController.navigate(TvRoutes.mediaDetail(id, type))
-                        },
-                        onPlayMedia = { id, type, season, episode, trailerKey ->
-                            navController.navigate(
-                                TvRoutes.player(id, type, season, episode, trailerKey)
-                            )
-                        }
-                    )
+                composable(TvRoutes.SEARCH) { entry ->
+                    ProvideTvFocusReturnHost(entry) {
+                        SearchScreen(
+                            snapshot = snapshot,
+                            repository = repository,
+                            onOpenMedia = { id, type ->
+                                navController.navigate(TvRoutes.mediaDetail(id, type))
+                            },
+                            onOpenPerson = { id ->
+                                navController.navigate(TvRoutes.personDetail(id))
+                            }
+                        )
+                    }
                 }
 
-                composable(TvRoutes.CALENDAR) {
-                    CalendarScreen(
-                        snapshot = snapshot,
-                        repository = repository,
-                        onOpenMedia = { id, type ->
-                            navController.navigate(TvRoutes.mediaDetail(id, type))
-                        },
-                        onOpenSettings = {
-                            navController.navigate(TvRoutes.SETTINGS)
-                        }
-                    )
+                composable(TvRoutes.LIBRARY) { entry ->
+                    ProvideTvFocusReturnHost(entry) {
+                        LibraryScreen(
+                            snapshot = snapshot,
+                            repository = repository,
+                            onOpenMedia = { id, type ->
+                                navController.navigate(TvRoutes.mediaDetail(id, type))
+                            },
+                            onOpenDiscover = {
+                                navController.navigate(TvRoutes.discover()) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        )
+                    }
                 }
 
-                composable(TvRoutes.AFFINITY) {
-                    AffinityScreen(
-                        snapshot = snapshot,
-                        repository = repository,
-                        onOpenPerson = { id ->
-                            navController.navigate(TvRoutes.personDetail(id))
-                        }
-                    )
+                composable(TvRoutes.WATCHED) { entry ->
+                    ProvideTvFocusReturnHost(entry) {
+                        WatchedScreen(
+                            snapshot = snapshot,
+                            onOpenMedia = { id, type ->
+                                navController.navigate(TvRoutes.mediaDetail(id, type))
+                            },
+                            onPlayMedia = { id, type, season, episode, trailerKey ->
+                                navController.navigate(
+                                    TvRoutes.player(id, type, season, episode, trailerKey)
+                                )
+                            }
+                        )
+                    }
                 }
 
-                composable(TvRoutes.SETTINGS) {
-                    SettingsScreen(
-                        snapshot = snapshot,
-                        repository = repository
-                    )
+                composable(TvRoutes.CALENDAR) { entry ->
+                    ProvideTvFocusReturnHost(entry) {
+                        CalendarScreen(
+                            snapshot = snapshot,
+                            repository = repository,
+                            onOpenMedia = { id, type ->
+                                navController.navigate(TvRoutes.mediaDetail(id, type))
+                            },
+                            onOpenSettings = {
+                                navController.navigate(TvRoutes.SETTINGS)
+                            }
+                        )
+                    }
+                }
+
+                composable(TvRoutes.AFFINITY) { entry ->
+                    ProvideTvFocusReturnHost(entry) {
+                        AffinityScreen(
+                            snapshot = snapshot,
+                            repository = repository,
+                            onOpenPerson = { id ->
+                                navController.navigate(TvRoutes.personDetail(id))
+                            }
+                        )
+                    }
+                }
+
+                composable(TvRoutes.SETTINGS) { entry ->
+                    ProvideTvFocusReturnHost(entry) {
+                        SettingsScreen(
+                            snapshot = snapshot,
+                            repository = repository
+                        )
+                    }
                 }
 
                 composable(
@@ -616,26 +643,28 @@ fun TvAppShell(
                         navArgument("id") { type = NavType.IntType }
                     )
                 ) { entry ->
-                    val mediaType = MediaType.fromRaw(entry.arguments?.getString("type"))
-                    val mediaId = entry.arguments?.getInt("id") ?: 0
-                    MediaDetailScreen(
-                        mediaId = mediaId,
-                        mediaType = mediaType,
-                        snapshot = snapshot,
-                        repository = repository,
-                        onBack = { navController.popBackStack() },
-                        onPlayMedia = { id, type, season, episode, trailerKey ->
-                            navController.navigate(
-                                TvRoutes.player(id, type, season, episode, trailerKey)
-                            )
-                        },
-                        onOpenPerson = { id ->
-                            navController.navigate(TvRoutes.personDetail(id))
-                        },
-                        onOpenMedia = { id, type ->
-                            navController.navigate(TvRoutes.mediaDetail(id, type))
-                        }
-                    )
+                    ProvideTvFocusReturnHost(entry) {
+                        val mediaType = MediaType.fromRaw(entry.arguments?.getString("type"))
+                        val mediaId = entry.arguments?.getInt("id") ?: 0
+                        MediaDetailScreen(
+                            mediaId = mediaId,
+                            mediaType = mediaType,
+                            snapshot = snapshot,
+                            repository = repository,
+                            onBack = { navController.popBackStack() },
+                            onPlayMedia = { id, type, season, episode, trailerKey ->
+                                navController.navigate(
+                                    TvRoutes.player(id, type, season, episode, trailerKey)
+                                )
+                            },
+                            onOpenPerson = { id ->
+                                navController.navigate(TvRoutes.personDetail(id))
+                            },
+                            onOpenMedia = { id, type ->
+                                navController.navigate(TvRoutes.mediaDetail(id, type))
+                            }
+                        )
+                    }
                 }
 
                 composable(
@@ -644,21 +673,23 @@ fun TvAppShell(
                         navArgument("id") { type = NavType.IntType }
                     )
                 ) { entry ->
-                    val personId = entry.arguments?.getInt("id") ?: 0
-                    PersonDetailScreen(
-                        personId = personId,
-                        snapshot = snapshot,
-                        repository = repository,
-                        onBack = { navController.popBackStack() },
-                        onOpenMedia = { id, type ->
-                            navController.navigate(TvRoutes.mediaDetail(id, type))
-                        },
-                        onFilterInDiscover = { pid ->
-                            navController.navigate(TvRoutes.discover(pid)) {
-                                launchSingleTop = true
+                    ProvideTvFocusReturnHost(entry) {
+                        val personId = entry.arguments?.getInt("id") ?: 0
+                        PersonDetailScreen(
+                            personId = personId,
+                            snapshot = snapshot,
+                            repository = repository,
+                            onBack = { navController.popBackStack() },
+                            onOpenMedia = { id, type ->
+                                navController.navigate(TvRoutes.mediaDetail(id, type))
+                            },
+                            onFilterInDiscover = { pid ->
+                                navController.navigate(TvRoutes.discover(pid)) {
+                                    launchSingleTop = true
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
 
                 composable(

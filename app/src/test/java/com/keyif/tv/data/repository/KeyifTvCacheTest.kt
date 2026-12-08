@@ -17,11 +17,15 @@ import com.keyif.tv.domain.model.PersonRole
 import com.keyif.tv.domain.model.TvEpisodeItem
 import com.keyif.tv.domain.model.TvSeasonSummary
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -200,5 +204,69 @@ class KeyifTvCacheTest {
         val results = (1..5).map { async { fetchCoalesced("home_rails:movie") } }.awaitAll()
         assertEquals(1, executions.get())
         assertEquals(listOf(1, 1, 1, 1, 1), results)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `InFlightRequestCoalescer keeps shared request alive when one waiter cancels`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val coalescer = InFlightRequestCoalescer(scope = this, dispatcher = dispatcher)
+        val executions = AtomicInteger(0)
+        val gate = CompletableDeferred<String>()
+        val started = CompletableDeferred<Unit>()
+
+        val caller1 = async(dispatcher) {
+            coalescer.getOrLaunch("detail:movie:550") {
+                executions.incrementAndGet()
+                started.complete(Unit)
+                gate.await()
+            }
+        }
+        started.await()
+
+        val caller2 = async(dispatcher) {
+            coalescer.getOrLaunch("detail:movie:550") {
+                executions.incrementAndGet()
+                "should_not_run_twice"
+            }
+        }
+
+        caller1.cancel()
+        gate.complete("fight_club_detail")
+
+        assertEquals("fight_club_detail", caller2.await())
+        assertEquals(1, executions.get())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `InFlightRequestCoalescer cancels underlying request when all waiters cancel`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val coalescer = InFlightRequestCoalescer(scope = this, dispatcher = dispatcher)
+        val underlyingCancelled = AtomicBoolean(false)
+        val started = CompletableDeferred<Unit>()
+        val neverComplete = CompletableDeferred<String>()
+
+        val caller1 = async(dispatcher) {
+            coalescer.getOrLaunch("detail:tv:1396") {
+                try {
+                    started.complete(Unit)
+                    neverComplete.await()
+                } finally {
+                    underlyingCancelled.set(true)
+                }
+            }
+        }
+        started.await()
+
+        val caller2 = async(dispatcher) {
+            coalescer.getOrLaunch("detail:tv:1396") { "unused" }
+        }
+
+        caller1.cancel()
+        assertTrue(!underlyingCancelled.get())
+
+        caller2.cancel()
+        assertTrue(underlyingCancelled.get())
     }
 }

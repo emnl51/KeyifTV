@@ -60,6 +60,8 @@ import com.keyif.tv.domain.recommendation.TasteProfiler
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -85,6 +87,66 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+
+internal class InFlightRequestCoalescer(
+    private val scope: CoroutineScope,
+    private val dispatcher: CoroutineContext = Dispatchers.IO
+) {
+    private class Entry(
+        val deferred: Deferred<Any?>,
+        var waiters: Int = 0
+    )
+
+    private val lock = Any()
+    private val entries = HashMap<String, Entry>()
+
+    @Suppress("UNCHECKED_CAST")
+    suspend fun <T> getOrLaunch(
+        key: String,
+        block: suspend () -> T
+    ): T {
+        val entry = synchronized(lock) {
+            val existing = entries[key]
+            if (existing != null && !existing.deferred.isCancelled) {
+                existing.waiters += 1
+                existing
+            } else {
+                val created = scope.async(dispatcher, start = CoroutineStart.LAZY) {
+                    block()
+                }
+                val newEntry = Entry(deferred = created, waiters = 1)
+                entries[key] = newEntry
+                created.invokeOnCompletion {
+                    synchronized(lock) {
+                        if (entries[key] === newEntry) {
+                            entries.remove(key)
+                        }
+                    }
+                }
+                newEntry
+            }
+        }
+
+        return try {
+            entry.deferred.await() as T
+        } finally {
+            val shouldCancelDeferred = synchronized(lock) {
+                entry.waiters = (entry.waiters - 1).coerceAtLeast(0)
+                if (entry.waiters == 0) {
+                    if (entries[key] === entry) {
+                        entries.remove(key)
+                    }
+                    !entry.deferred.isCompleted
+                } else {
+                    false
+                }
+            }
+            if (shouldCancelDeferred) {
+                entry.deferred.cancel()
+            }
+        }
+    }
+}
 
 data class ContinueWatchingEntry(
     val media: MediaItem,
@@ -352,7 +414,7 @@ class KeyifTvRepository(
         if (apiKey.isEmpty()) {
             return@withContext Result.failure(IllegalStateException("TMDB API anahtarı tanımlı değil"))
         }
-        runCatching {
+        runCatchingCancellable {
             val (mediaWithCredits, people) = tmdbClient.fetchPopularCatalogWithCredits(apiKey)
             cacheMediaWithCredits(mediaWithCredits, people)
             mediaWithCredits.size
@@ -386,6 +448,7 @@ class KeyifTvRepository(
         const val MAX_CACHED_RESPONSES = 320
         const val KEEP_CACHED_RESPONSES = 240
         const val MAX_CACHE_BYTES = 20L * 1024L * 1024L
+        const val MAX_UNPINNED_CATALOG_MEDIA = 350
 
         const val CAT_DETAIL = "detail"
         const val CAT_SEASON = "season"
@@ -439,7 +502,7 @@ class KeyifTvRepository(
     )
 
     private val homeRailsCache = ConcurrentHashMap<MediaType, CachedHomeRailsEntry>()
-    private val inFlightRequests = ConcurrentHashMap<String, Deferred<Any?>>()
+    private val inFlightCoalescer = InFlightRequestCoalescer(scope = scope, dispatcher = Dispatchers.IO)
     private val lastPrunedAtMs = AtomicLong(0L)
     private val discoverEvalLock = Any()
     private val discoverEvalCache = ArrayDeque<CachedDiscoverEvalEntry>(8)
@@ -447,31 +510,19 @@ class KeyifTvRepository(
     private var cachedPersona: CinephilePersona? = null
     private var creditHydrationJob: Job? = null
 
-    @Suppress("UNCHECKED_CAST")
+    private inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
+        try {
+            Result.success(block())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+
     private suspend fun <T> deduplicated(
         dedupeKey: String,
         block: suspend () -> T
-    ): T {
-        while (true) {
-            val existing = inFlightRequests[dedupeKey]
-            if (existing != null) {
-                return existing.await() as T
-            }
-            val created = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
-                block()
-            }
-            val prev = inFlightRequests.putIfAbsent(dedupeKey, created)
-            if (prev == null) {
-                try {
-                    return created.await()
-                } finally {
-                    inFlightRequests.remove(dedupeKey, created)
-                }
-            } else {
-                created.cancel()
-            }
-        }
-    }
+    ): T = inFlightCoalescer.getOrLaunch(dedupeKey, block)
 
     private suspend inline fun <reified T> readCacheEntry(
         cacheKey: String,
@@ -508,13 +559,14 @@ class KeyifTvRepository(
     }
 
     private suspend fun enforceResponseCacheLimits(nowMs: Long) {
-        runCatching {
+        runCatchingCancellable {
             dao.deleteExpiredCachedResponses(nowMs)
             val count = dao.getCachedResponseCount()
             val bytes = dao.getCachedResponseTotalBytes()
             if (count > MAX_CACHED_RESPONSES || bytes > MAX_CACHE_BYTES) {
                 dao.deleteOldestCachedResponsesExcept(KEEP_CACHED_RESPONSES)
             }
+            dao.pruneUnpinnedCatalog(MAX_UNPINNED_CATALOG_MEDIA)
         }
     }
 
@@ -601,7 +653,7 @@ class KeyifTvRepository(
 
             val apiKey = prefs.tmdbApiKey.trim()
             if (apiKey.isNotEmpty() && isOnline()) {
-                val remote = runCatching { tmdbClient.fetchHomeRails(apiKey, mediaType) }.getOrNull()
+                val remote = runCatchingCancellable { tmdbClient.fetchHomeRails(apiKey, mediaType) }.getOrNull()
                 if (remote != null && remote.isLive) {
                     val fetchedAt = System.currentTimeMillis()
                     val allMedia = (remote.trendingDay + remote.trendingWeek + remote.popular + remote.onAirOrNowPlaying + remote.topRated + remote.upcomingMovies)
@@ -648,7 +700,7 @@ class KeyifTvRepository(
                 }
                 val apiKey = prefsRepo.preferencesFlow.first().tmdbApiKey.trim()
                 if (apiKey.isNotEmpty()) {
-                    val remote = runCatching { tmdbClient.fetchAllTmdbGenres(apiKey) }.getOrNull()
+                    val remote = runCatchingCancellable { tmdbClient.fetchAllTmdbGenres(apiKey) }.getOrNull()
                     if (!remote.isNullOrEmpty()) {
                         writeCacheEntry(cacheKey, CAT_GENRES, remote, TTL_24_HOURS_MS)
                         return@deduplicated GenreCatalog.mergeWithRemoteGenres(remote)
@@ -676,7 +728,7 @@ class KeyifTvRepository(
             }
             val apiKey = prefsRepo.preferencesFlow.first().tmdbApiKey.trim()
             if (apiKey.isNotEmpty()) {
-                val remote = runCatching { tmdbClient.searchPeopleOnly(apiKey, q) }.getOrNull()
+                val remote = runCatchingCancellable { tmdbClient.searchPeopleOnly(apiKey, q) }.getOrNull()
                 if (remote != null) {
                     if (remote.isNotEmpty()) {
                         dao.insertPeople(remote.map { PersonEntity.fromDomain(it) })
@@ -718,7 +770,7 @@ class KeyifTvRepository(
         val signature = buildDiscoverSignature(filter, page, effectiveMinVotes, effectiveMinRating)
         val cacheKey = "discover:${buildStableId(signature)}"
 
-        runCatching {
+        runCatchingCancellable {
             deduplicated("discover:$cacheKey:$forceRefresh") {
                 if (!forceRefresh) {
                     readCacheEntry<CachedDiscoverPayload>(cacheKey)?.let { cached ->
@@ -795,7 +847,7 @@ class KeyifTvRepository(
             val prefs = prefsRepo.preferencesFlow.first()
             val apiKey = prefs.tmdbApiKey.trim()
             if (apiKey.isNotEmpty()) {
-                val remote = runCatching { tmdbClient.searchMulti(apiKey, q) }.getOrNull()
+                val remote = runCatchingCancellable { tmdbClient.searchMulti(apiKey, q) }.getOrNull()
                 if (remote != null) {
                     val now = System.currentTimeMillis()
                     if (remote.first.isNotEmpty()) {
@@ -836,7 +888,7 @@ class KeyifTvRepository(
             val prefs = prefsRepo.preferencesFlow.first()
             val apiKey = prefs.tmdbApiKey.trim()
             if (apiKey.isNotEmpty() && mediaId < 900_000) {
-                val remote = runCatching {
+                val remote = runCatchingCancellable {
                     tmdbClient.fetchMediaFullDetail(apiKey, mediaId, mediaType)
                 }.getOrNull()
                 if (remote != null) {
@@ -884,7 +936,7 @@ class KeyifTvRepository(
             }
             val apiKey = prefsRepo.preferencesFlow.first().tmdbApiKey.trim()
             if (apiKey.isNotEmpty()) {
-                val remote = runCatching {
+                val remote = runCatchingCancellable {
                     tmdbClient.fetchTvSeasonEpisodes(apiKey, tvId, seasonNumber)
                 }.getOrNull()
                 if (remote != null) {
@@ -909,7 +961,7 @@ class KeyifTvRepository(
             }
             val apiKey = prefsRepo.preferencesFlow.first().tmdbApiKey.trim()
             if (apiKey.isNotEmpty()) {
-                val remote = runCatching { tmdbClient.fetchPersonFullDetail(apiKey, personId) }.getOrNull()
+                val remote = runCatchingCancellable { tmdbClient.fetchPersonFullDetail(apiKey, personId) }.getOrNull()
                 if (remote != null) {
                     dao.insertPeople(listOf(PersonEntity.fromDomain(remote.person)))
                     val now = System.currentTimeMillis()
@@ -985,7 +1037,7 @@ class KeyifTvRepository(
                     ?: (emptyList<TvCalendarEntry>() to emptyList())
             }
 
-            val remote = runCatching {
+            val remote = runCatchingCancellable {
                 tmdbClient.fetchCalendarEntries(apiKey, trackedTv, trackedMovieIds)
             }.getOrNull()
             if (remote != null) {
@@ -1354,7 +1406,7 @@ class KeyifTvRepository(
 
             val apiKey = prefs.tmdbApiKey.trim()
             if (apiKey.isNotEmpty() && credits.isNotEmpty()) {
-                val remote = runCatching {
+                val remote = runCatchingCancellable {
                     tmdbClient.fetchDetailCreditRecommendations(apiKey, mediaId, mediaType, credits)
                 }.getOrNull()
                 if (!remote.isNullOrEmpty()) {
@@ -1470,7 +1522,7 @@ class KeyifTvRepository(
         } else {
             null
         } ?: if (prefs.tmdbApiKey.isNotBlank()) {
-            val fetched = runCatching {
+            val fetched = runCatchingCancellable {
                 tmdbClient.fetchMediaReviews(
                     apiKey = prefs.tmdbApiKey,
                     mediaId = media.id,

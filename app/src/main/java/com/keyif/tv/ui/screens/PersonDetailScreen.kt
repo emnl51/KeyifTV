@@ -36,7 +36,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -286,7 +285,6 @@ fun PersonDetailScreen(
                 }
 
                 Row(
-                    modifier = Modifier.focusRestorer(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     KeyifTvOutlinedButton(
@@ -327,7 +325,8 @@ fun PersonDetailScreen(
                     KeyifTvOutlinedButton(
                         onClick = { onFilterInDiscover(person.id) },
                         borderColor = KeyifTvColors.HairlineBorder,
-                        focusedBorderColor = KeyifTvColors.PrimaryAmber
+                        focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                        focusRestoreKey = "person_filter_discover"
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Explore,
@@ -354,6 +353,7 @@ fun PersonDetailScreen(
                             media = entry.media,
                             subtitleOverride = entry.rolesLabel,
                             inWatchlist = entry.inWatchlist,
+                            focusRestoreKey = "person_unwatched_${entry.media.mediaKey}",
                             onClick = { onOpenMedia(entry.media.id, entry.media.mediaType) }
                         )
                     }
@@ -374,6 +374,7 @@ fun PersonDetailScreen(
                             media = entry.media,
                             subtitleOverride = ratingText,
                             isWatched = true,
+                            focusRestoreKey = "person_watched_${entry.media.mediaKey}",
                             onClick = { onOpenMedia(entry.media.id, entry.media.mediaType) }
                         )
                     }

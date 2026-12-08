@@ -245,7 +245,6 @@ fun SearchScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier
                             .fillMaxSize()
-                            .focusRestorer()
                     ) {
                         items(mediaResults, key = { it.mediaKey }) { item ->
                             val inter = snapshot.interactionsByKey[item.mediaKey]
@@ -253,6 +252,7 @@ fun SearchScreen(
                                 media = item,
                                 isWatched = inter?.isWatched == true,
                                 inWatchlist = inter?.inWatchlist == true,
+                                focusRestoreKey = "search_media_${item.mediaKey}",
                                 onClick = { onOpenMedia(item.id, item.mediaType) },
                                 cardWidth = 118.dp
                             )
@@ -269,7 +269,6 @@ fun SearchScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier
                             .fillMaxSize()
-                            .focusRestorer()
                     ) {
                         items(personResults, key = { it.id }) { person ->
                             val aff = affinityByPersonId[person.id]
@@ -286,6 +285,7 @@ fun SearchScreen(
                                 affinityPercent = aff?.affinityPercent,
                                 isFavorite = person.id in snapshot.favoritePersonIds,
                                 watchedCount = aff?.watchedCount ?: 0,
+                                focusRestoreKey = "search_person_${person.id}",
                                 onClick = { onOpenPerson(person.id) }
                             )
                         }

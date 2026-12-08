@@ -54,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Brush
@@ -227,6 +228,7 @@ fun TvPlayerScreen(
 
     // Top-right Floating Menus State (Sources & TV Season/Episode Picker)
     var activeTopRightMenu by remember { mutableStateOf(PlayerTopRightMenu.NONE) }
+    var lastOpenedMenu by remember { mutableStateOf(PlayerTopRightMenu.NONE) }
     var seasons by remember(mediaKey) { mutableStateOf<List<TvSeasonSummary>>(emptyList()) }
     var drawerSeasonNumber by remember(defaultTvEpisode) { mutableIntStateOf(defaultTvEpisode.first.coerceAtLeast(1)) }
     var drawerEpisodes by remember(mediaKey) { mutableStateOf<List<TvEpisodeItem>>(emptyList()) }
@@ -334,21 +336,26 @@ fun TvPlayerScreen(
     }
 
     val exitButtonFocus = remember { FocusRequester() }
+    val sourcesButtonFocus = remember { FocusRequester() }
+    val episodesButtonFocus = remember { FocusRequester() }
     val errorRetryFocus = remember { FocusRequester() }
     val fullscreenContainer = remember { FrameLayout(context) }
     var activeCustomViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var rendererAutoRecoverCount by remember(activeUrl) { mutableIntStateOf(0) }
-    var useSoftwareLayer by remember { mutableStateOf(false) }
+    var useSoftwareLayer by remember(activeUrl) { mutableStateOf(false) }
+    var isPlayerPlaybackReady by remember(activeUrl, reloadNonce) { mutableStateOf(false) }
 
-    val webViewInitResult = remember(context, webViewGeneration) {
+    val webViewInitResult = remember(context, webViewGeneration, useSoftwareLayer) {
         createConfiguredWebView(
             context = context,
             userAgent = DESKTOP_PLAYER_USER_AGENT,
             useSoftwareLayer = useSoftwareLayer,
             onShowCustomView = { view, callback ->
                 if (view == null) return@createConfiguredWebView
+                isPlayerPlaybackReady = true
+                isPageLoading = false
                 runCatching { activeCustomViewCallback?.onCustomViewHidden() }
                 activeCustomViewCallback = callback
                 detachFromParent(view)
@@ -395,7 +402,9 @@ fun TvPlayerScreen(
                 favicon: android.graphics.Bitmap?
             ) {
                 pageFinishGeneration += 1
-                isPageLoading = true
+                if (!isPlayerPlaybackReady) {
+                    isPageLoading = true
+                }
                 playerErrorMessage = null
             }
 
@@ -404,6 +413,7 @@ fun TvPlayerScreen(
                 if (view == null || url.isNullOrBlank() || url == "about:blank" || webViewDestroyed.get()) {
                     return
                 }
+                isPlayerPlaybackReady = true
                 val gen = ++pageFinishGeneration
                 val delays = longArrayOf(0L, 400L, 1_200L, 2_500L)
                 for (delayMs in delays) {
@@ -420,7 +430,7 @@ fun TvPlayerScreen(
                 request: WebResourceRequest?,
                 error: WebResourceError?
             ) {
-                if (request?.isForMainFrame == true) {
+                if (request?.isForMainFrame == true && !isPlayerPlaybackReady) {
                     isPageLoading = false
                     val desc = error?.description?.toString()?.takeIf { it.isNotBlank() } ?: "Bağlantı hatası"
                     playerErrorMessage = "Kaynak yüklenemedi: $desc"
@@ -432,7 +442,10 @@ fun TvPlayerScreen(
                 request: WebResourceRequest?,
                 errorResponse: WebResourceResponse?
             ) {
-                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
+                if (request?.isForMainFrame == true &&
+                    (errorResponse?.statusCode ?: 0) >= 400 &&
+                    !PlayerWebViewErrorMapper.shouldIgnoreLateHttpError(isPlayerPlaybackReady)
+                ) {
                     isPageLoading = false
                     playerErrorMessage = "Kaynak sunucusu HTTP ${errorResponse?.statusCode} döndürdü."
                 }
@@ -546,6 +559,7 @@ fun TvPlayerScreen(
 
         playerErrorMessage = null
         if (activeUrl.isNotBlank()) {
+            isPlayerPlaybackReady = false
             isPageLoading = true
             runCatching {
                 webView.onResume()
@@ -561,12 +575,61 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(isPageLoading, activeUrl, reloadNonce, webViewInitError, playerErrorMessage) {
-        if (!isPageLoading || webViewInitError != null || playerErrorMessage != null || activeUrl.isBlank()) {
+    LaunchedEffect(
+        isPageLoading,
+        isPlayerPlaybackReady,
+        activeUrl,
+        reloadNonce,
+        webView,
+        webViewInitError,
+        playerErrorMessage
+    ) {
+        if (!isPageLoading ||
+            isPlayerPlaybackReady ||
+            webView == null ||
+            webViewInitError != null ||
+            playerErrorMessage != null ||
+            activeUrl.isBlank()
+        ) {
+            return@LaunchedEffect
+        }
+        while (isPageLoading && !isPlayerPlaybackReady && !webViewDestroyed.get()) {
+            delay(1_500L)
+            if (webViewDestroyed.get() || isPlayerPlaybackReady) break
+            runCatching {
+                webView.evaluateJavascript(PLAYER_READINESS_CHECK_JS) { result ->
+                    if (result == "\"1\"" || result == "1") {
+                        isPlayerPlaybackReady = true
+                        isPageLoading = false
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(
+        isPageLoading,
+        isPlayerPlaybackReady,
+        activeUrl,
+        reloadNonce,
+        webViewInitError,
+        playerErrorMessage
+    ) {
+        if (!PlayerWebViewErrorMapper.shouldTriggerLoadTimeout(
+                isPageLoading = isPageLoading,
+                isPlaybackReady = isPlayerPlaybackReady,
+                hasError = webViewInitError != null || playerErrorMessage != null
+            ) || activeUrl.isBlank()
+        ) {
             return@LaunchedEffect
         }
         delay(PlayerWebViewErrorMapper.PLAYER_LOAD_TIMEOUT_MS)
-        if (isPageLoading && playerErrorMessage == null) {
+        if (PlayerWebViewErrorMapper.shouldTriggerLoadTimeout(
+                isPageLoading = isPageLoading,
+                isPlaybackReady = isPlayerPlaybackReady,
+                hasError = playerErrorMessage != null
+            )
+        ) {
             isPageLoading = false
             if (webView != null && !webViewDestroyed.get()) {
                 runCatching { webView.stopLoading() }
@@ -585,9 +648,23 @@ fun TvPlayerScreen(
         pos to dur
     }
 
-    // Track real playback elapsed time and persist watch progress every 15s (skip trailer or error state)
-    LaunchedEffect(activeSeason, activeEpisode, isTrailerMode, webViewInitError, playerErrorMessage) {
-        if (isTrailerMode || webViewInitError != null || playerErrorMessage != null) {
+    // Track real playback elapsed time and persist watch progress every 15s (skip loading, trailer, or error state)
+    LaunchedEffect(
+        activeSeason,
+        activeEpisode,
+        isTrailerMode,
+        isPageLoading,
+        isPlayerPlaybackReady,
+        webViewInitError,
+        playerErrorMessage
+    ) {
+        if (!PlayerWebViewErrorMapper.shouldAdvanceWatchTimer(
+                isPageLoading = isPageLoading,
+                isPlaybackReady = isPlayerPlaybackReady,
+                isTrailerMode = isTrailerMode,
+                hasError = webViewInitError != null || playerErrorMessage != null
+            )
+        ) {
             return@LaunchedEffect
         }
         while (true) {
@@ -644,11 +721,25 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(controlsVisible, activeTopRightMenu, activeErrorMessage) {
+    LaunchedEffect(activeTopRightMenu, activeErrorMessage) {
+        if (activeTopRightMenu != PlayerTopRightMenu.NONE) {
+            lastOpenedMenu = activeTopRightMenu
+        } else if (activeErrorMessage == null && controlsVisible && lastOpenedMenu != PlayerTopRightMenu.NONE) {
+            val targetFocus = when (lastOpenedMenu) {
+                PlayerTopRightMenu.SOURCES -> sourcesButtonFocus
+                PlayerTopRightMenu.EPISODES -> episodesButtonFocus
+                PlayerTopRightMenu.NONE -> exitButtonFocus
+            }
+            lastOpenedMenu = PlayerTopRightMenu.NONE
+            runCatching { targetFocus.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(controlsVisible, activeErrorMessage) {
         if (activeTopRightMenu != PlayerTopRightMenu.NONE) return@LaunchedEffect
         if (activeErrorMessage != null) {
             runCatching { errorRetryFocus.requestFocus() }
-        } else if (controlsVisible) {
+        } else if (controlsVisible && lastOpenedMenu == PlayerTopRightMenu.NONE) {
             runCatching { exitButtonFocus.requestFocus() }
         }
     }
@@ -730,8 +821,9 @@ fun TvPlayerScreen(
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 lastInteractionTick = System.currentTimeMillis()
                 when (event.key) {
-                    Key.Menu, Key.Info, Key.DirectionUp -> {
-                        if (!controlsVisible) {
+                    Key.Menu, Key.Info, Key.DirectionUp, Key.DirectionDown,
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        if (!controlsVisible && activeErrorMessage == null && activeTopRightMenu == PlayerTopRightMenu.NONE) {
                             controlsVisible = true
                             true
                         } else {
@@ -740,6 +832,7 @@ fun TvPlayerScreen(
                     }
                     Key.MediaNext -> {
                         if (mediaType == MediaType.TV && !isTrailerMode) {
+                            saveCurrentEpisodeIfStarted()
                             activeEpisode += 1
                             true
                         } else {
@@ -748,6 +841,7 @@ fun TvPlayerScreen(
                     }
                     Key.MediaPrevious -> {
                         if (mediaType == MediaType.TV && !isTrailerMode && activeEpisode > 1) {
+                            saveCurrentEpisodeIfStarted()
                             activeEpisode -= 1
                             true
                         } else {
@@ -768,7 +862,11 @@ fun TvPlayerScreen(
                     onRelease = { view ->
                         detachFromParent(view)
                     },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .focusProperties {
+                            canFocus = activeTopRightMenu == PlayerTopRightMenu.NONE && activeErrorMessage == null
+                        }
                 )
             }
         }
@@ -900,6 +998,9 @@ fun TvPlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.TopStart)
+                        .focusProperties {
+                            canFocus = activeTopRightMenu == PlayerTopRightMenu.NONE
+                        }
                         .focusRestorer(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -975,7 +1076,9 @@ fun TvPlayerScreen(
                                 contentColor = if (sourcesOpen) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
                                 borderColor = KeyifTvColors.PrimaryAmber,
                                 focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                                modifier = Modifier.testTag("player_sources_menu_button")
+                                modifier = Modifier
+                                    .focusRequester(sourcesButtonFocus)
+                                    .testTag("player_sources_menu_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Tune,
@@ -1006,7 +1109,9 @@ fun TvPlayerScreen(
                                 contentColor = if (episodesOpen) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
                                 borderColor = KeyifTvColors.PrimaryAmber,
                                 focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                                modifier = Modifier.testTag("player_episodes_menu_button")
+                                modifier = Modifier
+                                    .focusRequester(episodesButtonFocus)
+                                    .testTag("player_episodes_menu_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.List,

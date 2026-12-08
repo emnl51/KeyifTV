@@ -164,4 +164,51 @@ interface KeyifTvDao {
 
     @Query("SELECT category, COUNT(*) AS count FROM tmdb_response_cache GROUP BY category")
     suspend fun getCachedResponseCategoryCounts(): List<CacheCategoryCount>
+
+    @Query(
+        """
+        DELETE FROM media_items
+        WHERE mediaKey NOT IN (
+            SELECT mediaKey FROM user_interactions
+            WHERE isWatched = 1 OR inWatchlist = 1 OR userRating IS NOT NULL OR progressPositionMs > 0
+            UNION
+            SELECT mediaKey FROM episode_histories
+            UNION
+            SELECT mediaKey FROM recommendation_feedback
+        )
+        AND mediaKey NOT IN (
+            SELECT mediaKey FROM media_items
+            WHERE mediaKey NOT IN (
+                SELECT mediaKey FROM user_interactions
+                WHERE isWatched = 1 OR inWatchlist = 1 OR userRating IS NOT NULL OR progressPositionMs > 0
+                UNION
+                SELECT mediaKey FROM episode_histories
+                UNION
+                SELECT mediaKey FROM recommendation_feedback
+            )
+            ORDER BY updatedAtMs DESC, popularity DESC
+            LIMIT :keepUnpinnedCount
+        )
+        """
+    )
+    suspend fun deleteExcessUnpinnedMedia(keepUnpinnedCount: Int)
+
+    @Query("DELETE FROM media_person_credits WHERE mediaKey NOT IN (SELECT mediaKey FROM media_items)")
+    suspend fun deleteOrphanedCredits()
+
+    @Query(
+        """
+        DELETE FROM people
+        WHERE id NOT IN (SELECT DISTINCT personId FROM media_person_credits)
+          AND id NOT IN (SELECT personId FROM favorite_people)
+        """
+    )
+    suspend fun deleteOrphanedPeople()
+
+    @Transaction
+    suspend fun pruneUnpinnedCatalog(keepUnpinnedCount: Int) {
+        deleteExcessUnpinnedMedia(keepUnpinnedCount.coerceAtLeast(0))
+        deleteOrphanedCredits()
+        deleteOrphanedPeople()
+    }
 }

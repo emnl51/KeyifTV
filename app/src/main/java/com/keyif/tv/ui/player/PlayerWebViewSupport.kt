@@ -75,7 +75,44 @@ object PlayerWebViewErrorMapper {
         isTrailerMode -> "Resmi Fragman Yanıt Vermedi"
         else -> "$activeSourceTitle Yanıt Vermedi"
     }
+
+    fun shouldTriggerLoadTimeout(
+        isPageLoading: Boolean,
+        isPlaybackReady: Boolean,
+        hasError: Boolean
+    ): Boolean = isPageLoading && !isPlaybackReady && !hasError
+
+    fun shouldIgnoreLateHttpError(
+        isPlaybackReady: Boolean
+    ): Boolean = isPlaybackReady
+
+    fun shouldAdvanceWatchTimer(
+        isPageLoading: Boolean,
+        isPlaybackReady: Boolean,
+        isTrailerMode: Boolean,
+        hasError: Boolean
+    ): Boolean = !isTrailerMode && !hasError && (!isPageLoading || isPlaybackReady)
 }
+
+internal val PLAYER_READINESS_CHECK_JS = """
+    (function() {
+        try {
+            var els = document.querySelectorAll('video, audio');
+            for (var i = 0; i < els.length; i++) {
+                var el = els[i];
+                if (el.readyState >= 2 || (!el.paused && el.currentTime > 0)) return '1';
+            }
+            var frames = document.querySelectorAll('iframe');
+            if (frames.length > 0 && document.readyState === 'complete') {
+                for (var j = 0; j < frames.length; j++) {
+                    var r = frames[j].getBoundingClientRect();
+                    if (r.width >= 200 && r.height >= 120) return '1';
+                }
+            }
+        } catch (e) {}
+        return '0';
+    })();
+""".trimIndent()
 
 fun detachFromParent(view: View?) {
     val parent = view?.parent as? ViewGroup ?: return
@@ -87,7 +124,6 @@ fun releaseWebView(webView: WebView?) {
     detachFromParent(webView)
     runCatching {
         webView.stopLoading()
-        webView.loadUrl("about:blank")
         webView.onPause()
         webView.webChromeClient = null
         webView.clearHistory()

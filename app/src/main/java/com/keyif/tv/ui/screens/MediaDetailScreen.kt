@@ -50,7 +50,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -426,7 +425,6 @@ fun MediaDetailScreen(
                     )
 
                     Row(
-                        modifier = Modifier.focusRestorer(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -460,7 +458,8 @@ fun MediaDetailScreen(
                             containerColor = KeyifTvColors.PrimaryAmber,
                             contentColor = Color(0xFF0B0E14),
                             focusedContainerColor = Color(0xFFFBBF24),
-                            focusedContentColor = Color(0xFF0B0E14)
+                            focusedContentColor = Color(0xFF0B0E14),
+                            focusRestoreKey = "detail_play_btn"
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.PlayArrow,
@@ -480,7 +479,8 @@ fun MediaDetailScreen(
                                     onPlayMedia(media.id, media.mediaType, 0, 0, primaryTrailerKey)
                                 },
                                 borderColor = KeyifTvColors.PrimaryAmber,
-                                focusedBorderColor = KeyifTvColors.PrimaryAmber
+                                focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                                focusRestoreKey = "detail_trailer_btn"
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Movie,
@@ -584,7 +584,6 @@ fun MediaDetailScreen(
                     }
 
                     Row(
-                        modifier = Modifier.focusRestorer(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -659,8 +658,7 @@ fun MediaDetailScreen(
                     if (availableSeasons.isNotEmpty()) {
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = TvOverscan.Horizontal),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.focusRestorer()
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(availableSeasons, key = { it.id }) { season ->
                                 val selected = season.seasonNumber == selectedSeasonNumber
@@ -703,6 +701,7 @@ fun MediaDetailScreen(
                                 TvEpisodeCard(
                                     episode = ep,
                                     history = epHistory,
+                                    focusRestoreKey = "detail_ep_${ep.seasonNumber}_${ep.episodeNumber}",
                                     onPlay = {
                                         onPlayMedia(
                                             media.id,
@@ -745,6 +744,7 @@ fun MediaDetailScreen(
                         items(trailers.take(10), key = { it.id }) { vid ->
                             TvVideoCard(
                                 video = vid,
+                                focusRestoreKey = "detail_vid_${vid.id}",
                                 onClick = {
                                     onPlayMedia(media.id, media.mediaType, 0, 0, vid.key)
                                 }
@@ -775,6 +775,7 @@ fun MediaDetailScreen(
                             affinityPercent = aff?.affinityPercent,
                             isFavorite = credit.personId in snapshot.favoritePersonIds,
                             watchedCount = aff?.watchedCount ?: 0,
+                            focusRestoreKey = "detail_cast_${credit.personId}_${credit.role.name}",
                             onClick = { onOpenPerson(credit.personId) }
                         )
                     }
@@ -991,6 +992,7 @@ fun MediaDetailScreen(
                             media = rec,
                             isWatched = recInter?.isWatched == true,
                             inWatchlist = recInter?.inWatchlist == true,
+                            focusRestoreKey = "detail_crew_${rec.mediaKey}",
                             onClick = { onOpenMedia(rec.id, rec.mediaType) }
                         )
                     }
@@ -1011,6 +1013,7 @@ fun MediaDetailScreen(
                             media = rel,
                             isWatched = relInter?.isWatched == true,
                             inWatchlist = relInter?.inWatchlist == true,
+                            focusRestoreKey = "detail_related_${rel.mediaKey}",
                             onClick = { onOpenMedia(rel.id, rel.mediaType) }
                         )
                     }
@@ -1111,7 +1114,8 @@ private fun TvEpisodeCard(
     episode: TvEpisodeItem,
     history: EpisodeWatchHistory?,
     onPlay: () -> Unit,
-    onToggleWatched: () -> Unit
+    onToggleWatched: () -> Unit,
+    focusRestoreKey: String? = null
 ) {
     val shape = RoundedCornerShape(10.dp)
     val isCompleted = history?.completed == true
@@ -1125,6 +1129,7 @@ private fun TvEpisodeCard(
             onClick = onPlay,
             shape = shape,
             focusedScale = 1.04f,
+            focusRestoreKey = focusRestoreKey,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
@@ -1263,13 +1268,15 @@ private fun TvEpisodeCard(
 @Composable
 private fun TvVideoCard(
     video: MediaVideoItem,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    focusRestoreKey: String? = null
 ) {
     val shape = RoundedCornerShape(10.dp)
     KeyifTvCard(
         onClick = onClick,
         shape = shape,
         focusedScale = 1.05f,
+        focusRestoreKey = focusRestoreKey,
         modifier = Modifier.width(TvCardSizing.VideoWidth)
     ) {
         Column {

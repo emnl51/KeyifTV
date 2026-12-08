@@ -32,7 +32,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
@@ -86,7 +85,6 @@ fun LibraryScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(KeyifTvColors.Background)
-            .focusRestorer()
     ) {
         item(key = "library_compact_header", span = { GridItemSpan(maxLineSpan) }) {
             Row(
@@ -111,7 +109,6 @@ fun LibraryScreen(
                 }
 
                 Row(
-                    modifier = Modifier.focusRestorer(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     LibraryFilterChip(
@@ -155,7 +152,8 @@ fun LibraryScreen(
                         color = KeyifTvColors.TextSecondary
                     )
                     KeyifTvButton(
-                        onClick = onOpenDiscover
+                        onClick = onOpenDiscover,
+                        focusRestoreKey = "library_open_discover"
                     ) {
                         Text("Keşfet'e Git")
                     }
@@ -170,6 +168,7 @@ fun LibraryScreen(
                     TvPosterCard(
                         media = media,
                         inWatchlist = true,
+                        focusRestoreKey = "library_${media.mediaKey}",
                         onClick = { onOpenMedia(media.id, media.mediaType) },
                         cardWidth = TvCardSizing.PosterWidth
                     )

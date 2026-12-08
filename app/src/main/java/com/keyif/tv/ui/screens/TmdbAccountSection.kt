@@ -27,7 +27,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -150,7 +149,6 @@ fun LazyListScope.tmdbAccountSettingsItems(
                 }
 
                 Row(
-                    modifier = Modifier.focusRestorer(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     KeyifTvButton(

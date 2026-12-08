@@ -40,7 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -278,6 +277,7 @@ fun HomeScreen(
                             media = entry.media,
                             progressRatio = entry.progressRatio,
                             subtitleOverride = "$epPrefix$minutePart%${(entry.progressRatio * 100).toInt()}",
+                            focusRestoreKey = "home_cw_${entry.media.mediaKey}_${entry.seasonNumber}_${entry.episodeNumber}",
                             onClick = {
                                 onPlayMedia(
                                     entry.media.id,
@@ -307,6 +307,7 @@ fun HomeScreen(
                             subtitleOverride = rec.reasonText,
                             isWatched = interaction?.isWatched == true,
                             inWatchlist = interaction?.inWatchlist == true,
+                            focusRestoreKey = "home_creator_${rec.media.mediaKey}",
                             onClick = { onOpenMedia(rec.media.id, rec.media.mediaType) }
                         )
                     }
@@ -329,6 +330,7 @@ fun HomeScreen(
                             affinityPercent = person.affinityPercent,
                             isFavorite = person.isFavorite,
                             watchedCount = person.watchedCount,
+                            focusRestoreKey = "home_person_${person.id}",
                             onClick = { onOpenPerson(person.id) }
                         )
                     }
@@ -341,8 +343,7 @@ fun HomeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = TvOverscan.Horizontal)
-                    .focusRestorer(),
+                    .padding(horizontal = TvOverscan.Horizontal),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -429,6 +430,7 @@ fun HomeScreen(
                                     media = item,
                                     isWatched = interaction?.isWatched == true,
                                     inWatchlist = interaction?.inWatchlist == true,
+                                    focusRestoreKey = "home_${shelfKey}_${item.mediaKey}",
                                     onClick = { onOpenMedia(item.id, item.mediaType) }
                                 )
                             }
@@ -468,7 +470,8 @@ fun HomeScreen(
                         KeyifTvButton(
                             onClick = onOpenSettings,
                             containerColor = KeyifTvColors.PrimaryAmber,
-                            contentColor = Color(0xFF0B0E14)
+                            contentColor = Color(0xFF0B0E14),
+                            focusRestoreKey = "home_empty_settings"
                         ) {
                             Text("Ayarlar'a Git ve TMDB Bağla")
                         }
@@ -491,6 +494,7 @@ fun HomeScreen(
                             subtitleOverride = rec.reasonText,
                             isWatched = interaction?.isWatched == true,
                             inWatchlist = interaction?.inWatchlist == true,
+                            focusRestoreKey = "home_serendipity_${rec.media.mediaKey}",
                             onClick = { onOpenMedia(rec.media.id, rec.media.mediaType) }
                         )
                     }
@@ -508,6 +512,7 @@ fun HomeScreen(
                         TvPosterCard(
                             media = media,
                             inWatchlist = true,
+                            focusRestoreKey = "home_watchlist_${media.mediaKey}",
                             onClick = { onOpenMedia(media.id, media.mediaType) }
                         )
                     }
@@ -644,7 +649,8 @@ private fun TvHeroCarousel(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         KeyifTvButton(
-                            onClick = { onPlayMedia(media.id, media.mediaType) }
+                            onClick = { onPlayMedia(media.id, media.mediaType) },
+                            focusRestoreKey = "home_hero_play_${media.mediaKey}"
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.PlayArrow,
@@ -659,7 +665,8 @@ private fun TvHeroCarousel(
                         }
 
                         KeyifTvOutlinedButton(
-                            onClick = { onOpenMedia(media.id, media.mediaType) }
+                            onClick = { onOpenMedia(media.id, media.mediaType) },
+                            focusRestoreKey = "home_hero_detail_${media.mediaKey}"
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Info,

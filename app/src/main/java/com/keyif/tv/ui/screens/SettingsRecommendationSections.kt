@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,9 +66,7 @@ fun LazyListScope.recommendationSettingsItems(
             )
 
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRestorer(),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 RecommendationPreset.entries.forEach { preset ->
@@ -259,7 +256,6 @@ fun LazyListScope.recommendationSettingsItems(
                 color = KeyifTvColors.TextPrimary
             )
             Row(
-                modifier = Modifier.focusRestorer(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 DiscoveryMode.entries.forEach { mode ->
@@ -351,7 +347,6 @@ fun LazyListScope.filterSettingsItems(
                     color = KeyifTvColors.TextPrimary
                 )
                 Row(
-                    modifier = Modifier.focusRestorer(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     PreferredEra.entries.forEach { era ->
@@ -377,7 +372,6 @@ fun LazyListScope.filterSettingsItems(
                     color = KeyifTvColors.TextPrimary
                 )
                 Row(
-                    modifier = Modifier.focusRestorer(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     KeyifTvFilterChip(
@@ -444,9 +438,7 @@ fun LazyListScope.filterSettingsItems(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     allGenres.chunked(4).forEach { rowGenres ->
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRestorer(),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             rowGenres.forEach { (genreId, genreLabel) ->

@@ -37,7 +37,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -81,7 +80,8 @@ fun LazyListScope.homeCalendarItems(
     onRefresh: () -> Unit,
     onOpenMedia: (Int, MediaType) -> Unit,
     onOpenSettings: () -> Unit,
-    onPlayTvCalendarEntry: ((showId: Int, season: Int, episode: Int) -> Unit)? = null
+    onPlayTvCalendarEntry: ((showId: Int, season: Int, episode: Int) -> Unit)? = null,
+    focusKeyPrefix: String = "home_cal"
 ) {
     item(key = "home_calendar_header") {
         Row(
@@ -107,7 +107,6 @@ fun LazyListScope.homeCalendarItems(
             )
 
             Row(
-                modifier = Modifier.focusRestorer(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -195,6 +194,7 @@ fun LazyListScope.homeCalendarItems(
                     onClick = onOpenSettings,
                     borderColor = KeyifTvColors.PrimaryAmber,
                     focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                    focusRestoreKey = "${focusKeyPrefix}_settings",
                     modifier = Modifier.testTag("home_calendar_open_settings")
                 ) {
                     Icon(
@@ -288,6 +288,7 @@ fun LazyListScope.homeCalendarItems(
                                         onOpenMedia(entry.showId, MediaType.TV)
                                     }
                                 },
+                                focusRestoreKey = "${focusKeyPrefix}_tv_${entry.showId}_${entry.seasonNumber}_${entry.episodeNumber}",
                                 modifier = Modifier.testTag("calendar_tv_card_${entry.showId}")
                             )
                         }
@@ -314,6 +315,7 @@ fun LazyListScope.homeCalendarItems(
                             MovieCalendarCard(
                                 entry = movie,
                                 onClick = { onOpenMedia(movie.movieId, MediaType.MOVIE) },
+                                focusRestoreKey = "${focusKeyPrefix}_movie_${movie.movieId}",
                                 modifier = Modifier.testTag("calendar_movie_card_${movie.movieId}")
                             )
                         }
@@ -393,7 +395,6 @@ fun CalendarScreen(
                 }
 
                 Row(
-                    modifier = Modifier.focusRestorer(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -460,7 +461,8 @@ fun CalendarScreen(
                         KeyifTvButton(
                             onClick = onOpenSettings,
                             containerColor = KeyifTvColors.PrimaryAmber,
-                            contentColor = Color(0xFF0B0E14)
+                            contentColor = Color(0xFF0B0E14),
+                            focusRestoreKey = "cal_open_settings"
                         ) {
                             Text("Ayarlar'dan TMDB Anahtarı Ekle")
                         }
@@ -489,6 +491,7 @@ fun CalendarScreen(
                             items(filteredTv, key = { "${it.showId}_${it.seasonNumber}_${it.episodeNumber}_${it.airDate}" }) { entry ->
                                 TvCalendarCard(
                                     entry = entry,
+                                    focusRestoreKey = "cal_tv_${entry.showId}_${entry.seasonNumber}_${entry.episodeNumber}",
                                     onClick = { onOpenMedia(entry.showId, MediaType.TV) }
                                 )
                             }
@@ -518,6 +521,7 @@ fun CalendarScreen(
                             items(filteredMovies, key = { it.movieId }) { movie ->
                                 MovieCalendarCard(
                                     entry = movie,
+                                    focusRestoreKey = "cal_movie_${movie.movieId}",
                                     onClick = { onOpenMedia(movie.movieId, MediaType.MOVIE) }
                                 )
                             }
@@ -533,7 +537,8 @@ fun CalendarScreen(
 internal fun TvCalendarCard(
     entry: TvCalendarEntry,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    focusRestoreKey: String? = null
 ) {
     val shape = RoundedCornerShape(10.dp)
     val badgeColor = when (entry.bucket) {
@@ -551,6 +556,7 @@ internal fun TvCalendarCard(
         onClick = onClick,
         shape = shape,
         focusedScale = 1.04f,
+        focusRestoreKey = focusRestoreKey,
         modifier = modifier.width(TvCardSizing.CalendarTvWidth)
     ) {
         Column {
@@ -607,7 +613,8 @@ internal fun TvCalendarCard(
 internal fun MovieCalendarCard(
     entry: MovieCalendarEntry,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    focusRestoreKey: String? = null
 ) {
     val shape = RoundedCornerShape(10.dp)
     val badgeColor = when (entry.bucket) {
@@ -619,6 +626,7 @@ internal fun MovieCalendarCard(
         onClick = onClick,
         shape = shape,
         focusedScale = 1.04f,
+        focusRestoreKey = focusRestoreKey,
         modifier = modifier.width(TvCardSizing.CalendarMovieWidth)
     ) {
         Column {

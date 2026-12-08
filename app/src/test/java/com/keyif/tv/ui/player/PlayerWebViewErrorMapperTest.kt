@@ -106,4 +106,86 @@ class PlayerWebViewErrorMapperTest {
         assertTrue(trailerMsg.contains("Resmi fragman"))
         assertTrue(trailerMsg.contains("20 saniye"))
     }
+
+    @Test
+    fun `shouldTriggerLoadTimeout cancels timeout once playback is ready or error occurred`() {
+        assertTrue(
+            PlayerWebViewErrorMapper.shouldTriggerLoadTimeout(
+                isPageLoading = true,
+                isPlaybackReady = false,
+                hasError = false
+            )
+        )
+        assertFalse(
+            PlayerWebViewErrorMapper.shouldTriggerLoadTimeout(
+                isPageLoading = true,
+                isPlaybackReady = true,
+                hasError = false
+            )
+        )
+        assertFalse(
+            PlayerWebViewErrorMapper.shouldTriggerLoadTimeout(
+                isPageLoading = true,
+                isPlaybackReady = false,
+                hasError = true
+            )
+        )
+        assertFalse(
+            PlayerWebViewErrorMapper.shouldTriggerLoadTimeout(
+                isPageLoading = false,
+                isPlaybackReady = false,
+                hasError = false
+            )
+        )
+    }
+
+    @Test
+    fun `shouldIgnoreLateHttpError suppresses errors after playback becomes ready`() {
+        assertTrue(PlayerWebViewErrorMapper.shouldIgnoreLateHttpError(isPlaybackReady = true))
+        assertFalse(PlayerWebViewErrorMapper.shouldIgnoreLateHttpError(isPlaybackReady = false))
+    }
+
+    @Test
+    fun `shouldAdvanceWatchTimer advances when page loaded or playback ready`() {
+        assertTrue(
+            PlayerWebViewErrorMapper.shouldAdvanceWatchTimer(
+                isPageLoading = false,
+                isPlaybackReady = false,
+                isTrailerMode = false,
+                hasError = false
+            )
+        )
+        assertTrue(
+            PlayerWebViewErrorMapper.shouldAdvanceWatchTimer(
+                isPageLoading = true,
+                isPlaybackReady = true,
+                isTrailerMode = false,
+                hasError = false
+            )
+        )
+        assertFalse(
+            PlayerWebViewErrorMapper.shouldAdvanceWatchTimer(
+                isPageLoading = true,
+                isPlaybackReady = false,
+                isTrailerMode = false,
+                hasError = false
+            )
+        )
+        assertFalse(
+            PlayerWebViewErrorMapper.shouldAdvanceWatchTimer(
+                isPageLoading = false,
+                isPlaybackReady = true,
+                isTrailerMode = true,
+                hasError = false
+            )
+        )
+        assertFalse(
+            PlayerWebViewErrorMapper.shouldAdvanceWatchTimer(
+                isPageLoading = false,
+                isPlaybackReady = true,
+                isTrailerMode = false,
+                hasError = true
+            )
+        )
+    }
 }

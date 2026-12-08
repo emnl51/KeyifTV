@@ -22,7 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -154,7 +153,6 @@ fun LazyListScope.apiConnectionSettingsItems(
             )
 
             Row(
-                modifier = Modifier.focusRestorer(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -384,9 +382,7 @@ fun LazyListScope.cacheManagementSettingsItems(
             }
 
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRestorer(),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Column(
