@@ -22,6 +22,7 @@ import com.keyif.tv.domain.player.PlayerAudioTrack
 import com.keyif.tv.domain.player.PlayerAutoHidePolicy
 import com.keyif.tv.domain.player.PlayerSubtitleTrack
 import com.keyif.tv.domain.player.PlayerTrackState
+import com.keyif.tv.domain.player.PlayerVideoQualityTrack
 import com.keyif.tv.domain.player.SubtitleAppearanceSettings
 import com.keyif.tv.domain.player.SubtitleBackgroundOpacity
 import com.keyif.tv.domain.player.SubtitleSearchResult
@@ -48,12 +49,13 @@ class PlayerControlsAndMenusRobolectricTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `Center controls handle playback while PlayerBottomControlBar exposes only Altyazi and Kaynak and hides Media3 controls in WebView mode`() {
+    fun `Media3 track summary and WebView bottom status bar omit center playback buttons`() {
         var isMedia3 by mutableStateOf(true)
-        var isPlaying by mutableStateOf(true)
-        var trackState by mutableStateOf(
+        val trackState by mutableStateOf(
             PlayerTrackState(
                 isPlaying = true,
+                videoQualityLabel = "1080p",
+                isAutoVideoQualitySelected = true,
                 audioTracks = listOf(
                     PlayerAudioTrack("a0", 0, 0, "tr", "Türkçe", "Stereo", "AAC", isSupported = true, isSelected = true),
                     PlayerAudioTrack("a1", 0, 1, "en", "İngilizce", "5.1", "E-AC-3", isSupported = true, isSelected = false)
@@ -63,93 +65,90 @@ class PlayerControlsAndMenusRobolectricTest {
                 )
             )
         )
-        var openedMenu by mutableStateOf(PlayerTopRightMenu.NONE)
-        var seekBackCount = 0
-        var seekFwdCount = 0
 
         composeRule.setContent {
             KeyifTvTheme {
                 androidx.compose.foundation.layout.Column {
                     if (isMedia3) {
-                        PlayerCenterPlaybackControls(
-                            isPlaying = isPlaying,
-                            canFocusControls = openedMenu == PlayerTopRightMenu.NONE,
-                            playPauseFocusRequester = remember { FocusRequester() },
-                            onInteraction = {},
-                            onSeekBackward = { seekBackCount++ },
-                            onTogglePlayPause = { isPlaying = !isPlaying },
-                            onSeekForward = { seekFwdCount++ }
+                        PlayerMedia3TrackSummaryLine(
+                            trackState = trackState,
+                            activeSourceTitle = "Test Kaynak"
+                        )
+                    } else {
+                        PlayerBottomControlBar(
+                            isMedia3Active = false,
+                            isTrailerMode = false,
+                            activeSourceTitle = "Test Kaynak",
+                            trackState = trackState
                         )
                     }
-                    PlayerBottomControlBar(
-                        isMedia3Active = isMedia3,
-                        isTrailerMode = false,
-                        activeSourceTitle = "Test Kaynak",
-                        currentPositionMs = 65_000L,
-                        durationMs = 600_000L,
-                        trackState = trackState.copy(isPlaying = isPlaying),
-                        activeMenu = openedMenu,
-                        seekBarFocusRequester = remember { FocusRequester() },
-                        subtitlesButtonFocus = remember { FocusRequester() },
-                        bottomSourcesButtonFocus = remember { FocusRequester() },
-                        onInteraction = {},
-                        onTogglePlayPause = { isPlaying = !isPlaying },
-                        onSeekBackward = { seekBackCount++ },
-                        onSeekForward = { seekFwdCount++ },
-                        onSeekToPosition = {},
-                        onOpenSubtitles = { openedMenu = PlayerTopRightMenu.SUBTITLES },
-                        onOpenSources = { openedMenu = PlayerTopRightMenu.SOURCES }
-                    )
                 }
             }
         }
 
-        // Center playback controls + Timeline + ONLY Altyazı & Kaynak in bottom bar
-        composeRule.onNodeWithTag("player_center_controls").assertIsDisplayed()
-        composeRule.onNodeWithTag("player_position_label").assertIsDisplayed()
-        composeRule.onNodeWithTag("player_seek_bar").assertIsDisplayed()
-        composeRule.onNodeWithTag("player_duration_label").assertIsDisplayed()
-        composeRule.onNodeWithText("01:05").assertIsDisplayed()
-        composeRule.onNodeWithText("10:00").assertIsDisplayed()
-
-        composeRule.onNodeWithTag("player_seek_back_button").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("player_play_pause_button").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("player_seek_forward_button").assertIsDisplayed().performClick()
-        assertEquals(1, seekBackCount)
-        assertEquals(1, seekFwdCount)
-        composeRule.onNodeWithText("Oynat").assertIsDisplayed()
-
-        composeRule.onNodeWithTag("player_subtitles_menu_button").assertIsDisplayed().performClick()
-        assertEquals(PlayerTopRightMenu.SUBTITLES, openedMenu)
-        composeRule.onNodeWithTag("player_bottom_sources_button").assertIsDisplayed().performClick()
-        assertEquals(PlayerTopRightMenu.SOURCES, openedMenu)
-        composeRule.onNodeWithTag("player_native_media3_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("player_lock_controls_button").assertDoesNotExist()
-
-        // WebView mode -> Media3 center playback & Altyazı hidden, Kaynak remains visible
-        composeRule.runOnIdle {
-            isMedia3 = false
-            openedMenu = PlayerTopRightMenu.NONE
-        }
-        composeRule.onNodeWithTag("player_webview_mode_label").assertIsDisplayed()
-        composeRule.onNodeWithTag("player_bottom_sources_button").assertIsDisplayed()
+        // Media3 summary line shows quality, audio & subtitle; custom center/seekbar overlay pills are gone
+        composeRule.onNodeWithTag("player_media3_hint_label").assertIsDisplayed()
+        composeRule.onNodeWithText("Oto · 1080p  ·  Ses: Türkçe  ·  Altyazı: Türkçe").assertIsDisplayed()
         composeRule.onNodeWithTag("player_center_controls").assertDoesNotExist()
         composeRule.onNodeWithTag("player_seek_back_button").assertDoesNotExist()
         composeRule.onNodeWithTag("player_play_pause_button").assertDoesNotExist()
         composeRule.onNodeWithTag("player_seek_forward_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("player_subtitles_menu_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("player_native_media3_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("player_lock_controls_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("player_seek_bar").assertDoesNotExist()
+        composeRule.onNodeWithTag("player_bottom_prev_episode_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("player_bottom_next_episode_button").assertDoesNotExist()
+
+        // WebView mode -> shows clean WebView status label without playback buttons
+        composeRule.runOnIdle {
+            isMedia3 = false
+        }
+        composeRule.onNodeWithTag("player_webview_mode_label").assertIsDisplayed()
+        composeRule.onNodeWithText("Web Oynatıcı · Test Kaynak").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_center_controls").assertDoesNotExist()
+        composeRule.onNodeWithTag("player_seek_bar").assertDoesNotExist()
     }
 
     @Test
-    fun `Unified Subtitles menu covers Selection, Search, Sync, Appearance, and Local File tabs`() {
+    fun `Media3 native PlayerView configures built-in controller and starts focus on timeline bar`() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val playerView = androidx.media3.ui.PlayerView(context).apply {
+            useController = true
+            controllerAutoShow = false
+            controllerHideOnTouch = false
+            controllerShowTimeoutMs = 0
+            setShowPreviousButton(false)
+            setShowNextButton(false)
+            setShowSubtitleButton(false)
+            setShowShuffleButton(false)
+            setShowVrButton(false)
+            setShowRewindButton(true)
+            setShowFastForwardButton(true)
+            setFullscreenButtonClickListener(null)
+            descendantFocusability = android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS
+        }
+        configureNativeMedia3ControllerViews(playerView)
+        playerView.showController()
+
+        val timeBar = playerView.findViewById<android.view.View>(androidx.media3.ui.R.id.exo_progress)
+        val settingsBtn = playerView.findViewById<android.view.View>(androidx.media3.ui.R.id.exo_settings)
+        val fullscreenBtn = playerView.findViewById<android.view.View>(androidx.media3.ui.R.id.exo_fullscreen)
+
+        assertTrue(playerView.useController)
+        assertTrue(timeBar != null && timeBar.isFocusable)
+        assertEquals(android.view.View.GONE, settingsBtn?.visibility)
+        assertEquals(android.view.View.GONE, fullscreenBtn?.visibility)
+    }
+
+    @Test
+    fun `Unified Subtitles and Audio menu covers Altyazı, Ses-Dil, Arama, Senk, Görünüm, and Dosya tabs`() {
         var trackState by mutableStateOf(PlayerTrackState())
         var offsetMs by mutableLongStateOf(0L)
         var appearance by mutableStateOf(SubtitleAppearanceSettings())
         var searchState by mutableStateOf<SubtitleSearchUiState>(SubtitleSearchUiState.Idle)
         var selectedSub: PlayerSubtitleTrack? = null
         var disabledCalled = false
+        var selectedAudio: PlayerAudioTrack? = null
+        var autoAudioClicked = false
+        var sourcesRedirected = false
         var pickedSearchResult: SubtitleSearchResult? = null
         var pickLocalFileCalled = false
         var searchTriggeredCount = 0
@@ -162,6 +161,9 @@ class PlayerControlsAndMenusRobolectricTest {
                     selectedSourceIndex = 0,
                     onSelectSource = {},
                     trackState = trackState.copy(subtitleOffsetMs = offsetMs),
+                    onSelectAudioTrack = { selectedAudio = it },
+                    onSelectAutoAudioTrack = { autoAudioClicked = true },
+                    onOpenSourcesFromAudio = { sourcesRedirected = true },
                     onSelectSubtitleTrack = { selectedSub = it },
                     onDisableSubtitles = { disabledCalled = true },
                     onAdjustSubtitleOffset = { delta -> offsetMs += delta },
@@ -205,11 +207,12 @@ class PlayerControlsAndMenusRobolectricTest {
             }
         }
 
-        // Tab 1: Seçim -> empty state initially
+        // Tab 1: Altyazı -> empty state initially
+        composeRule.onNodeWithText("Altyazı / Ses").assertIsDisplayed()
         composeRule.onNodeWithTag("player_subtitle_tab_select").assertIsDisplayed()
         composeRule.onNodeWithTag("player_subtitle_empty_state").assertIsDisplayed()
 
-        // Populate with pending external, embedded, and unsupported ParserException tracks
+        // Populate with pending external, embedded, unsupported ParserException tracks, and multi-audio + dub link
         val pendingExtTrack = PlayerSubtitleTrack(
             id = "s_ext",
             groupIndex = -1,
@@ -245,8 +248,19 @@ class PlayerControlsAndMenusRobolectricTest {
             isSupported = false,
             unsupportedReason = "Altyazı ayrıştırılamadı (ParserException): geçersiz søzdizimi"
         )
+        val trAudio = PlayerAudioTrack("a_tr", 0, 0, "tr", "Türkçe", "5.1", "E-AC-3", isSupported = true, isSelected = true)
+        val enAudio = PlayerAudioTrack("a_en", 0, 1, "en", "İngilizce", "Stereo", "AAC", isSupported = true, isSelected = false)
+        val dubInfo = com.keyif.tv.domain.player.SeparateDubLinkInfo(
+            linkIndex = 1,
+            label = "VidyTR · 1080p",
+            language = "Türkçe Dublaj",
+            qualityLabel = "1080p"
+        )
         composeRule.runOnIdle {
             trackState = PlayerTrackState(
+                audioTracks = listOf(trAudio, enAudio),
+                isAutoAudioSelected = false,
+                separateDubLinks = listOf(dubInfo),
                 subtitleTracks = listOf(pendingExtTrack, embeddedTrack, parserErrTrack),
                 activeSubtitleError = "Altyazı ayrıştırılamadı (ParserException): geçersiz søzdizimi"
             )
@@ -262,16 +276,27 @@ class PlayerControlsAndMenusRobolectricTest {
         composeRule.onNodeWithTag("player_subtitle_off_button").performClick()
         assertTrue(disabledCalled)
 
-        // Tab 2: Arama -> runs search & selects item
-        composeRule.onNodeWithTag("player_subtitle_tab_search").performClick()
+        // Tab 2: Ses / Dil -> switches audio tracks and triggers separate dub source redirect
+        composeRule.onNodeWithTag("player_subtitle_tab_audio").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("player_audio_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_audio_auto_button").performClick()
+        assertTrue(autoAudioClicked)
+        composeRule.onNodeWithTag("player_audio_track_1").performClick()
+        assertEquals(enAudio, selectedAudio)
+        composeRule.onNodeWithTag("player_audio_open_sources_button").performScrollTo().performClick()
+        assertTrue(sourcesRedirected)
+
+        // Tab 3: Arama -> runs search & selects item
+        composeRule.onNodeWithTag("player_subtitle_tab_search").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertTrue(searchTriggeredCount >= 1)
         composeRule.onNodeWithTag("player_subtitle_search_panel").assertIsDisplayed()
         composeRule.onNodeWithTag("player_subtitle_search_result_0").assertIsDisplayed().performClick()
         assertEquals("https://subs.example.com/tr.srt", pickedSearchResult?.downloadUrl)
 
-        // Tab 3: Senkronizasyon -> ±250 ms & reset
-        composeRule.onNodeWithTag("player_subtitle_tab_sync").performClick()
+        // Tab 4: Senk -> ±250 ms & reset
+        composeRule.onNodeWithTag("player_subtitle_tab_sync").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("player_sync_offset_value").assertIsDisplayed()
         composeRule.onNodeWithTag("player_sync_plus_button").performClick()
@@ -283,8 +308,8 @@ class PlayerControlsAndMenusRobolectricTest {
         composeRule.onNodeWithTag("player_sync_reset_button").performClick()
         assertEquals(0L, offsetMs)
 
-        // Tab 4: Görünüm -> updates size, color preset & background opacity
-        composeRule.onNodeWithTag("player_subtitle_tab_style").performClick()
+        // Tab 5: Görünüm -> updates size, color preset & background opacity
+        composeRule.onNodeWithTag("player_subtitle_tab_style").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("player_subtitle_style_panel").assertIsDisplayed()
         composeRule.onNodeWithTag("player_subtitle_size_large").performScrollTo().performClick()
@@ -297,8 +322,8 @@ class PlayerControlsAndMenusRobolectricTest {
         assertEquals(SubtitleStylePreset.YELLOW_CLASSIC, appearance.stylePreset)
         assertEquals(SubtitleBackgroundOpacity.MEDIUM, appearance.backgroundOpacity)
 
-        // Tab 5: Dosyadan -> invokes picker callback
-        composeRule.onNodeWithTag("player_subtitle_tab_local").performClick()
+        // Tab 6: Dosya -> invokes picker callback
+        composeRule.onNodeWithTag("player_subtitle_tab_local").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("player_subtitle_local_panel").assertIsDisplayed()
         composeRule.onNodeWithTag("player_subtitle_pick_file_button").assertIsDisplayed().performClick()
@@ -416,6 +441,12 @@ class PlayerControlsAndMenusRobolectricTest {
         )
         var pickedCandidate: ProviderSearchResult? = null
         var pickedBuiltin = -1
+        var pickedQuality: PlayerVideoQualityTrack? = null
+        var autoQualityPicked = false
+        val qualityTracks = listOf(
+            PlayerVideoQualityTrack("v0", 0, 0, 1920, 1080, 5_000_000, "1080p", isSupported = true, isSelected = true),
+            PlayerVideoQualityTrack("v1", 0, 1, 1280, 720, 2_500_000, "720p", isSupported = true, isSelected = false)
+        )
 
         composeRule.setContent {
             KeyifTvTheme {
@@ -430,6 +461,13 @@ class PlayerControlsAndMenusRobolectricTest {
                     usingCloudStreamSource = true,
                     providerCandidates = listOf(otherCandidate),
                     onSelectProviderCandidate = { pickedCandidate = it },
+                    trackState = PlayerTrackState(
+                        videoQualityTracks = qualityTracks,
+                        isAutoVideoQualitySelected = true,
+                        videoQualityLabel = "1080p"
+                    ),
+                    onSelectVideoQualityTrack = { pickedQuality = it },
+                    onSelectAutoVideoQuality = { autoQualityPicked = true },
                     seasons = emptyList(),
                     drawerSeasonNumber = 1,
                     onSelectSeason = {},
@@ -446,13 +484,53 @@ class PlayerControlsAndMenusRobolectricTest {
             }
         }
 
+        composeRule.onNodeWithTag("player_video_quality_section").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_video_quality_auto").assertIsDisplayed().performClick()
+        assertTrue(autoQualityPicked)
+        composeRule.onNodeWithTag("player_video_quality_1").assertIsDisplayed().performClick()
+        assertEquals(qualityTracks[1], pickedQuality)
+
         composeRule.onNodeWithTag("player_cs_link_0").assertIsDisplayed()
         composeRule.onNodeWithText("Provider One · HLS (M3U8) · TR Altyazılı", substring = true).assertIsDisplayed()
         composeRule.onNodeWithTag("player_cs_link_1").assertIsDisplayed()
         composeRule.onNodeWithText("Provider One · HLS (M3U8) · Türkçe · Dublaj", substring = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("player_cs_candidate_0").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("player_cs_candidate_0").assertIsDisplayed().performScrollTo().performClick()
         assertEquals(otherCandidate, pickedCandidate)
         assertEquals(-1, pickedBuiltin)
+    }
+
+    @Test
+    fun `Episodes drawer preserves Previous and Next episode navigation buttons`() {
+        var prevCount = 0
+        var nextCount = 0
+
+        composeRule.setContent {
+            KeyifTvTheme {
+                PlayerTopRightMenuHost(
+                    activeMenu = PlayerTopRightMenu.EPISODES,
+                    sources = emptyList(),
+                    selectedSourceIndex = 0,
+                    onSelectSource = {},
+                    seasons = emptyList(),
+                    drawerSeasonNumber = 1,
+                    onSelectSeason = {},
+                    episodes = emptyList(),
+                    episodesLoading = false,
+                    activeSeason = 1,
+                    activeEpisode = 3,
+                    episodeHistoryMap = emptyMap(),
+                    onSelectEpisode = { _, _ -> },
+                    onPreviousEpisode = { prevCount++ },
+                    onNextEpisode = { nextCount++ },
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("player_prev_episode_button").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("player_next_episode_button").assertIsDisplayed().performClick()
+        assertEquals(1, prevCount)
+        assertEquals(1, nextCount)
     }
 
     @Test
@@ -482,20 +560,7 @@ class PlayerControlsAndMenusRobolectricTest {
                         isMedia3Active = true,
                         isTrailerMode = false,
                         activeSourceTitle = "Test",
-                        currentPositionMs = 10_000L,
-                        durationMs = 100_000L,
-                        trackState = PlayerTrackState(isPlaying = isPlaying),
-                        activeMenu = if (menuOpen) PlayerTopRightMenu.SOURCES else PlayerTopRightMenu.NONE,
-                        seekBarFocusRequester = remember { FocusRequester() },
-                        subtitlesButtonFocus = remember { FocusRequester() },
-                        bottomSourcesButtonFocus = remember { FocusRequester() },
-                        onInteraction = {},
-                        onTogglePlayPause = { isPlaying = !isPlaying },
-                        onSeekBackward = {},
-                        onSeekForward = {},
-                        onSeekToPosition = {},
-                        onOpenSubtitles = {},
-                        onOpenSources = {}
+                        trackState = PlayerTrackState(isPlaying = isPlaying)
                     )
                 }
             }

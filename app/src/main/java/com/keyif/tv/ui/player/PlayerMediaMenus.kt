@@ -71,22 +71,27 @@ import com.keyif.tv.ui.components.KeyifTvOutlinedButton
 import com.keyif.tv.ui.theme.KeyifTvColors
 
 enum class SubtitleMenuTab(val label: String, val tagSuffix: String) {
-    SELECT("Seçim", "select"),
+    SELECT("Altyazı", "select"),
+    AUDIO("Ses / Dil", "audio"),
     SEARCH("Arama", "search"),
-    SYNC("Senkronizasyon", "sync"),
+    SYNC("Senk", "sync"),
     STYLE("Görünüm", "style"),
-    LOCAL("Dosyadan", "local")
+    LOCAL("Dosya", "local")
 }
 
 @Composable
 internal fun SubtitlesFloatingCardContent(
     trackState: PlayerTrackState,
     closeFocusRequester: FocusRequester,
+    primaryContentFocusRequester: FocusRequester = remember { FocusRequester() },
     initialTab: SubtitleMenuTab = SubtitleMenuTab.SELECT,
     subtitleSearchState: SubtitleSearchUiState = SubtitleSearchUiState.Idle,
     subtitleSearchContextLabel: String = "",
     subtitleAppearance: SubtitleAppearanceSettings = SubtitleAppearanceSettings(),
     onInteraction: () -> Unit = {},
+    onSelectAudio: (PlayerAudioTrack) -> Unit = {},
+    onSelectAutoAudio: () -> Unit = {},
+    onOpenSources: () -> Unit = {},
     onSelectSubtitle: (PlayerSubtitleTrack) -> Unit,
     onDisableSubtitles: () -> Unit,
     onAdjustSubtitleOffset: (Long) -> Unit = {},
@@ -118,26 +123,34 @@ internal fun SubtitlesFloatingCardContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = Icons.Filled.Subtitles,
+                imageVector = if (activeTab == SubtitleMenuTab.AUDIO) Icons.Filled.Audiotrack else Icons.Filled.Subtitles,
                 contentDescription = null,
                 tint = KeyifTvColors.PrimaryAmber,
                 modifier = Modifier.size(18.dp)
             )
             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
-                    text = "Altyazı",
+                    text = "Altyazı / Ses",
                     style = MaterialTheme.typography.titleMedium,
                     color = KeyifTvColors.TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val summary = when {
-                    trackState.subtitleLoadingUrl != null -> "Altyazı indiriliyor ve doğrulanıyor..."
-                    trackState.subtitlesDisabled -> "Altyazı kapalı"
-                    trackState.selectedSubtitleTrack != null ->
-                        "Aktif: ${trackState.selectedSubtitleTrack!!.displayName}"
-                    trackState.subtitleTracks.isEmpty() -> "Altyazı bulunmadı · Arama veya dosya ekleyin"
-                    else -> "${trackState.subtitleTracks.count { it.isSupported }} kullanılabilir altyazı"
+                val summary = if (activeTab == SubtitleMenuTab.AUDIO) {
+                    when (trackState.audioTracks.size) {
+                        0 -> "Ses parçası bilgisi bulunmuyor"
+                        1 -> "Tek ses parçası mevcut"
+                        else -> "${trackState.audioTracks.size} ses parçası algılandı"
+                    }
+                } else {
+                    when {
+                        trackState.subtitleLoadingUrl != null -> "Altyazı indiriliyor ve doğrulanıyor..."
+                        trackState.subtitlesDisabled -> "Altyazı kapalı"
+                        trackState.selectedSubtitleTrack != null ->
+                            "Aktif: ${trackState.selectedSubtitleTrack!!.displayName}"
+                        trackState.subtitleTracks.isEmpty() -> "Altyazı bulunmadı · Arama veya dosya ekleyin"
+                        else -> "${trackState.subtitleTracks.count { it.isSupported }} kullanılabilir altyazı"
+                    }
                 }
                 Text(
                     text = summary,
@@ -179,7 +192,15 @@ internal fun SubtitlesFloatingCardContent(
                     onInteraction()
                     activeTab = tab
                 },
-                modifier = Modifier.testTag("player_subtitle_tab_${tab.tagSuffix}")
+                modifier = Modifier
+                    .then(
+                        if (tab == activeTab) {
+                            Modifier.focusRequester(primaryContentFocusRequester)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .testTag("player_subtitle_tab_${tab.tagSuffix}")
             ) {
                 Text(tab.label)
             }
@@ -230,6 +251,24 @@ internal fun SubtitlesFloatingCardContent(
                 onOpenLocalTab = {
                     onInteraction()
                     activeTab = SubtitleMenuTab.LOCAL
+                }
+            )
+        }
+
+        SubtitleMenuTab.AUDIO -> {
+            AudioTrackSelectionSection(
+                trackState = trackState,
+                onSelectAudio = {
+                    onInteraction()
+                    onSelectAudio(it)
+                },
+                onSelectAutoAudio = {
+                    onInteraction()
+                    onSelectAutoAudio()
+                },
+                onOpenSources = {
+                    onInteraction()
+                    onOpenSources()
                 }
             )
         }
@@ -690,6 +729,7 @@ private fun SubtitleSearchSection(
 @Composable
 private fun SubtitleSyncSection(
     trackState: PlayerTrackState,
+    primaryContentFocusRequester: FocusRequester = remember { FocusRequester() },
     onAdjustOffset: (Long) -> Unit,
     onResetOffset: () -> Unit
 ) {
@@ -742,6 +782,7 @@ private fun SubtitleSyncSection(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                 modifier = Modifier
                     .weight(1f)
+                    .focusRequester(primaryContentFocusRequester)
                     .testTag("player_sync_minus_button")
             ) {
                 Text("-250 ms (Erken)")
@@ -966,6 +1007,7 @@ private fun SubtitleLocalFileSection(
 internal fun AudioFloatingCardContent(
     trackState: PlayerTrackState,
     closeFocusRequester: FocusRequester,
+    primaryContentFocusRequester: FocusRequester = remember { FocusRequester() },
     onSelectAudio: (PlayerAudioTrack) -> Unit,
     onSelectAutoAudio: () -> Unit = {},
     onOpenSources: () -> Unit = {},
@@ -1021,9 +1063,28 @@ internal fun AudioFloatingCardContent(
         }
     }
 
+    AudioTrackSelectionSection(
+        trackState = trackState,
+        primaryContentFocusRequester = primaryContentFocusRequester,
+        onSelectAudio = onSelectAudio,
+        onSelectAutoAudio = onSelectAutoAudio,
+        onOpenSources = onOpenSources
+    )
+}
+
+@Composable
+private fun AudioTrackSelectionSection(
+    trackState: PlayerTrackState,
+    primaryContentFocusRequester: FocusRequester? = null,
+    onSelectAudio: (PlayerAudioTrack) -> Unit,
+    onSelectAutoAudio: () -> Unit,
+    onOpenSources: () -> Unit
+) {
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("player_audio_panel")
     ) {
         when {
             trackState.audioTracks.isEmpty() -> {
@@ -1103,6 +1164,13 @@ internal fun AudioFloatingCardContent(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(
+                                if (primaryContentFocusRequester != null) {
+                                    Modifier.focusRequester(primaryContentFocusRequester)
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .testTag("player_audio_auto_button")
                     ) {
                         Row(
@@ -1244,6 +1312,13 @@ internal fun AudioFloatingCardContent(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(
+                                if (primaryContentFocusRequester != null && trackState.audioTracks.size <= 1) {
+                                    Modifier.focusRequester(primaryContentFocusRequester)
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .testTag("player_audio_open_sources_button")
                     ) {
                         Text("Kaynaklar Menüsünü Aç")
@@ -1258,6 +1333,7 @@ internal fun AudioFloatingCardContent(
 internal fun SyncFloatingCardContent(
     trackState: PlayerTrackState,
     closeFocusRequester: FocusRequester,
+    primaryContentFocusRequester: FocusRequester = remember { FocusRequester() },
     onAdjustOffset: (Long) -> Unit,
     onResetOffset: () -> Unit,
     onDismiss: () -> Unit
@@ -1311,6 +1387,7 @@ internal fun SyncFloatingCardContent(
 
     SubtitleSyncSection(
         trackState = trackState,
+        primaryContentFocusRequester = primaryContentFocusRequester,
         onAdjustOffset = onAdjustOffset,
         onResetOffset = onResetOffset
     )

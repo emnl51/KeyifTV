@@ -13,13 +13,15 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -66,6 +68,7 @@ import com.keyif.tv.domain.model.formatWatchMinuteLabel
 import com.keyif.tv.domain.player.PlayerAudioTrack
 import com.keyif.tv.domain.player.PlayerSubtitleTrack
 import com.keyif.tv.domain.player.PlayerTrackState
+import com.keyif.tv.domain.player.PlayerVideoQualityTrack
 import com.keyif.tv.domain.player.SubtitleAppearanceSettings
 import com.keyif.tv.domain.player.SubtitleSearchResult
 import com.keyif.tv.domain.player.SubtitleSearchUiState
@@ -102,6 +105,8 @@ fun PlayerTopRightMenuHost(
     candidateResolutionError: String? = null,
     onSelectProviderCandidate: (ProviderSearchResult) -> Unit = {},
     trackState: PlayerTrackState = PlayerTrackState(),
+    onSelectVideoQualityTrack: (PlayerVideoQualityTrack) -> Unit = {},
+    onSelectAutoVideoQuality: () -> Unit = {},
     onSelectAudioTrack: (PlayerAudioTrack) -> Unit = {},
     onSelectAutoAudioTrack: () -> Unit = {},
     onOpenSourcesFromAudio: () -> Unit = {},
@@ -136,8 +141,12 @@ fun PlayerTopRightMenuHost(
     BackHandler(onBack = onDismiss)
 
     val closeFocusRequester = remember(activeMenu) { FocusRequester() }
+    val contentFocusRequester = remember(activeMenu) { FocusRequester() }
     LaunchedEffect(activeMenu) {
-        runCatching { closeFocusRequester.requestFocus() }
+        val contentFocused = runCatching { contentFocusRequester.requestFocus() }.isSuccess
+        if (!contentFocused) {
+            runCatching { closeFocusRequester.requestFocus() }
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -145,39 +154,33 @@ fun PlayerTopRightMenuHost(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.28f))
+                .background(Color.Black.copy(alpha = 0.42f))
                 .pointerInput(Unit) {
                     detectTapGestures { onDismiss() }
                 }
         )
 
-        val cardShape = RoundedCornerShape(16.dp)
-        val maxCardWidth = when (activeMenu) {
-            PlayerTopRightMenu.EPISODES -> 520.dp
-            PlayerTopRightMenu.SUBTITLES -> 520.dp
-            PlayerTopRightMenu.SOURCES -> 450.dp
-            else -> 420.dp
-        }
-        val maxCardHeight = when (activeMenu) {
-            PlayerTopRightMenu.EPISODES -> 560.dp
-            PlayerTopRightMenu.SUBTITLES -> 580.dp
-            PlayerTopRightMenu.SOURCES -> 540.dp
-            else -> 500.dp
+        val drawerShape = RoundedCornerShape(18.dp)
+        val maxDrawerWidth = when (activeMenu) {
+            PlayerTopRightMenu.EPISODES -> 460.dp
+            PlayerTopRightMenu.SUBTITLES -> 460.dp
+            PlayerTopRightMenu.SOURCES -> 420.dp
+            else -> 390.dp
         }
 
         Column(
             modifier = Modifier
-                .align(Alignment.TopEnd)
+                .align(Alignment.CenterEnd)
                 .padding(
-                    top = TvOverscan.Vertical + 66.dp,
+                    top = TvOverscan.Vertical,
                     end = TvOverscan.Horizontal,
                     bottom = TvOverscan.Vertical
                 )
-                .widthIn(min = 320.dp, max = maxCardWidth)
-                .heightIn(max = maxCardHeight)
-                .clip(cardShape)
-                .background(KeyifTvColors.Background.copy(alpha = 0.96f), cardShape)
-                .border(1.5.dp, KeyifTvColors.PrimaryAmber.copy(alpha = 0.85f), cardShape)
+                .fillMaxHeight()
+                .widthIn(min = 340.dp, max = maxDrawerWidth)
+                .clip(drawerShape)
+                .background(KeyifTvColors.Background.copy(alpha = 0.96f), drawerShape)
+                .border(1.5.dp, KeyifTvColors.PrimaryAmber.copy(alpha = 0.80f), drawerShape)
                 .pointerInput(Unit) {
                     detectTapGestures { }
                 }
@@ -199,7 +202,11 @@ fun PlayerTopRightMenuHost(
                         resolvingCandidateKey = resolvingCandidateKey,
                         candidateResolutionError = candidateResolutionError,
                         onSelectProviderCandidate = onSelectProviderCandidate,
+                        trackState = trackState,
+                        onSelectVideoQualityTrack = onSelectVideoQualityTrack,
+                        onSelectAutoVideoQuality = onSelectAutoVideoQuality,
                         closeFocusRequester = closeFocusRequester,
+                        primaryContentFocusRequester = contentFocusRequester,
                         onSelectSource = onSelectSource,
                         onDismiss = onDismiss
                     )
@@ -216,6 +223,7 @@ fun PlayerTopRightMenuHost(
                         activeEpisode = activeEpisode,
                         episodeHistoryMap = episodeHistoryMap,
                         closeFocusRequester = closeFocusRequester,
+                        primaryContentFocusRequester = contentFocusRequester,
                         onSelectEpisode = onSelectEpisode,
                         onPreviousEpisode = onPreviousEpisode,
                         onNextEpisode = onNextEpisode,
@@ -226,11 +234,15 @@ fun PlayerTopRightMenuHost(
                     SubtitlesFloatingCardContent(
                         trackState = trackState,
                         closeFocusRequester = closeFocusRequester,
+                        primaryContentFocusRequester = contentFocusRequester,
                         initialTab = SubtitleMenuTab.SELECT,
                         subtitleSearchState = subtitleSearchState,
                         subtitleSearchContextLabel = subtitleSearchContextLabel,
                         subtitleAppearance = subtitleAppearance,
                         onInteraction = onMenuInteraction,
+                        onSelectAudio = onSelectAudioTrack,
+                        onSelectAutoAudio = onSelectAutoAudioTrack,
+                        onOpenSources = onOpenSourcesFromAudio,
                         onSelectSubtitle = onSelectSubtitleTrack,
                         onDisableSubtitles = onDisableSubtitles,
                         onAdjustSubtitleOffset = onAdjustSubtitleOffset,
@@ -246,6 +258,7 @@ fun PlayerTopRightMenuHost(
                     AudioFloatingCardContent(
                         trackState = trackState,
                         closeFocusRequester = closeFocusRequester,
+                        primaryContentFocusRequester = contentFocusRequester,
                         onSelectAudio = onSelectAudioTrack,
                         onSelectAutoAudio = onSelectAutoAudioTrack,
                         onOpenSources = onOpenSourcesFromAudio,
@@ -256,6 +269,7 @@ fun PlayerTopRightMenuHost(
                     SyncFloatingCardContent(
                         trackState = trackState,
                         closeFocusRequester = closeFocusRequester,
+                        primaryContentFocusRequester = contentFocusRequester,
                         onAdjustOffset = onAdjustSubtitleOffset,
                         onResetOffset = onResetSubtitleOffset,
                         onDismiss = onDismiss
@@ -267,6 +281,7 @@ fun PlayerTopRightMenuHost(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SourcesFloatingCardContent(
     sources: List<EmbedPlayerSource>,
@@ -280,7 +295,11 @@ private fun SourcesFloatingCardContent(
     resolvingCandidateKey: String?,
     candidateResolutionError: String?,
     onSelectProviderCandidate: (ProviderSearchResult) -> Unit,
+    trackState: PlayerTrackState,
+    onSelectVideoQualityTrack: (PlayerVideoQualityTrack) -> Unit,
+    onSelectAutoVideoQuality: () -> Unit,
     closeFocusRequester: FocusRequester,
+    primaryContentFocusRequester: FocusRequester,
     onSelectSource: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -303,17 +322,21 @@ private fun SourcesFloatingCardContent(
             )
             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
-                    text = "Oynatıcı Kaynakları",
+                    text = if (trackState.hasMultipleVideoQualities) "Kaynaklar & Kalite" else "Oynatıcı Kaynakları",
                     style = MaterialTheme.typography.titleMedium,
                     color = KeyifTvColors.TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val summaryText = if (cloudStreamLinks.isNotEmpty()) {
-                    "${cloudStreamLinks.size} Eklenti · ${sources.size} Yerleşik"
-                } else {
-                    "${sources.size} Yerleşik Kaynak"
-                }
+                val summaryText = buildList {
+                    if (trackState.videoQualityLabel.isNotBlank()) {
+                        add(trackState.videoQualityLabel)
+                    }
+                    if (cloudStreamLinks.isNotEmpty()) {
+                        add("${cloudStreamLinks.size} Eklenti")
+                    }
+                    add("${sources.size} Yerleşik")
+                }.joinToString(" · ")
                 Text(
                     text = summaryText,
                     style = MaterialTheme.typography.labelMedium,
@@ -351,11 +374,59 @@ private fun SourcesFloatingCardContent(
 
     val activeProviderIds = cloudStreamLinks.map { it.providerId }.toSet()
     val otherCandidates = providerCandidates.filter { it.providerId !in activeProviderIds }
+    val hasQualityFocusFirst = trackState.hasMultipleVideoQualities
+    val focusFirstCloudLink = !hasQualityFocusFirst && cloudStreamLinks.isNotEmpty()
+    val focusFirstCandidate = !hasQualityFocusFirst && cloudStreamLinks.isEmpty() && otherCandidates.isNotEmpty()
+    val focusFirstBuiltin = !hasQualityFocusFirst && cloudStreamLinks.isEmpty() && otherCandidates.isEmpty()
 
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
+        if (trackState.hasMultipleVideoQualities) {
+            item(key = "video_quality_section") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(KeyifTvColors.Surface.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+                        .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(12.dp))
+                        .padding(12.dp)
+                        .testTag("player_video_quality_section"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Akış Kalitesi",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = KeyifTvColors.PrimaryAmber
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        KeyifTvFilterChip(
+                            selected = trackState.isAutoVideoQualitySelected,
+                            onClick = onSelectAutoVideoQuality,
+                            modifier = Modifier
+                                .focusRequester(primaryContentFocusRequester)
+                                .testTag("player_video_quality_auto")
+                        ) {
+                            Text("Otomatik")
+                        }
+                        trackState.videoQualityTracks.forEachIndexed { idx, quality ->
+                            val selected = !trackState.isAutoVideoQualitySelected && quality.isSelected
+                            KeyifTvFilterChip(
+                                selected = selected,
+                                onClick = { onSelectVideoQualityTrack(quality) },
+                                modifier = Modifier.testTag("player_video_quality_$idx")
+                            ) {
+                                Text(quality.label)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (cloudStreamLinks.isNotEmpty()) {
             item(key = "cs_header") {
                 Text(
@@ -377,6 +448,13 @@ private fun SourcesFloatingCardContent(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(
+                            if (focusFirstCloudLink && idx == 0) {
+                                Modifier.focusRequester(primaryContentFocusRequester)
+                            } else {
+                                Modifier
+                            }
+                        )
                         .testTag("player_cs_link_$idx")
                 ) {
                     Row(
@@ -446,6 +524,13 @@ private fun SourcesFloatingCardContent(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(
+                            if (focusFirstCandidate && idx == 0) {
+                                Modifier.focusRequester(primaryContentFocusRequester)
+                            } else {
+                                Modifier
+                            }
+                        )
                         .testTag("player_cs_candidate_$idx")
                 ) {
                     Row(
@@ -513,6 +598,13 @@ private fun SourcesFloatingCardContent(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(
+                        if (focusFirstBuiltin && idx == 0) {
+                            Modifier.focusRequester(primaryContentFocusRequester)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .testTag("player_source_${src.id}")
             ) {
                 Row(
@@ -552,6 +644,7 @@ private fun EpisodesFloatingCardContent(
     activeEpisode: Int,
     episodeHistoryMap: Map<String, EpisodeWatchHistory>,
     closeFocusRequester: FocusRequester,
+    primaryContentFocusRequester: FocusRequester = remember { FocusRequester() },
     onSelectEpisode: (season: Int, episode: Int) -> Unit,
     onPreviousEpisode: () -> Unit,
     onNextEpisode: () -> Unit,
@@ -626,6 +719,7 @@ private fun EpisodesFloatingCardContent(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 modifier = Modifier
                     .weight(1f)
+                    .focusRequester(primaryContentFocusRequester)
                     .testTag("player_next_episode_button")
             ) {
                 Text(
@@ -648,12 +742,20 @@ private fun EpisodesFloatingCardContent(
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(seasons, key = { it.id }) { s ->
+            itemsIndexed(seasons, key = { _, s -> s.id }) { idx, s ->
                 val selected = s.seasonNumber == drawerSeasonNumber
                 KeyifTvFilterChip(
                     selected = selected,
                     onClick = { onSelectSeason(s.seasonNumber) },
-                    modifier = Modifier.testTag("player_season_${s.seasonNumber}")
+                    modifier = Modifier
+                        .then(
+                            if (activeSeason <= 0 && idx == 0) {
+                                Modifier.focusRequester(primaryContentFocusRequester)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .testTag("player_season_${s.seasonNumber}")
                 ) {
                     Text(if (s.seasonNumber == 0) "Özel" else "${s.seasonNumber}. Sezon")
                 }

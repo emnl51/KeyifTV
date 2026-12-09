@@ -480,6 +480,73 @@ class PlayerTrackAndSyncTest {
     }
 
     @Test
+    fun `Media3TrackInspector extracts adaptive videoQualityTracks sorted by resolution and disambiguates bitrate`() {
+        val videoGroup = Tracks.Group(
+            TrackGroup(
+                "vid_adaptive",
+                Format.Builder()
+                    .setId("720")
+                    .setSampleMimeType(MimeTypes.VIDEO_H264)
+                    .setWidth(1280)
+                    .setHeight(720)
+                    .setAverageBitrate(1_500_000)
+                    .build(),
+                Format.Builder()
+                    .setId("1080_low")
+                    .setSampleMimeType(MimeTypes.VIDEO_H264)
+                    .setWidth(1920)
+                    .setHeight(1080)
+                    .setAverageBitrate(2_500_000)
+                    .build(),
+                Format.Builder()
+                    .setId("1080_high")
+                    .setSampleMimeType(MimeTypes.VIDEO_H264)
+                    .setWidth(1920)
+                    .setHeight(1080)
+                    .setAverageBitrate(5_000_000)
+                    .build()
+            ),
+            true,
+            intArrayOf(C.FORMAT_HANDLED, C.FORMAT_HANDLED, C.FORMAT_HANDLED),
+            booleanArrayOf(false, false, true)
+        )
+
+        val autoState = Media3TrackInspector.buildTrackState(
+            tracks = Tracks(listOf(videoGroup)),
+            subtitlesDisabledByUser = false,
+            supportedExternalSubtitles = emptyList(),
+            allExternalSubtitles = emptyList(),
+            subtitleErrorsByUrl = emptyMap(),
+            subtitleDecodeError = null,
+            isPlaying = true,
+            subtitleOffsetMs = 0L,
+            hasVideoOverride = false
+        )
+
+        assertTrue(autoState.isAutoVideoQualitySelected)
+        assertTrue(autoState.hasMultipleVideoQualities)
+        assertEquals("1080p", autoState.videoQualityLabel)
+        assertEquals(3, autoState.videoQualityTracks.size)
+        assertEquals("1080p · 5.0 Mbps", autoState.videoQualityTracks[0].label)
+        assertTrue(autoState.videoQualityTracks[0].isSelected)
+        assertEquals("1080p · 2.5 Mbps", autoState.videoQualityTracks[1].label)
+        assertEquals("720p", autoState.videoQualityTracks[2].label)
+
+        val manualState = Media3TrackInspector.buildTrackState(
+            tracks = Tracks(listOf(videoGroup)),
+            subtitlesDisabledByUser = false,
+            supportedExternalSubtitles = emptyList(),
+            allExternalSubtitles = emptyList(),
+            subtitleErrorsByUrl = emptyMap(),
+            subtitleDecodeError = null,
+            isPlaying = true,
+            subtitleOffsetMs = 0L,
+            hasVideoOverride = true
+        )
+        assertFalse(manualState.isAutoVideoQualitySelected)
+    }
+
+    @Test
     fun `SubtitleSearchService combines session subtitles and OpenSubtitles catalog and filters by language and query`() = kotlinx.coroutines.runBlocking {
         val fakeClient = okhttp3.OkHttpClient.Builder()
             .addInterceptor { chain ->

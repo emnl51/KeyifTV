@@ -125,9 +125,23 @@ data class SeparateDubLinkInfo(
     val qualityLabel: String
 )
 
+data class PlayerVideoQualityTrack(
+    val id: String,
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val width: Int,
+    val height: Int,
+    val bitrate: Int,
+    val label: String,
+    val isSupported: Boolean,
+    val isSelected: Boolean
+)
+
 data class PlayerTrackState(
     val audioTracks: List<PlayerAudioTrack> = emptyList(),
     val subtitleTracks: List<PlayerSubtitleTrack> = emptyList(),
+    val videoQualityTracks: List<PlayerVideoQualityTrack> = emptyList(),
+    val isAutoVideoQualitySelected: Boolean = true,
     val subtitlesDisabled: Boolean = false,
     val activeSubtitleError: String? = null,
     val isPlaying: Boolean = true,
@@ -139,6 +153,9 @@ data class PlayerTrackState(
 ) {
     val hasMultipleAudioTracks: Boolean
         get() = audioTracks.size > 1
+
+    val hasMultipleVideoQualities: Boolean
+        get() = videoQualityTracks.size > 1
 
     val hasAudioTracks: Boolean
         get() = audioTracks.isNotEmpty()
@@ -414,6 +431,17 @@ object Media3TrackInspector {
         }
     }
 
+    fun formatResolutionLabel(height: Int): String = when {
+        height >= 2160 -> "4K (2160p)"
+        height >= 1440 -> "1440p"
+        height >= 1080 -> "1080p"
+        height >= 720 -> "720p"
+        height >= 480 -> "480p"
+        height >= 360 -> "360p"
+        height > 0 -> "${height}p"
+        else -> ""
+    }
+
     fun buildTrackState(
         tracks: Tracks,
         subtitlesDisabledByUser: Boolean,
@@ -424,11 +452,13 @@ object Media3TrackInspector {
         isPlaying: Boolean,
         subtitleOffsetMs: Long,
         hasAudioOverride: Boolean = false,
+        hasVideoOverride: Boolean = false,
         subtitleLoadingUrl: String? = null,
         retryableErrorUrls: Set<String> = emptySet(),
         separateDubLinks: List<SeparateDubLinkInfo> = emptyList()
     ): PlayerTrackState {
         val rawAudioTracks = mutableListOf<PlayerAudioTrack>()
+        val rawVideoTracks = mutableListOf<PlayerVideoQualityTrack>()
         val subtitleTracks = mutableListOf<PlayerSubtitleTrack>()
         val matchedExternalUrls = mutableSetOf<String>()
         var detectedVideoHeight = 0
@@ -437,11 +467,25 @@ object Media3TrackInspector {
             when (group.type) {
                 C.TRACK_TYPE_VIDEO -> {
                     for (trackIdx in 0 until group.length) {
-                        if (group.isTrackSelected(trackIdx)) {
-                            val fmt = group.getTrackFormat(trackIdx)
-                            if (fmt.height > detectedVideoHeight) {
-                                detectedVideoHeight = fmt.height
-                            }
+                        val fmt = group.getTrackFormat(trackIdx)
+                        val isSelected = group.isTrackSelected(trackIdx)
+                        if (isSelected && fmt.height > detectedVideoHeight) {
+                            detectedVideoHeight = fmt.height
+                        }
+                        if (fmt.height > 0 && group.isTrackSupported(trackIdx)) {
+                            val baseLabel = formatResolutionLabel(fmt.height)
+                            rawVideoTracks += PlayerVideoQualityTrack(
+                                id = fmt.id?.takeIf { it.isNotBlank() }?.let { "vid_${groupIdx}_${trackIdx}_$it" }
+                                    ?: "vid_${groupIdx}_${trackIdx}",
+                                groupIndex = groupIdx,
+                                trackIndex = trackIdx,
+                                width = fmt.width,
+                                height = fmt.height,
+                                bitrate = fmt.bitrate,
+                                label = baseLabel,
+                                isSupported = true,
+                                isSelected = isSelected
+                            )
                         }
                     }
                 }
@@ -590,20 +634,24 @@ object Media3TrackInspector {
         val activeErr = subtitleDecodeError
             ?: subtitleTracks.firstOrNull { it.isSelected && !it.isSupported }?.unsupportedReason
 
-        val videoQualityLabel = when {
-            detectedVideoHeight >= 2160 -> "4K (2160p)"
-            detectedVideoHeight >= 1440 -> "1440p"
-            detectedVideoHeight >= 1080 -> "1080p"
-            detectedVideoHeight >= 720 -> "720p"
-            detectedVideoHeight >= 480 -> "480p"
-            detectedVideoHeight >= 360 -> "360p"
-            detectedVideoHeight > 0 -> "${detectedVideoHeight}p"
-            else -> ""
-        }
+        val videoQualityLabel = formatResolutionLabel(detectedVideoHeight)
+        val heightCounts = rawVideoTracks.groupingBy { it.height }.eachCount()
+        val videoQualityTracks = rawVideoTracks
+            .sortedWith(compareByDescending<PlayerVideoQualityTrack> { it.height }.thenByDescending { it.bitrate })
+            .map { q ->
+                if ((heightCounts[q.height] ?: 0) > 1 && q.bitrate > 0) {
+                    val mbps = String.format(Locale.US, "%.1f Mbps", q.bitrate / 1_000_000f)
+                    q.copy(label = "${q.label} · $mbps")
+                } else {
+                    q
+                }
+            }
 
         return PlayerTrackState(
             audioTracks = audioTracks,
             subtitleTracks = subtitleTracks,
+            videoQualityTracks = videoQualityTracks,
+            isAutoVideoQualitySelected = !hasVideoOverride,
             subtitlesDisabled = subtitlesDisabledByUser,
             activeSubtitleError = activeErr,
             isPlaying = isPlaying,

@@ -215,7 +215,10 @@ object WebViewResourceGuard {
             "utf-8",
             200,
             "OK",
-            mapOf("Cache-Control" to "no-store"),
+            mapOf(
+                "Cache-Control" to "no-store",
+                "Access-Control-Allow-Origin" to "*"
+            ),
             ByteArrayInputStream(body)
         )
     }
@@ -248,14 +251,12 @@ object PlayerWebViewErrorMapper {
         driDir.isDirectory && driDir.listFiles()?.any { it.name.startsWith("renderD") } == true
     }.getOrDefault(false)
 
-    fun isNoRenderNodeEmulatorEnvironment(
+    fun isEmulatorEnvironment(
         fingerprint: String = Build.FINGERPRINT.orEmpty(),
         hardware: String = Build.HARDWARE.orEmpty(),
         model: String = Build.MODEL.orEmpty(),
-        product: String = Build.PRODUCT.orEmpty(),
-        hasRenderNode: Boolean = hasDrmRenderNode()
+        product: String = Build.PRODUCT.orEmpty()
     ): Boolean {
-        if (hasRenderNode) return false
         val combined = "$fingerprint $hardware $model $product".lowercase()
         return combined.contains("ranchu") ||
             combined.contains("goldfish") ||
@@ -266,6 +267,22 @@ object PlayerWebViewErrorMapper {
             combined.contains("cuttlefish") ||
             combined.contains("vsoc") ||
             combined.contains("vbox86")
+    }
+
+    fun isNoRenderNodeEmulatorEnvironment(
+        fingerprint: String = Build.FINGERPRINT.orEmpty(),
+        hardware: String = Build.HARDWARE.orEmpty(),
+        model: String = Build.MODEL.orEmpty(),
+        product: String = Build.PRODUCT.orEmpty(),
+        hasRenderNode: Boolean = hasDrmRenderNode()
+    ): Boolean {
+        if (hasRenderNode) return false
+        return isEmulatorEnvironment(
+            fingerprint = fingerprint,
+            hardware = hardware,
+            model = model,
+            product = product
+        )
     }
 
     fun shouldPreferSoftwareWebViewLayer(
@@ -325,6 +342,12 @@ object PlayerWebViewErrorMapper {
         maxAutoRecoverAttempts: Int = 1,
         didCrash: Boolean = false
     ): Boolean = !didCrash && attemptCount < maxAutoRecoverAttempts
+
+    fun shouldFallbackToSoftwareOnRenderProcessGone(
+        useSoftwareLayer: Boolean,
+        attemptCount: Int,
+        maxFallbackAttempts: Int = 1
+    ): Boolean = !useSoftwareLayer && attemptCount < maxFallbackAttempts
 
     const val PLAYER_LOAD_TIMEOUT_MS = 20_000L
 
@@ -412,6 +435,14 @@ internal fun buildDocumentStartHardeningScript(
                         OffscreenCanvas.prototype.getContext = guardCtx(OffscreenCanvas.prototype.getContext);
                     }
                 } catch (e) {}
+                try {
+                    if (navigator && 'gpu' in navigator) {
+                        Object.defineProperty(navigator, 'gpu', {
+                            configurable: true,
+                            get: function() { return undefined; }
+                        });
+                    }
+                } catch (e) {}
             }
             if ($disableMediaKeys) {
                 try {
@@ -464,9 +495,6 @@ fun releaseWebView(webView: WebView?, afterRenderProcessGone: Boolean = false) {
         if (!afterRenderProcessGone) {
             webView.stopLoading()
             webView.onPause()
-            webView.loadUrl("about:blank")
-            webView.clearHistory()
-            webView.clearCache(false)
         }
         webView.webChromeClient = null
         webView.webViewClient = WebViewClient()
@@ -481,7 +509,7 @@ fun createConfiguredWebView(
     context: Context,
     userAgent: String,
     useSoftwareLayer: Boolean = false,
-    hardenEmulatorRenderer: Boolean = PlayerWebViewErrorMapper.isNoRenderNodeEmulatorEnvironment(),
+    hardenEmulatorRenderer: Boolean = PlayerWebViewErrorMapper.isEmulatorEnvironment(),
     onRendererUnresponsive: (() -> Unit)? = null,
     onShowCustomView: (View?, WebChromeClient.CustomViewCallback?) -> Unit,
     onHideCustomView: () -> Unit
@@ -512,7 +540,7 @@ fun createConfiguredWebView(
             mediaPlaybackRequiresUserGesture = false
             useWideViewPort = true
             loadWithOverviewMode = true
-            cacheMode = WebSettings.LOAD_DEFAULT
+            cacheMode = WebSettings.LOAD_NO_CACHE
             setSupportZoom(false)
             builtInZoomControls = false
             displayZoomControls = false

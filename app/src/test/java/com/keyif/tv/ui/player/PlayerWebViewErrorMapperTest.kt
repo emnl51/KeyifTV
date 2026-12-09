@@ -64,6 +64,28 @@ class PlayerWebViewErrorMapperTest {
     }
 
     @Test
+    fun `shouldFallbackToSoftwareOnRenderProcessGone retries once with software layer when hardware layer was active`() {
+        assertTrue(
+            PlayerWebViewErrorMapper.shouldFallbackToSoftwareOnRenderProcessGone(
+                useSoftwareLayer = false,
+                attemptCount = 0
+            )
+        )
+        assertFalse(
+            PlayerWebViewErrorMapper.shouldFallbackToSoftwareOnRenderProcessGone(
+                useSoftwareLayer = true,
+                attemptCount = 0
+            )
+        )
+        assertFalse(
+            PlayerWebViewErrorMapper.shouldFallbackToSoftwareOnRenderProcessGone(
+                useSoftwareLayer = false,
+                attemptCount = 1
+            )
+        )
+    }
+
+    @Test
     fun `resolveErrorTitle distinguishes engine failure trailer and source`() {
         assertEquals(
             "Oynatıcı Motoru Başlatılamadı",
@@ -191,7 +213,7 @@ class PlayerWebViewErrorMapperTest {
     }
 
     @Test
-    fun `shouldPreferSoftwareWebViewLayer returns true on emulator without rendernode and false on physical TV`() {
+    fun `shouldPreferSoftwareWebViewLayer returns true only on no-render-node emulator and false when render node or physical TV exists`() {
         assertTrue(
             PlayerWebViewErrorMapper.shouldPreferSoftwareWebViewLayer(
                 fingerprint = "google/sdk_google_atv64_arm64/emulator64_arm64:14",
@@ -217,6 +239,40 @@ class PlayerWebViewErrorMapperTest {
                 model = "H726 TV Box",
                 product = "h726",
                 hasRenderNode = false
+            )
+        )
+        assertTrue(
+            PlayerWebViewErrorMapper.isNoRenderNodeEmulatorEnvironment(
+                fingerprint = "google/sdk_google_atv64_arm64/emulator64_arm64:14",
+                hardware = "ranchu",
+                model = "sdk_google_atv64_arm64",
+                product = "sdk_google_atv64_arm64",
+                hasRenderNode = false
+            )
+        )
+        assertFalse(
+            PlayerWebViewErrorMapper.isNoRenderNodeEmulatorEnvironment(
+                fingerprint = "google/sdk_google_atv64_arm64/emulator64_arm64:14",
+                hardware = "ranchu",
+                model = "sdk_google_atv64_arm64",
+                product = "sdk_google_atv64_arm64",
+                hasRenderNode = true
+            )
+        )
+        assertTrue(
+            PlayerWebViewErrorMapper.isEmulatorEnvironment(
+                fingerprint = "google/sdk_google_atv64_arm64/emulator64_arm64:14",
+                hardware = "ranchu",
+                model = "sdk_google_atv64_arm64",
+                product = "sdk_google_atv64_arm64"
+            )
+        )
+        assertFalse(
+            PlayerWebViewErrorMapper.isEmulatorEnvironment(
+                fingerprint = "amlogic/h726/h726:12/SQ1D",
+                hardware = "amlogic",
+                model = "H726 TV Box",
+                product = "h726"
             )
         )
     }
@@ -316,6 +372,7 @@ class PlayerWebViewErrorMapperTest {
         assertTrue(emulatorScript.contains("RTCPeerConnection"))
         assertTrue(emulatorScript.contains("window.open"))
         assertTrue(emulatorScript.contains("requestMediaKeySystemAccess"))
+        assertTrue(emulatorScript.contains("'gpu' in navigator"))
         assertTrue(emulatorScript.contains("if (true)"))
 
         val tvScript = buildDocumentStartHardeningScript(
