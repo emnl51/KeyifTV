@@ -780,6 +780,8 @@ fun Media3DirectPlayerHost(
         }
     }
 
+    var wasSuppressed by remember { mutableStateOf(suppressNativeController) }
+
     AndroidView(
         factory = { viewContext ->
             PlayerView(viewContext).apply {
@@ -810,7 +812,10 @@ fun Media3DirectPlayerHost(
             playerView.isFocusableInTouchMode = !suppressNativeController
             if (suppressNativeController && playerView.isControllerFullyVisible) {
                 playerView.hideController()
+            } else if (wasSuppressed && !suppressNativeController) {
+                playerView.post { playerView.requestFocus() }
             }
+            wasSuppressed = suppressNativeController
             if (playerView.player !== exoPlayer) {
                 playerView.player = exoPlayer
             }

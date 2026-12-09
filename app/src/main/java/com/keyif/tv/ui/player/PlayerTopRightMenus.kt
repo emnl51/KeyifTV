@@ -394,11 +394,17 @@ private fun SourcesFloatingCardContent(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val dubBadge = com.keyif.tv.domain.player.PlayerAutoHidePolicy.resolveCloudLinkDubLabel(
+                                language = link.language,
+                                label = link.label,
+                                sourceName = link.sourceName
+                            )
                             Text(
                                 text = listOfNotNull(
                                     link.providerName.takeIf { it.isNotBlank() && !it.equals(link.sourceName, ignoreCase = true) },
                                     link.streamTypeName,
                                     link.language.takeIf { it.isNotBlank() },
+                                    dubBadge,
                                     link.subtitles.takeIf { it.isNotEmpty() }?.let { "${it.size} altyazı" },
                                     link.drmConfig?.let { "DRM" }
                                 ).joinToString(" · "),

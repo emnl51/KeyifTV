@@ -154,21 +154,37 @@ data class PlayerTrackState(
 }
 
 object PlayerAutoHidePolicy {
-    const val AUTO_HIDE_DELAY_MS = 8_000L
+    const val AUTO_HIDE_DELAY_MS = 4_000L
     const val SUBTITLE_SYNC_STEP_MS = 250L
 
     fun shouldScheduleAutoHide(
         controlsVisible: Boolean,
         activeMenuOpen: Boolean,
         hasError: Boolean,
-        isPlaying: Boolean,
-        controlsLocked: Boolean = false
-    ): Boolean = controlsVisible && !controlsLocked && !activeMenuOpen && !hasError && isPlaying
+        isPlaying: Boolean
+    ): Boolean = controlsVisible && !activeMenuOpen && !hasError && isPlaying
 
     fun formatOffsetMs(offsetMs: Long): String = when {
         offsetMs > 0L -> "+$offsetMs ms"
         offsetMs < 0L -> "$offsetMs ms"
         else -> "0 ms"
+    }
+
+    fun resolveCloudLinkDubLabel(
+        language: String,
+        label: String,
+        sourceName: String
+    ): String? {
+        val langLower = language.trim().lowercase(Locale.ROOT)
+        val combinedMeta = "${label.trim()} ${sourceName.trim()}".lowercase(Locale.ROOT)
+        val langMentionsDub = langLower.contains("dublaj") || Regex("""\bdub(bed)?\b""").containsMatchIn(langLower)
+        val metaMentionsDub = combinedMeta.contains("dublaj") || Regex("""\bdub(bed)?\b""").containsMatchIn(combinedMeta)
+        return when {
+            langMentionsDub -> null // language field already carries dub info
+            metaMentionsDub -> "Dublaj"
+            langLower.isBlank() && (combinedMeta.contains("altyazı") || combinedMeta.contains("altyazi") || Regex("""\bsub(bed)?\b""").containsMatchIn(combinedMeta)) -> "Altyazılı"
+            else -> null
+        }
     }
 }
 

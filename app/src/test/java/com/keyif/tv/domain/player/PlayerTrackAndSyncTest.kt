@@ -196,8 +196,8 @@ class PlayerTrackAndSyncTest {
     }
 
     @Test
-    fun `PlayerAutoHidePolicy enforces 8 second timer only while playing, unlocked, and with no open menu or error`() {
-        assertEquals(8_000L, PlayerAutoHidePolicy.AUTO_HIDE_DELAY_MS)
+    fun `PlayerAutoHidePolicy enforces 4 second timer only while playing with no open menu or error`() {
+        assertEquals(4_000L, PlayerAutoHidePolicy.AUTO_HIDE_DELAY_MS)
         assertEquals(250L, PlayerAutoHidePolicy.SUBTITLE_SYNC_STEP_MS)
 
         assertTrue(
@@ -205,17 +205,7 @@ class PlayerTrackAndSyncTest {
                 controlsVisible = true,
                 activeMenuOpen = false,
                 hasError = false,
-                isPlaying = true,
-                controlsLocked = false
-            )
-        )
-        assertFalse(
-            PlayerAutoHidePolicy.shouldScheduleAutoHide(
-                controlsVisible = true,
-                activeMenuOpen = false,
-                hasError = false,
-                isPlaying = true,
-                controlsLocked = true
+                isPlaying = true
             )
         )
         assertFalse(
@@ -245,6 +235,23 @@ class PlayerTrackAndSyncTest {
         assertEquals("-250 ms", PlayerAutoHidePolicy.formatOffsetMs(-250L))
         assertEquals("0 ms", PlayerAutoHidePolicy.formatOffsetMs(0L))
         assertEquals("+500 ms", PlayerAutoHidePolicy.formatOffsetMs(500L))
+
+        assertEquals(
+            "Dublaj",
+            PlayerAutoHidePolicy.resolveCloudLinkDubLabel(
+                language = "Türkçe",
+                label = "FastCDN · Dublaj 1080p",
+                sourceName = "FastCDN"
+            )
+        )
+        assertEquals(
+            null,
+            PlayerAutoHidePolicy.resolveCloudLinkDubLabel(
+                language = "Türkçe Dublaj",
+                label = "FastCDN · Dublaj 1080p",
+                sourceName = "FastCDN"
+            )
+        )
     }
 
     @Test

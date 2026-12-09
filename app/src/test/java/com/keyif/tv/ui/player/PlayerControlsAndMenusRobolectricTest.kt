@@ -48,10 +48,9 @@ class PlayerControlsAndMenusRobolectricTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `Unified PlayerBottomControlBar includes playback, Altyazi, SesParca, Kaynak, Sabitle and hides Media3 controls in WebView mode`() {
+    fun `Center controls handle playback while PlayerBottomControlBar exposes only Altyazi and Kaynak and hides Media3 controls in WebView mode`() {
         var isMedia3 by mutableStateOf(true)
         var isPlaying by mutableStateOf(true)
-        var controlsLocked by mutableStateOf(false)
         var trackState by mutableStateOf(
             PlayerTrackState(
                 isPlaying = true,
@@ -67,39 +66,46 @@ class PlayerControlsAndMenusRobolectricTest {
         var openedMenu by mutableStateOf(PlayerTopRightMenu.NONE)
         var seekBackCount = 0
         var seekFwdCount = 0
-        var nativeMedia3Opened = 0
 
         composeRule.setContent {
             KeyifTvTheme {
-                PlayerBottomControlBar(
-                    isMedia3Active = isMedia3,
-                    isTrailerMode = false,
-                    activeSourceTitle = "Test Kaynak",
-                    currentPositionMs = 65_000L,
-                    durationMs = 600_000L,
-                    trackState = trackState.copy(isPlaying = isPlaying),
-                    activeMenu = openedMenu,
-                    controlsLocked = controlsLocked,
-                    playPauseFocusRequester = remember { FocusRequester() },
-                    seekBarFocusRequester = remember { FocusRequester() },
-                    subtitlesButtonFocus = remember { FocusRequester() },
-                    nativeMedia3ButtonFocus = remember { FocusRequester() },
-                    bottomSourcesButtonFocus = remember { FocusRequester() },
-                    lockControlsButtonFocus = remember { FocusRequester() },
-                    onInteraction = {},
-                    onTogglePlayPause = { isPlaying = !isPlaying },
-                    onSeekBackward = { seekBackCount++ },
-                    onSeekForward = { seekFwdCount++ },
-                    onSeekToPosition = {},
-                    onOpenSubtitles = { openedMenu = PlayerTopRightMenu.SUBTITLES },
-                    onOpenNativeMedia3Controls = { nativeMedia3Opened++ },
-                    onOpenSources = { openedMenu = PlayerTopRightMenu.SOURCES },
-                    onToggleControlsLock = { controlsLocked = !controlsLocked }
-                )
+                androidx.compose.foundation.layout.Column {
+                    if (isMedia3) {
+                        PlayerCenterPlaybackControls(
+                            isPlaying = isPlaying,
+                            canFocusControls = openedMenu == PlayerTopRightMenu.NONE,
+                            playPauseFocusRequester = remember { FocusRequester() },
+                            onInteraction = {},
+                            onSeekBackward = { seekBackCount++ },
+                            onTogglePlayPause = { isPlaying = !isPlaying },
+                            onSeekForward = { seekFwdCount++ }
+                        )
+                    }
+                    PlayerBottomControlBar(
+                        isMedia3Active = isMedia3,
+                        isTrailerMode = false,
+                        activeSourceTitle = "Test Kaynak",
+                        currentPositionMs = 65_000L,
+                        durationMs = 600_000L,
+                        trackState = trackState.copy(isPlaying = isPlaying),
+                        activeMenu = openedMenu,
+                        seekBarFocusRequester = remember { FocusRequester() },
+                        subtitlesButtonFocus = remember { FocusRequester() },
+                        bottomSourcesButtonFocus = remember { FocusRequester() },
+                        onInteraction = {},
+                        onTogglePlayPause = { isPlaying = !isPlaying },
+                        onSeekBackward = { seekBackCount++ },
+                        onSeekForward = { seekFwdCount++ },
+                        onSeekToPosition = {},
+                        onOpenSubtitles = { openedMenu = PlayerTopRightMenu.SUBTITLES },
+                        onOpenSources = { openedMenu = PlayerTopRightMenu.SOURCES }
+                    )
+                }
             }
         }
 
-        // Timeline + unified single bottom row: -10 sn, Duraklat/Oynat, +10 sn, Altyazı, Ses / Parça, Kaynak, Sabitle
+        // Center playback controls + Timeline + ONLY Altyazı & Kaynak in bottom bar
+        composeRule.onNodeWithTag("player_center_controls").assertIsDisplayed()
         composeRule.onNodeWithTag("player_position_label").assertIsDisplayed()
         composeRule.onNodeWithTag("player_seek_bar").assertIsDisplayed()
         composeRule.onNodeWithTag("player_duration_label").assertIsDisplayed()
@@ -115,27 +121,25 @@ class PlayerControlsAndMenusRobolectricTest {
 
         composeRule.onNodeWithTag("player_subtitles_menu_button").assertIsDisplayed().performClick()
         assertEquals(PlayerTopRightMenu.SUBTITLES, openedMenu)
-        composeRule.onNodeWithTag("player_native_media3_button").assertIsDisplayed().performClick()
-        assertEquals(1, nativeMedia3Opened)
         composeRule.onNodeWithTag("player_bottom_sources_button").assertIsDisplayed().performClick()
         assertEquals(PlayerTopRightMenu.SOURCES, openedMenu)
-        composeRule.onNodeWithTag("player_lock_controls_button").assertIsDisplayed().performClick()
-        assertTrue(controlsLocked)
-        composeRule.onNodeWithText("Sabit").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_native_media3_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("player_lock_controls_button").assertDoesNotExist()
 
-        // WebView mode -> Media3 playback/subtitle/native-audio buttons hidden, Kaynak & Sabitle remain visible
+        // WebView mode -> Media3 center playback & Altyazı hidden, Kaynak remains visible
         composeRule.runOnIdle {
             isMedia3 = false
             openedMenu = PlayerTopRightMenu.NONE
         }
         composeRule.onNodeWithTag("player_webview_mode_label").assertIsDisplayed()
         composeRule.onNodeWithTag("player_bottom_sources_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("player_lock_controls_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_center_controls").assertDoesNotExist()
         composeRule.onNodeWithTag("player_seek_back_button").assertDoesNotExist()
         composeRule.onNodeWithTag("player_play_pause_button").assertDoesNotExist()
         composeRule.onNodeWithTag("player_seek_forward_button").assertDoesNotExist()
         composeRule.onNodeWithTag("player_subtitles_menu_button").assertDoesNotExist()
         composeRule.onNodeWithTag("player_native_media3_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("player_lock_controls_button").assertDoesNotExist()
     }
 
     @Test
@@ -377,7 +381,7 @@ class PlayerControlsAndMenusRobolectricTest {
     }
 
     @Test
-    fun `Sources menu lists resolved links with provider, quality, metadata language, candidates, and built-in sources`() {
+    fun `Sources menu lists resolved links with provider, quality, metadata language, dub info, candidates, and built-in sources`() {
         val activeLink = ResolvedCloudStreamLink(
             id = "l1",
             providerId = "P1",
@@ -387,6 +391,17 @@ class PlayerControlsAndMenusRobolectricTest {
             url = "https://cdn.example.com/1.m3u8",
             qualityLabel = "1080p",
             language = "TR Altyazılı",
+            streamTypeName = "HLS (M3U8)"
+        )
+        val dubbedLink = ResolvedCloudStreamLink(
+            id = "l2",
+            providerId = "P1",
+            providerName = "Provider One",
+            sourceName = "VidyTR Dublaj",
+            label = "1080p Dublaj",
+            url = "https://cdn.example.com/2.m3u8",
+            qualityLabel = "1080p",
+            language = "Türkçe",
             streamTypeName = "HLS (M3U8)"
         )
         val otherCandidate = ProviderSearchResult(
@@ -410,7 +425,7 @@ class PlayerControlsAndMenusRobolectricTest {
                     selectedSourceIndex = 0,
                     onSelectSource = { pickedBuiltin = it },
                     cloudStreamProviderName = "Provider One",
-                    cloudStreamLinks = listOf(activeLink),
+                    cloudStreamLinks = listOf(activeLink, dubbedLink),
                     selectedCloudStreamIndex = 0,
                     usingCloudStreamSource = true,
                     providerCandidates = listOf(otherCandidate),
@@ -433,15 +448,16 @@ class PlayerControlsAndMenusRobolectricTest {
 
         composeRule.onNodeWithTag("player_cs_link_0").assertIsDisplayed()
         composeRule.onNodeWithText("Provider One · HLS (M3U8) · TR Altyazılı", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("player_cs_link_1").assertIsDisplayed()
+        composeRule.onNodeWithText("Provider One · HLS (M3U8) · Türkçe · Dublaj", substring = true).assertIsDisplayed()
         composeRule.onNodeWithTag("player_cs_candidate_0").assertIsDisplayed().performClick()
         assertEquals(otherCandidate, pickedCandidate)
         assertEquals(-1, pickedBuiltin)
     }
 
     @Test
-    fun `Auto-hide timer waits 8 seconds, pauses when locked or playing paused or menu open, and hides when unlocked`() {
+    fun `Auto-hide timer waits 4 seconds, pauses when playback is paused or menu is open, and hides after closing menu`() {
         var controlsVisible by mutableStateOf(true)
-        var controlsLocked by mutableStateOf(false)
         var menuOpen by mutableStateOf(false)
         var isPlaying by mutableStateOf(false)
 
@@ -452,8 +468,7 @@ class PlayerControlsAndMenusRobolectricTest {
                 controlsVisible = controlsVisible,
                 activeMenuOpen = menuOpen,
                 hasError = false,
-                isPlaying = isPlaying,
-                controlsLocked = controlsLocked
+                isPlaying = isPlaying
             )
             androidx.compose.runtime.LaunchedEffect(shouldHide) {
                 if (shouldHide) {
@@ -471,52 +486,39 @@ class PlayerControlsAndMenusRobolectricTest {
                         durationMs = 100_000L,
                         trackState = PlayerTrackState(isPlaying = isPlaying),
                         activeMenu = if (menuOpen) PlayerTopRightMenu.SOURCES else PlayerTopRightMenu.NONE,
-                        controlsLocked = controlsLocked,
-                        playPauseFocusRequester = remember { FocusRequester() },
                         seekBarFocusRequester = remember { FocusRequester() },
                         subtitlesButtonFocus = remember { FocusRequester() },
-                        nativeMedia3ButtonFocus = remember { FocusRequester() },
                         bottomSourcesButtonFocus = remember { FocusRequester() },
-                        lockControlsButtonFocus = remember { FocusRequester() },
                         onInteraction = {},
                         onTogglePlayPause = { isPlaying = !isPlaying },
                         onSeekBackward = {},
                         onSeekForward = {},
                         onSeekToPosition = {},
                         onOpenSubtitles = {},
-                        onOpenNativeMedia3Controls = {},
-                        onOpenSources = {},
-                        onToggleControlsLock = { controlsLocked = !controlsLocked }
+                        onOpenSources = {}
                     )
                 }
             }
         }
 
-        // Paused -> remains visible past 8s
-        composeRule.waitForIdle()
-        composeRule.mainClock.advanceTimeBy(8_500L)
-        composeRule.onNodeWithTag("player_bottom_control_bar").assertIsDisplayed()
-
-        // Resumed with controlsLocked = true -> remains visible past 8s
-        isPlaying = true
-        controlsLocked = true
-        composeRule.waitForIdle()
-        composeRule.mainClock.advanceTimeBy(8_500L)
-        composeRule.onNodeWithTag("player_bottom_control_bar").assertIsDisplayed()
-
-        // Unlocked with menu open -> remains visible past 8s
-        controlsLocked = false
-        menuOpen = true
-        composeRule.waitForIdle()
-        composeRule.mainClock.advanceTimeBy(8_500L)
-        composeRule.onNodeWithTag("player_bottom_control_bar").assertIsDisplayed()
-
-        // Menu closes while playing & unlocked -> still visible at 4.5s, hides cleanly after 8s
-        menuOpen = false
+        // Paused -> remains visible past 4s
         composeRule.waitForIdle()
         composeRule.mainClock.advanceTimeBy(4_500L)
         composeRule.onNodeWithTag("player_bottom_control_bar").assertIsDisplayed()
-        composeRule.mainClock.advanceTimeBy(3_800L)
+
+        // Playing with menu open -> remains visible past 4s
+        isPlaying = true
+        menuOpen = true
+        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(4_500L)
+        composeRule.onNodeWithTag("player_bottom_control_bar").assertIsDisplayed()
+
+        // Menu closes while playing -> still visible at 2.5s, hides cleanly after 4s
+        menuOpen = false
+        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(2_500L)
+        composeRule.onNodeWithTag("player_bottom_control_bar").assertIsDisplayed()
+        composeRule.mainClock.advanceTimeBy(1_800L)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("player_bottom_control_bar").assertDoesNotExist()
         assertNull(

@@ -41,8 +41,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Movie
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -271,7 +269,6 @@ fun TvPlayerScreen(
     var reloadNonce by remember { mutableIntStateOf(0) }
     var forceWebViewFallback by remember(initialSessionId) { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
-    var controlsLocked by remember { mutableStateOf(false) }
     var isPageLoading by remember { mutableStateOf(true) }
     var isMedia3Buffering by remember { mutableStateOf(false) }
     var playerErrorMessage by remember { mutableStateOf<String?>(null) }
@@ -298,7 +295,6 @@ fun TvPlayerScreen(
     }
     var isDocumentPickerOpen by remember { mutableStateOf(false) }
     var isMedia3ControllerVisible by remember { mutableStateOf(false) }
-    var pendingShowNativeMedia3 by remember { mutableStateOf(false) }
     var resolvingCandidateKey by remember { mutableStateOf<String?>(null) }
     var candidateResolutionError by remember { mutableStateOf<String?>(null) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
@@ -525,9 +521,7 @@ fun TvPlayerScreen(
     val playPauseFocusRequester = remember { FocusRequester() }
     val seekBarFocusRequester = remember { FocusRequester() }
     val subtitlesButtonFocus = remember { FocusRequester() }
-    val nativeMedia3ButtonFocus = remember { FocusRequester() }
     val bottomSourcesButtonFocus = remember { FocusRequester() }
-    val lockControlsButtonFocus = remember { FocusRequester() }
     val errorRetryFocus = remember { FocusRequester() }
     val fullscreenContainer = remember { FrameLayout(context) }
     var activeCustomViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
@@ -1044,21 +1038,13 @@ fun TvPlayerScreen(
         controlsVisible = controlsVisible,
         activeMenuOpen = activeTopRightMenu != PlayerTopRightMenu.NONE || isDocumentPickerOpen || isMedia3ControllerVisible,
         hasError = activeErrorMessage != null,
-        isPlaying = isCurrentlyPlaying,
-        controlsLocked = controlsLocked
+        isPlaying = isCurrentlyPlaying
     )
 
     LaunchedEffect(isMedia3ControllerVisible) {
         if (isMedia3ControllerVisible) {
             controlsVisible = false
             activeTopRightMenu = PlayerTopRightMenu.NONE
-        }
-    }
-
-    LaunchedEffect(pendingShowNativeMedia3, controlsVisible, activeTopRightMenu) {
-        if (pendingShowNativeMedia3 && !controlsVisible && activeTopRightMenu == PlayerTopRightMenu.NONE) {
-            pendingShowNativeMedia3 = false
-            media3Controller?.showNativeController()
         }
     }
 
@@ -1295,34 +1281,34 @@ fun TvPlayerScreen(
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 lastInteractionTick = System.currentTimeMillis()
 
-                // Never steal D-pad / Enter / Back events from open submenus, document picker, or Media3 native controller/menus
-                if (activeTopRightMenu != PlayerTopRightMenu.NONE || isDocumentPickerOpen || isMedia3ControllerVisible) {
+                // Never steal D-pad / Enter / Back events from open submenus, document picker, error card, or Media3 native controller/menus
+                if (activeTopRightMenu != PlayerTopRightMenu.NONE ||
+                    isDocumentPickerOpen ||
+                    isMedia3ControllerVisible ||
+                    activeErrorMessage != null
+                ) {
                     return@onPreviewKeyEvent false
                 }
 
                 when (event.key) {
                     Key.Menu, Key.Info -> {
-                        if (activeErrorMessage == null) {
-                            controlsVisible = !controlsVisible
-                            true
-                        } else {
-                            false
-                        }
+                        controlsVisible = !controlsVisible
+                        true
                     }
-                    Key.DirectionUp -> {
-                        if (!controlsVisible && activeErrorMessage == null && isMedia3Active) {
+                    Key.DirectionUp,
+                    Key.DirectionDown -> {
+                        if (!controlsVisible && isMedia3Active) {
                             controlsVisible = true
                             true
                         } else {
                             false
                         }
                     }
-                    Key.DirectionDown,
                     Key.DirectionCenter,
                     Key.Enter,
                     Key.NumPadEnter -> {
-                        if (!controlsVisible && activeErrorMessage == null && isMedia3Active) {
-                            controlsVisible = true
+                        if (!controlsVisible && isMedia3Active) {
+                            media3Controller?.showNativeController()
                             true
                         } else {
                             false
@@ -1604,7 +1590,14 @@ fun TvPlayerScreen(
         } else if (isPageLoading || (isMedia3Active && isMedia3Buffering)) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.Center)
+                    .align(if (controlsVisible && isMedia3Active) Alignment.TopCenter else Alignment.Center)
+                    .then(
+                        if (controlsVisible && isMedia3Active) {
+                            Modifier.padding(top = TvOverscan.Vertical + 74.dp)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .background(KeyifTvColors.Background.copy(alpha = 0.85f), RoundedCornerShape(14.dp))
                     .padding(horizontal = 24.dp, vertical = 14.dp)
             ) {
@@ -1760,12 +1753,12 @@ fun TvPlayerScreen(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.focusRestorer(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (mediaType == MediaType.TV && !isTrailerMode) {
+                    if (mediaType == MediaType.TV && !isTrailerMode) {
+                        Row(
+                            modifier = Modifier.focusRestorer(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             val episodesOpen = activeTopRightMenu == PlayerTopRightMenu.EPISODES
                             KeyifTvOutlinedButton(
                                 onClick = {
@@ -1798,73 +1791,32 @@ fun TvPlayerScreen(
                                 )
                             }
                         }
-
-                        if (initialTrailerKey.isNotBlank()) {
-                            KeyifTvOutlinedButton(
-                                onClick = {
-                                    lastInteractionTick = System.currentTimeMillis()
-                                    activeTopRightMenu = PlayerTopRightMenu.NONE
-                                    trackState = PlayerTrackState()
-                                    isTrailerMode = !isTrailerMode
-                                },
-                                borderColor = KeyifTvColors.PrimaryAmber,
-                                focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                                modifier = Modifier.testTag("player_trailer_toggle_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Movie,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = if (isTrailerMode) "Tam Yapıma Geç" else "Fragman",
-                                    modifier = Modifier.padding(start = 6.dp)
-                                )
-                            }
-                        }
-
-                        if (!isTrailerMode) {
-                            KeyifTvOutlinedButton(
-                                onClick = {
-                                    lastInteractionTick = System.currentTimeMillis()
-                                    scope.launch {
-                                        if (mediaType == MediaType.TV && activeSeason > 0 && activeEpisode > 0) {
-                                            repository.markEpisodeCompleted(
-                                                mediaId = mediaId,
-                                                seasonNumber = activeSeason,
-                                                episodeNumber = activeEpisode,
-                                                completed = true
-                                            )
-                                        } else {
-                                            repository.saveWatchProgress(
-                                                mediaId = mediaId,
-                                                mediaType = mediaType,
-                                                positionMs = estimatedDurationMs,
-                                                durationMs = estimatedDurationMs
-                                            )
-                                        }
-                                    }
-                                },
-                                borderColor = KeyifTvColors.EmeraldWatched,
-                                focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                                modifier = Modifier.testTag("player_mark_completed_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.CheckCircle,
-                                    contentDescription = null,
-                                    tint = KeyifTvColors.EmeraldWatched,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = if (mediaType == MediaType.TV) "Bölümü Tamamla" else "İzlendi İşaretle",
-                                    modifier = Modifier.padding(start = 6.dp)
-                                )
-                            }
-                        }
                     }
                 }
 
-                // Bottom Timeline & Unified Linear Control Bar (Playback + Altyazı + Ses/Parça + Kaynak + Sabitle)
+                // Center Playback Controls (-10 sn / Oynat-Duraklat / +10 sn) for Media3
+                if (isMedia3Active && activeErrorMessage == null) {
+                    PlayerCenterPlaybackControls(
+                        isPlaying = trackState.isPlaying,
+                        canFocusControls = activeTopRightMenu == PlayerTopRightMenu.NONE,
+                        playPauseFocusRequester = playPauseFocusRequester,
+                        onInteraction = {
+                            lastInteractionTick = System.currentTimeMillis()
+                        },
+                        onSeekBackward = {
+                            media3Controller?.seekBy(-10_000L)
+                        },
+                        onTogglePlayPause = {
+                            media3Controller?.togglePlayPause()
+                        },
+                        onSeekForward = {
+                            media3Controller?.seekBy(10_000L)
+                        },
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+
+                // Bottom Timeline & Simplified 2-Menu Control Bar (ONLY Altyazı and Kaynak)
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -1892,13 +1844,9 @@ fun TvPlayerScreen(
                         durationMs = liveBarDurMs,
                         trackState = trackState,
                         activeMenu = activeTopRightMenu,
-                        controlsLocked = controlsLocked,
-                        playPauseFocusRequester = playPauseFocusRequester,
                         seekBarFocusRequester = seekBarFocusRequester,
                         subtitlesButtonFocus = subtitlesButtonFocus,
-                        nativeMedia3ButtonFocus = nativeMedia3ButtonFocus,
                         bottomSourcesButtonFocus = bottomSourcesButtonFocus,
-                        lockControlsButtonFocus = lockControlsButtonFocus,
                         onInteraction = {
                             lastInteractionTick = System.currentTimeMillis()
                         },
@@ -1922,12 +1870,6 @@ fun TvPlayerScreen(
                                 PlayerTopRightMenu.SUBTITLES
                             }
                         },
-                        onOpenNativeMedia3Controls = {
-                            lastInteractionTick = System.currentTimeMillis()
-                            activeTopRightMenu = PlayerTopRightMenu.NONE
-                            controlsVisible = false
-                            pendingShowNativeMedia3 = true
-                        },
                         onOpenSources = {
                             lastOpenedMenuOrigin = bottomSourcesButtonFocus
                             activeTopRightMenu = if (activeTopRightMenu == PlayerTopRightMenu.SOURCES) {
@@ -1935,9 +1877,6 @@ fun TvPlayerScreen(
                             } else {
                                 PlayerTopRightMenu.SOURCES
                             }
-                        },
-                        onToggleControlsLock = {
-                            controlsLocked = !controlsLocked
                         }
                     )
                 }

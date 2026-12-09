@@ -22,10 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Forward10
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
@@ -67,6 +64,96 @@ import com.keyif.tv.ui.theme.KeyifTvColors
 import java.util.Locale
 
 @Composable
+fun PlayerCenterPlaybackControls(
+    isPlaying: Boolean,
+    canFocusControls: Boolean,
+    playPauseFocusRequester: FocusRequester,
+    onInteraction: () -> Unit,
+    onSeekBackward: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSeekForward: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .background(KeyifTvColors.Background.copy(alpha = 0.72f), RoundedCornerShape(999.dp))
+            .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(999.dp))
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .focusProperties { canFocus = canFocusControls }
+            .focusGroup()
+            .focusRestorer()
+            .testTag("player_center_controls"),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        KeyifTvOutlinedButton(
+            onClick = {
+                onInteraction()
+                onSeekBackward()
+            },
+            borderColor = KeyifTvColors.HairlineBorder,
+            focusedBorderColor = KeyifTvColors.PrimaryAmber,
+            shape = CircleShape,
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+            modifier = Modifier.testTag("player_seek_back_button")
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Replay10,
+                contentDescription = "10 saniye geri",
+                modifier = Modifier.size(22.dp)
+            )
+            Text("-10 sn", modifier = Modifier.padding(start = 6.dp), maxLines = 1)
+        }
+
+        KeyifTvButton(
+            onClick = {
+                onInteraction()
+                onTogglePlayPause()
+            },
+            containerColor = KeyifTvColors.PrimaryAmber,
+            contentColor = Color(0xFF0B0E14),
+            focusedContainerColor = Color(0xFFFBBF24),
+            focusedContentColor = Color(0xFF0B0E14),
+            shape = CircleShape,
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
+            modifier = Modifier
+                .focusRequester(playPauseFocusRequester)
+                .testTag("player_play_pause_button")
+        ) {
+            Icon(
+                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                contentDescription = if (isPlaying) "Duraklat" else "Oynat",
+                modifier = Modifier.size(24.dp)
+            )
+            Text(
+                text = if (isPlaying) "Duraklat" else "Oynat",
+                modifier = Modifier.padding(start = 8.dp),
+                maxLines = 1
+            )
+        }
+
+        KeyifTvOutlinedButton(
+            onClick = {
+                onInteraction()
+                onSeekForward()
+            },
+            borderColor = KeyifTvColors.HairlineBorder,
+            focusedBorderColor = KeyifTvColors.PrimaryAmber,
+            shape = CircleShape,
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+            modifier = Modifier.testTag("player_seek_forward_button")
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Forward10,
+                contentDescription = "10 saniye ileri",
+                modifier = Modifier.size(22.dp)
+            )
+            Text("+10 sn", modifier = Modifier.padding(start = 6.dp), maxLines = 1)
+        }
+    }
+}
+
+@Composable
 fun PlayerBottomControlBar(
     isMedia3Active: Boolean,
     isTrailerMode: Boolean,
@@ -75,22 +162,16 @@ fun PlayerBottomControlBar(
     durationMs: Long,
     trackState: PlayerTrackState,
     activeMenu: PlayerTopRightMenu,
-    controlsLocked: Boolean = false,
-    playPauseFocusRequester: FocusRequester = remember { FocusRequester() },
     seekBarFocusRequester: FocusRequester = remember { FocusRequester() },
     subtitlesButtonFocus: FocusRequester,
-    nativeMedia3ButtonFocus: FocusRequester = remember { FocusRequester() },
     bottomSourcesButtonFocus: FocusRequester,
-    lockControlsButtonFocus: FocusRequester = remember { FocusRequester() },
     onInteraction: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekBackward: () -> Unit,
     onSeekForward: () -> Unit,
     onSeekToPosition: (Long) -> Unit = {},
     onOpenSubtitles: () -> Unit,
-    onOpenNativeMedia3Controls: () -> Unit = {},
     onOpenSources: () -> Unit,
-    onToggleControlsLock: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val canFocusControls = activeMenu == PlayerTopRightMenu.NONE
@@ -105,7 +186,7 @@ fun PlayerBottomControlBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(KeyifTvColors.Background.copy(alpha = 0.82f), RoundedCornerShape(16.dp))
+            .background(KeyifTvColors.Background.copy(alpha = 0.84f), RoundedCornerShape(16.dp))
             .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(16.dp))
             .padding(horizontal = 16.dp, vertical = 12.dp)
             .focusProperties { canFocus = canFocusControls }
@@ -114,8 +195,8 @@ fun PlayerBottomControlBar(
             .testTag("player_bottom_control_bar"),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Active track summary, lock status & error row
-        if (isMedia3Active || controlsLocked) {
+        // Active track summary & subtitle error row for Media3 streams
+        if (isMedia3Active) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -124,31 +205,24 @@ fun PlayerBottomControlBar(
                 val selectedAudio = trackState.selectedAudioTrack
                 val selectedSub = trackState.selectedSubtitleTrack
                 val statusParts = buildList {
-                    if (isMedia3Active) {
-                        when {
-                            selectedAudio != null -> add("Ses: ${selectedAudio.displayName}")
-                            !trackState.hasAudioTracks -> add("Ses: Parça bilgisi yok")
-                        }
-                        when {
-                            trackState.subtitleLoadingUrl != null -> add("Altyazı: İndiriliyor...")
-                            trackState.subtitlesDisabled -> add("Altyazı: Kapalı")
-                            selectedSub != null -> add("Altyazı: ${selectedSub.displayName}")
-                            trackState.subtitleTracks.isEmpty() -> add("Altyazı yok")
-                        }
-                        if (trackState.subtitleOffsetMs != 0L) {
-                            add("Senk: ${PlayerAutoHidePolicy.formatOffsetMs(trackState.subtitleOffsetMs)}")
-                        }
-                    } else {
-                        add(if (isTrailerMode) "Web Fragman Oynatıcı" else "Web Oynatıcı · $activeSourceTitle")
+                    when {
+                        selectedAudio != null -> add("Ses: ${selectedAudio.displayName}")
+                        !trackState.hasAudioTracks -> add("Ses: Parça bilgisi yok")
                     }
-                    if (controlsLocked) {
-                        add("Kontroller sabitlendi")
+                    when {
+                        trackState.subtitleLoadingUrl != null -> add("Altyazı: İndiriliyor...")
+                        trackState.subtitlesDisabled -> add("Altyazı: Kapalı")
+                        selectedSub != null -> add("Altyazı: ${selectedSub.displayName}")
+                        trackState.subtitleTracks.isEmpty() -> add("Altyazı yok")
+                    }
+                    if (trackState.subtitleOffsetMs != 0L) {
+                        add("Senk: ${PlayerAutoHidePolicy.formatOffsetMs(trackState.subtitleOffsetMs)}")
                     }
                 }
                 Text(
                     text = statusParts.joinToString("  ·  ").ifBlank { activeSourceTitle },
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (controlsLocked) KeyifTvColors.PrimaryAmber else KeyifTvColors.TextSecondary,
+                    color = KeyifTvColors.TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -277,7 +351,7 @@ fun PlayerBottomControlBar(
             )
         }
 
-        // Single linear horizontal row: Playback controls (left) + Menus & Lock (right)
+        // Bottom Menu Row: ONLY Altyazı and Kaynak menus on KeyifTV's control bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -285,93 +359,24 @@ fun PlayerBottomControlBar(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (isMedia3Active) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    KeyifTvOutlinedButton(
-                        onClick = {
-                            onInteraction()
-                            onSeekBackward()
-                        },
-                        borderColor = KeyifTvColors.HairlineBorder,
-                        focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        modifier = Modifier.testTag("player_seek_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Replay10,
-                            contentDescription = "10 saniye geri",
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text("-10 sn", modifier = Modifier.padding(start = 5.dp), maxLines = 1)
-                    }
-
-                    KeyifTvButton(
-                        onClick = {
-                            onInteraction()
-                            onTogglePlayPause()
-                        },
-                        containerColor = KeyifTvColors.PrimaryAmber,
-                        contentColor = Color(0xFF0B0E14),
-                        focusedContainerColor = Color(0xFFFBBF24),
-                        focusedContentColor = Color(0xFF0B0E14),
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .focusRequester(playPauseFocusRequester)
-                            .testTag("player_play_pause_button")
-                    ) {
-                        Icon(
-                            imageVector = if (trackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = if (trackState.isPlaying) "Duraklat" else "Oynat",
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = if (trackState.isPlaying) "Duraklat" else "Oynat",
-                            modifier = Modifier.padding(start = 6.dp),
-                            maxLines = 1
-                        )
-                    }
-
-                    KeyifTvOutlinedButton(
-                        onClick = {
-                            onInteraction()
-                            onSeekForward()
-                        },
-                        borderColor = KeyifTvColors.HairlineBorder,
-                        focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        modifier = Modifier.testTag("player_seek_forward_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Forward10,
-                            contentDescription = "10 saniye ileri",
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text("+10 sn", modifier = Modifier.padding(start = 5.dp), maxLines = 1)
-                    }
-                }
-            } else {
-                Text(
-                    text = if (isTrailerMode) {
-                        "Web Fragman Oynatıcı"
-                    } else {
-                        "Web Oynatıcı · $activeSourceTitle"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = KeyifTvColors.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .padding(end = 12.dp)
-                        .testTag("player_webview_mode_label")
-                )
-            }
+            Text(
+                text = when {
+                    isMedia3Active -> "OK: Media3 Ses ve Kalite  ·  Sol/Sağ: 10 sn"
+                    isTrailerMode -> "Web Fragman Oynatıcı"
+                    else -> "Web Oynatıcı · $activeSourceTitle"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = KeyifTvColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(end = 12.dp)
+                    .testTag(if (isMedia3Active) "player_media3_hint_label" else "player_webview_mode_label")
+            )
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (isMedia3Active) {
@@ -389,7 +394,7 @@ fun PlayerBottomControlBar(
                             KeyifTvColors.HairlineBorder
                         },
                         focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                         modifier = Modifier
                             .focusRequester(subtitlesButtonFocus)
                             .testTag("player_subtitles_menu_button")
@@ -401,27 +406,6 @@ fun PlayerBottomControlBar(
                             modifier = Modifier.size(18.dp)
                         )
                         Text("Altyazı", modifier = Modifier.padding(start = 6.dp), maxLines = 1)
-                    }
-
-                    KeyifTvOutlinedButton(
-                        onClick = {
-                            onInteraction()
-                            onOpenNativeMedia3Controls()
-                        },
-                        borderColor = KeyifTvColors.HairlineBorder,
-                        focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .focusRequester(nativeMedia3ButtonFocus)
-                            .testTag("player_native_media3_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Audiotrack,
-                            contentDescription = "Media3 Ses ve Parça Menüsü",
-                            tint = KeyifTvColors.PrimaryAmber,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text("Ses / Parça", modifier = Modifier.padding(start = 6.dp), maxLines = 1)
                     }
                 }
 
@@ -436,7 +420,7 @@ fun PlayerBottomControlBar(
                         contentColor = if (sourcesOpen) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
                         borderColor = KeyifTvColors.PrimaryAmber,
                         focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                         modifier = Modifier
                             .focusRequester(bottomSourcesButtonFocus)
                             .testTag("player_bottom_sources_button")
@@ -449,33 +433,6 @@ fun PlayerBottomControlBar(
                         )
                         Text("Kaynak", modifier = Modifier.padding(start = 6.dp), maxLines = 1)
                     }
-                }
-
-                KeyifTvOutlinedButton(
-                    onClick = {
-                        onInteraction()
-                        onToggleControlsLock()
-                    },
-                    containerColor = if (controlsLocked) KeyifTvColors.PrimaryAmber else Color.Transparent,
-                    contentColor = if (controlsLocked) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
-                    borderColor = if (controlsLocked) KeyifTvColors.PrimaryAmber else KeyifTvColors.HairlineBorder,
-                    focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                    modifier = Modifier
-                        .focusRequester(lockControlsButtonFocus)
-                        .testTag("player_lock_controls_button")
-                ) {
-                    Icon(
-                        imageVector = if (controlsLocked) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                        contentDescription = if (controlsLocked) "Kontrol kilidini aç" else "Kontrolleri ekrana sabitle",
-                        tint = if (controlsLocked) Color(0xFF0B0E14) else KeyifTvColors.PrimaryAmber,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = if (controlsLocked) "Sabit" else "Sabitle",
-                        modifier = Modifier.padding(start = 6.dp),
-                        maxLines = 1
-                    )
                 }
             }
         }
