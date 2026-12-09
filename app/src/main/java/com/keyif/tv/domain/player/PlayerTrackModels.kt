@@ -10,7 +10,74 @@ import java.util.Locale
 
 enum class SubtitleSourceType(val badgeLabel: String) {
     EXTERNAL_CLOUDSTREAM("Harici · CloudStream"),
-    EMBEDDED_STREAM("Gömülü · Akış")
+    EMBEDDED_STREAM("Gömülü · Akış"),
+    LOCAL_FILE("Yerel Dosya")
+}
+
+enum class SubtitleTextSizePreset(val label: String, val fractionalSize: Float) {
+    SMALL("Küçük", 0.042f),
+    NORMAL("Normal", 0.0533f),
+    LARGE("Büyük", 0.068f),
+    EXTRA_LARGE("Çok Büyük", 0.084f);
+
+    companion object {
+        fun fromName(name: String?): SubtitleTextSizePreset =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: NORMAL
+    }
+}
+
+enum class SubtitleStylePreset(
+    val label: String,
+    val foregroundArgb: Int,
+    val edgeType: Int,
+    val edgeColorArgb: Int
+) {
+    WHITE_OUTLINE("Beyaz (Varsayılan)", 0xFFFFFFFF.toInt(), 1, 0xFF000000.toInt()),
+    YELLOW_CLASSIC("Sarı (Klasik)", 0xFFFACC15.toInt(), 1, 0xFF000000.toInt()),
+    AMBER_HIGH_CONTRAST("Amber (Kontrast)", 0xFFF59E0B.toInt(), 2, 0xFF000000.toInt());
+
+    companion object {
+        fun fromName(name: String?): SubtitleStylePreset =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: WHITE_OUTLINE
+    }
+}
+
+enum class SubtitleBackgroundOpacity(val label: String, val alphaFraction: Float) {
+    TRANSPARENT("Şeffaf (%0)", 0f),
+    SOFT("Yumuşak (%35)", 0.35f),
+    MEDIUM("Orta (%65)", 0.65f),
+    SOLID("Tam (%90)", 0.90f);
+
+    companion object {
+        fun fromName(name: String?): SubtitleBackgroundOpacity =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: SOFT
+    }
+}
+
+data class SubtitleAppearanceSettings(
+    val textSize: SubtitleTextSizePreset = SubtitleTextSizePreset.NORMAL,
+    val stylePreset: SubtitleStylePreset = SubtitleStylePreset.WHITE_OUTLINE,
+    val backgroundOpacity: SubtitleBackgroundOpacity = SubtitleBackgroundOpacity.SOFT
+)
+
+data class SubtitleSearchResult(
+    val id: String,
+    val languageCode: String,
+    val languageLabel: String,
+    val title: String,
+    val downloadUrl: String,
+    val providerLabel: String,
+    val formatHint: String = ""
+)
+
+sealed interface SubtitleSearchUiState {
+    data object Idle : SubtitleSearchUiState
+    data object Loading : SubtitleSearchUiState
+    data class Results(
+        val items: List<SubtitleSearchResult>,
+        val querySummary: String
+    ) : SubtitleSearchUiState
+    data class Error(val message: String) : SubtitleSearchUiState
 }
 
 data class PlayerAudioTrack(
@@ -22,10 +89,13 @@ data class PlayerAudioTrack(
     val channelLayoutLabel: String,
     val codecLabel: String,
     val isSupported: Boolean,
-    val isSelected: Boolean
+    val isSelected: Boolean,
+    val roleLabel: String = "",
+    val hasLanguageMetadata: Boolean = languageCode.isNotBlank(),
+    val isDefaultFlag: Boolean = false
 ) {
     val detailSummary: String
-        get() = listOf(channelLayoutLabel, codecLabel)
+        get() = listOf(roleLabel, channelLayoutLabel, codecLabel)
             .filter { it.isNotBlank() }
             .joinToString(" · ")
 }
@@ -41,7 +111,18 @@ data class PlayerSubtitleTrack(
     val isSupported: Boolean,
     val unsupportedReason: String? = null,
     val isSelected: Boolean = false,
-    val externalUrl: String? = null
+    val externalUrl: String? = null,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val canRetryOnError: Boolean = false,
+    val formatPendingVerification: Boolean = false
+)
+
+data class SeparateDubLinkInfo(
+    val linkIndex: Int,
+    val label: String,
+    val language: String,
+    val qualityLabel: String
 )
 
 data class PlayerTrackState(
@@ -50,10 +131,17 @@ data class PlayerTrackState(
     val subtitlesDisabled: Boolean = false,
     val activeSubtitleError: String? = null,
     val isPlaying: Boolean = true,
-    val subtitleOffsetMs: Long = 0L
+    val subtitleOffsetMs: Long = 0L,
+    val isAutoAudioSelected: Boolean = true,
+    val separateDubLinks: List<SeparateDubLinkInfo> = emptyList(),
+    val subtitleLoadingUrl: String? = null,
+    val videoQualityLabel: String = ""
 ) {
     val hasMultipleAudioTracks: Boolean
         get() = audioTracks.size > 1
+
+    val hasAudioTracks: Boolean
+        get() = audioTracks.isNotEmpty()
 
     val hasSupportedSubtitles: Boolean
         get() = subtitleTracks.any { it.isSupported }
@@ -66,15 +154,16 @@ data class PlayerTrackState(
 }
 
 object PlayerAutoHidePolicy {
-    const val AUTO_HIDE_DELAY_MS = 4_000L
+    const val AUTO_HIDE_DELAY_MS = 8_000L
     const val SUBTITLE_SYNC_STEP_MS = 250L
 
     fun shouldScheduleAutoHide(
         controlsVisible: Boolean,
         activeMenuOpen: Boolean,
         hasError: Boolean,
-        isPlaying: Boolean
-    ): Boolean = controlsVisible && !activeMenuOpen && !hasError && isPlaying
+        isPlaying: Boolean,
+        controlsLocked: Boolean = false
+    ): Boolean = controlsVisible && !controlsLocked && !activeMenuOpen && !hasError && isPlaying
 
     fun formatOffsetMs(offsetMs: Long): String = when {
         offsetMs > 0L -> "+$offsetMs ms"
@@ -259,7 +348,7 @@ object Media3TrackInspector {
         val mime = format.sampleMimeType.orEmpty().lowercase(Locale.ROOT)
         val codecs = format.codecs.orEmpty().lowercase(Locale.ROOT)
         return when {
-            mime == MimeTypes.AUDIO_E_AC3_JOC || codecs.contains("ec-3") && codecs.contains("joc") -> "E-AC-3 Atmos"
+            mime == MimeTypes.AUDIO_E_AC3_JOC || (codecs.contains("ec-3") && codecs.contains("joc")) -> "E-AC-3 Atmos"
             mime == MimeTypes.AUDIO_E_AC3 || codecs.startsWith("ec-3") -> "E-AC-3"
             mime == MimeTypes.AUDIO_AC3 || codecs.startsWith("ac-3") -> "AC-3"
             mime == MimeTypes.AUDIO_AC4 || codecs.startsWith("ac-4") -> "AC-4"
@@ -272,6 +361,27 @@ object Media3TrackInspector {
             mime == MimeTypes.AUDIO_MPEG -> "MP3"
             else -> ""
         }
+    }
+
+    fun formatRoleFlags(roleFlags: Int): String = when {
+        roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0 -> "Sesli Betimleme"
+        roleFlags and C.ROLE_FLAG_COMMENTARY != 0 -> "Yorum"
+        roleFlags and C.ROLE_FLAG_DUB != 0 -> "Dublaj"
+        roleFlags and C.ROLE_FLAG_ALTERNATE != 0 -> "Alternatif"
+        else -> ""
+    }
+
+    private fun resolveFormatLabel(format: Format): String {
+        val direct = format.label?.trim().orEmpty()
+        if (direct.isNotBlank() && direct.lowercase(Locale.ROOT) !in UNKNOWN_LANG_TOKENS) {
+            return direct
+        }
+        val fromLabels = format.labels
+            .firstOrNull { it.value.isNotBlank() && it.value.trim().lowercase(Locale.ROOT) !in UNKNOWN_LANG_TOKENS }
+            ?.value
+            ?.trim()
+            .orEmpty()
+        return fromLabels
     }
 
     fun formatSubtitleDisplayName(rawLabel: String?, rawLanguage: String?): String {
@@ -296,20 +406,35 @@ object Media3TrackInspector {
         subtitleErrorsByUrl: Map<String, String>,
         subtitleDecodeError: String?,
         isPlaying: Boolean,
-        subtitleOffsetMs: Long
+        subtitleOffsetMs: Long,
+        hasAudioOverride: Boolean = false,
+        subtitleLoadingUrl: String? = null,
+        retryableErrorUrls: Set<String> = emptySet(),
+        separateDubLinks: List<SeparateDubLinkInfo> = emptyList()
     ): PlayerTrackState {
         val rawAudioTracks = mutableListOf<PlayerAudioTrack>()
         val subtitleTracks = mutableListOf<PlayerSubtitleTrack>()
-        val matchedSupportedExternalUrls = mutableSetOf<String>()
+        val matchedExternalUrls = mutableSetOf<String>()
+        var detectedVideoHeight = 0
 
         tracks.groups.forEachIndexed { groupIdx, group ->
             when (group.type) {
+                C.TRACK_TYPE_VIDEO -> {
+                    for (trackIdx in 0 until group.length) {
+                        if (group.isTrackSelected(trackIdx)) {
+                            val fmt = group.getTrackFormat(trackIdx)
+                            if (fmt.height > detectedVideoHeight) {
+                                detectedVideoHeight = fmt.height
+                            }
+                        }
+                    }
+                }
                 C.TRACK_TYPE_AUDIO -> {
                     for (trackIdx in 0 until group.length) {
                         val format = group.getTrackFormat(trackIdx)
                         val langCode = normalizeLanguageCode(format.language)
+                        val rawLabel = resolveFormatLabel(format)
                         val baseLang = formatLanguageName(langCode, fallbackUnknown = "Bilinmeyen Dil")
-                        val rawLabel = format.label?.trim().orEmpty()
                         val displayName = if (
                             rawLabel.isNotBlank() &&
                             !rawLabel.equals(baseLang, ignoreCase = true) &&
@@ -320,8 +445,10 @@ object Media3TrackInspector {
                         } else {
                             baseLang
                         }
+                        val stableId = format.id?.takeIf { it.isNotBlank() }?.let { "aud_${groupIdx}_${trackIdx}_$it" }
+                            ?: "aud_${groupIdx}_${trackIdx}"
                         rawAudioTracks += PlayerAudioTrack(
-                            id = "aud_${groupIdx}_${trackIdx}",
+                            id = stableId,
                             groupIndex = groupIdx,
                             trackIndex = trackIdx,
                             languageCode = langCode,
@@ -329,7 +456,10 @@ object Media3TrackInspector {
                             channelLayoutLabel = formatChannelLayout(format.channelCount),
                             codecLabel = formatAudioCodec(format),
                             isSupported = group.isTrackSupported(trackIdx),
-                            isSelected = group.isTrackSelected(trackIdx)
+                            isSelected = group.isTrackSelected(trackIdx),
+                            roleLabel = formatRoleFlags(format.roleFlags),
+                            hasLanguageMetadata = langCode.isNotBlank() || rawLabel.isNotBlank(),
+                            isDefaultFlag = (format.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0
                         )
                     }
                 }
@@ -339,37 +469,51 @@ object Media3TrackInspector {
                         val format = group.getTrackFormat(trackIdx)
                         val extMatch = EXTERNAL_ID_REGEX.find(format.id.orEmpty())
                         val extIdx = extMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
-                        val extTrack = extIdx?.let { supportedExternalSubtitles.getOrNull(it) }
+                        val extTrack = extIdx?.let {
+                            allExternalSubtitles.getOrNull(it) ?: supportedExternalSubtitles.getOrNull(it)
+                        }
                         if (extTrack != null) {
-                            matchedSupportedExternalUrls += extTrack.url
+                            matchedExternalUrls += extTrack.url
                             val loadError = subtitleErrorsByUrl[extTrack.url]
+                            val canRetry = extTrack.url in retryableErrorUrls
                             val groupSupported = group.isTrackSupported(trackIdx)
                             val trackSupported = extTrack.isSupported && loadError == null && groupSupported
                             val reason = loadError
                                 ?: extTrack.unsupportedReason
                                 ?: if (!groupSupported) "Oynatıcı bu harici altyazıyı desteklemiyor" else null
+                            val resolvedSourceType = if (extTrack.url.startsWith("local-file://")) {
+                                SubtitleSourceType.LOCAL_FILE
+                            } else {
+                                SubtitleSourceType.EXTERNAL_CLOUDSTREAM
+                            }
                             subtitleTracks += PlayerSubtitleTrack(
                                 id = "sub_ext_${groupIdx}_${trackIdx}",
                                 groupIndex = groupIdx,
                                 trackIndex = trackIdx,
                                 languageCode = normalizeLanguageCode(extTrack.language.ifBlank { format.language }),
                                 displayName = formatSubtitleDisplayName(extTrack.label, extTrack.language),
-                                sourceType = SubtitleSourceType.EXTERNAL_CLOUDSTREAM,
-                                mimeType = extTrack.mimeType,
+                                sourceType = resolvedSourceType,
+                                mimeType = format.sampleMimeType?.takeIf {
+                                    it.isNotBlank() && it != MimeTypes.APPLICATION_MEDIA3_CUES
+                                } ?: extTrack.mimeType,
                                 isSupported = trackSupported,
                                 unsupportedReason = reason,
                                 isSelected = !subtitlesDisabledByUser && trackSupported && group.isTrackSelected(trackIdx),
-                                externalUrl = extTrack.url
+                                externalUrl = extTrack.url,
+                                isLoading = subtitleLoadingUrl == extTrack.url,
+                                errorMessage = loadError,
+                                canRetryOnError = canRetry
                             )
                         } else {
                             val langCode = normalizeLanguageCode(format.language)
                             val groupSupported = group.isTrackSupported(trackIdx)
+                            val formatLabel = resolveFormatLabel(format)
                             subtitleTracks += PlayerSubtitleTrack(
                                 id = "sub_emb_${groupIdx}_${trackIdx}",
                                 groupIndex = groupIdx,
                                 trackIndex = trackIdx,
                                 languageCode = langCode,
-                                displayName = formatSubtitleDisplayName(format.label, langCode),
+                                displayName = formatSubtitleDisplayName(formatLabel, langCode),
                                 sourceType = SubtitleSourceType.EMBEDDED_STREAM,
                                 mimeType = format.sampleMimeType.orEmpty().ifBlank { MimeTypes.TEXT_UNKNOWN },
                                 isSupported = groupSupported,
@@ -396,29 +540,50 @@ object Media3TrackInspector {
             }
         }
 
-        // Include any unsupported external CloudStream subtitles (and any supported ones that failed before track creation)
+        // Include external CloudStream subtitles that are pending on-demand load, unsupported, or errored
         allExternalSubtitles.forEachIndexed { idx, sub ->
-            if (sub.url in matchedSupportedExternalUrls) return@forEachIndexed
+            if (sub.url in matchedExternalUrls) return@forEachIndexed
             val loadError = subtitleErrorsByUrl[sub.url]
-            if (!sub.isSupported || loadError != null) {
-                subtitleTracks += PlayerSubtitleTrack(
-                    id = "sub_ext_unavail_$idx",
-                    groupIndex = -1,
-                    trackIndex = -1,
-                    languageCode = normalizeLanguageCode(sub.language),
-                    displayName = formatSubtitleDisplayName(sub.label, sub.language),
-                    sourceType = SubtitleSourceType.EXTERNAL_CLOUDSTREAM,
-                    mimeType = sub.mimeType,
-                    isSupported = false,
-                    unsupportedReason = loadError ?: sub.unsupportedReason ?: "Desteklenmeyen altyazı formatı",
-                    isSelected = false,
-                    externalUrl = sub.url
-                )
+            val canRetry = sub.url in retryableErrorUrls
+            val isSelectable = sub.isSupported && (loadError == null || canRetry)
+            val reason = loadError ?: sub.unsupportedReason
+            val resolvedSourceType = if (sub.url.startsWith("local-file://")) {
+                SubtitleSourceType.LOCAL_FILE
+            } else {
+                SubtitleSourceType.EXTERNAL_CLOUDSTREAM
             }
+            subtitleTracks += PlayerSubtitleTrack(
+                id = "sub_ext_ext_$idx",
+                groupIndex = -1,
+                trackIndex = -1,
+                languageCode = normalizeLanguageCode(sub.language),
+                displayName = formatSubtitleDisplayName(sub.label, sub.language),
+                sourceType = resolvedSourceType,
+                mimeType = sub.mimeType,
+                isSupported = isSelectable,
+                unsupportedReason = reason,
+                isSelected = false,
+                externalUrl = sub.url,
+                isLoading = subtitleLoadingUrl == sub.url,
+                errorMessage = loadError,
+                canRetryOnError = canRetry,
+                formatPendingVerification = !sub.formatFromUrlKnown && sub.isSupported && loadError == null
+            )
         }
 
         val activeErr = subtitleDecodeError
             ?: subtitleTracks.firstOrNull { it.isSelected && !it.isSupported }?.unsupportedReason
+
+        val videoQualityLabel = when {
+            detectedVideoHeight >= 2160 -> "4K (2160p)"
+            detectedVideoHeight >= 1440 -> "1440p"
+            detectedVideoHeight >= 1080 -> "1080p"
+            detectedVideoHeight >= 720 -> "720p"
+            detectedVideoHeight >= 480 -> "480p"
+            detectedVideoHeight >= 360 -> "360p"
+            detectedVideoHeight > 0 -> "${detectedVideoHeight}p"
+            else -> ""
+        }
 
         return PlayerTrackState(
             audioTracks = audioTracks,
@@ -426,7 +591,11 @@ object Media3TrackInspector {
             subtitlesDisabled = subtitlesDisabledByUser,
             activeSubtitleError = activeErr,
             isPlaying = isPlaying,
-            subtitleOffsetMs = subtitleOffsetMs
+            subtitleOffsetMs = subtitleOffsetMs,
+            isAutoAudioSelected = !hasAudioOverride,
+            separateDubLinks = separateDubLinks,
+            subtitleLoadingUrl = subtitleLoadingUrl,
+            videoQualityLabel = videoQualityLabel
         )
     }
 }

@@ -3,17 +3,284 @@ package com.keyif.tv.ui.player
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color as AndroidColor
+import android.net.Uri
+import android.os.Build
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
+import android.webkit.ServiceWorkerClient
+import android.webkit.ServiceWorkerController
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import androidx.webkit.WebViewRenderProcess
+import androidx.webkit.WebViewRenderProcessClient
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+
+object WebViewResourceGuard {
+
+    private val BLOCKED_AD_AND_TRACKER_HOSTS = setOf(
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "adservice.google.com",
+        "googletagmanager.com",
+        "google-analytics.com",
+        "analytics.google.com",
+        "imasdk.googleapis.com",
+        "popads.net",
+        "popcash.net",
+        "propellerads.com",
+        "propellerclick.com",
+        "adsterra.com",
+        "effectivegatecpm.com",
+        "highperformanceformat.com",
+        "topcreativeformat.com",
+        "profitabledisplaynetwork.com",
+        "hilltopads.net",
+        "onclicka.com",
+        "onclickalgo.com",
+        "exoclick.com",
+        "realsrv.com",
+        "realsrv.net",
+        "exosrv.com",
+        "exosrv.net",
+        "tsyndicate.com",
+        "tsyndicate.net",
+        "juicyads.com",
+        "trafficjunky.net",
+        "trafficstars.com",
+        "admaven.com",
+        "a-ads.com",
+        "monetag.com",
+        "acscdn.com",
+        "dtscout.com",
+        "histats.com",
+        "statcounter.com",
+        "mc.yandex.ru",
+        "mc.yandex.com",
+        "connect.facebook.net",
+        "facebook.net",
+        "scorecardresearch.com",
+        "quantserve.com",
+        "taboola.com",
+        "outbrain.com",
+        "criteo.com",
+        "criteo.net",
+        "rubiconproject.com",
+        "pubmatic.com",
+        "openx.net",
+        "adnxs.com",
+        "casalemedia.com",
+        "bidswitch.net",
+        "smartadserver.com",
+        "sharethrough.com",
+        "mgid.com",
+        "revcontent.com",
+        "adroll.com",
+        "hotjar.com",
+        "clarity.ms",
+        "sentry.io",
+        "sentry-cdn.com",
+        "newrelic.com",
+        "nr-data.net",
+        "coinhive.com",
+        "coin-hive.com",
+        "jsecoin.com",
+        "authedmine.com",
+        "adsco.re",
+        "adskeeper.com",
+        "adskeeper.co.uk",
+        "wpadmngr.com",
+        "betteradsystem.com",
+        "pubfuture.com",
+        "galaksion.com",
+        "alexametrics.com",
+        "cloudflareinsights.com",
+        "whos.amung.us",
+        "amung.us",
+        "bidgear.com",
+        "richads.com",
+        "acint.net",
+        "doubleverify.com",
+        "moatads.com",
+        "adsafeprotected.com",
+        "amazon-adsystem.com"
+    )
+
+    private val BLOCKED_SCRIPT_MARKERS = listOf(
+        "disable-devtool",
+        "devtools-detect",
+        "/popunder",
+        "popunder.js",
+        "anti-adblock",
+        "fuckadblock",
+        "blockadblock",
+        "/gtag/js",
+        "/gtm.js",
+        "fbevents.js",
+        "/pagead/",
+        "/vast",
+        "/vpaid",
+        "/favicon.ico",
+        "/service-worker",
+        "/sw.js"
+    )
+
+    private val serviceWorkerConfigured = AtomicBoolean(false)
+
+    private fun parseScheme(url: String): String {
+        val uriScheme = runCatching { java.net.URI(url).scheme?.lowercase() }.getOrNull()
+        if (!uriScheme.isNullOrBlank()) return uriScheme
+        val colonIdx = url.indexOf(':')
+        return if (colonIdx in 1..15 && url.substring(0, colonIdx).all { it.isLetterOrDigit() || it == '+' || it == '-' || it == '.' }) {
+            url.substring(0, colonIdx).lowercase()
+        } else {
+            runCatching { Uri.parse(url).scheme?.lowercase() }.getOrNull().orEmpty()
+        }
+    }
+
+    fun extractNormalizedHost(url: String?): String {
+        if (url.isNullOrBlank()) return ""
+        val trimmed = url.trim()
+        val javaHost = runCatching { java.net.URI(trimmed).host }.getOrNull()
+        val resolved = if (!javaHost.isNullOrBlank()) {
+            javaHost
+        } else {
+            val schemeEnd = trimmed.indexOf("://")
+            if (schemeEnd >= 0) {
+                val afterScheme = trimmed.substring(schemeEnd + 3)
+                afterScheme.substringBefore('/').substringBefore('?').substringBefore('#').substringBefore(':')
+            } else {
+                runCatching { Uri.parse(trimmed).host }.getOrNull().orEmpty()
+            }
+        }
+        return resolved.lowercase().removePrefix("www.")
+    }
+
+    fun isHostBlocked(host: String): Boolean {
+        if (host.isBlank()) return false
+        return BLOCKED_AD_AND_TRACKER_HOSTS.any { blocked ->
+            host == blocked || host.endsWith(".$blocked")
+        }
+    }
+
+    fun shouldBlockUrl(
+        url: String?,
+        isMainFrame: Boolean,
+        allowedHosts: Set<String> = emptySet()
+    ): Boolean {
+        if (url.isNullOrBlank()) return false
+        val trimmed = url.trim()
+        val lower = trimmed.lowercase()
+        if (lower == "about:blank") return false
+        val scheme = parseScheme(trimmed)
+        if (!isMainFrame && (scheme == "blob" || scheme == "data" || scheme == "about")) {
+            return false
+        }
+        if (scheme.isNotEmpty() && scheme != "http" && scheme != "https") {
+            return true
+        }
+        if (!isMainFrame && BLOCKED_SCRIPT_MARKERS.any { lower.contains(it) }) {
+            return true
+        }
+        val host = extractNormalizedHost(trimmed)
+        val isExplicitlyAllowed = host.isNotBlank() && allowedHosts.any { allowed ->
+            host == allowed || host.endsWith(".$allowed")
+        }
+        if (isExplicitlyAllowed) return false
+        if (isHostBlocked(host)) return true
+        return false
+    }
+
+    fun buildEmptyBlockedResponse(url: String?): WebResourceResponse {
+        val lower = url.orEmpty().lowercase()
+        val isJs = lower.contains(".js") || BLOCKED_SCRIPT_MARKERS.any { lower.contains(it) }
+        val mime = if (isJs) "application/javascript" else "text/plain"
+        val body = if (isJs) "/* blocked */".toByteArray() else ByteArray(0)
+        return WebResourceResponse(
+            mime,
+            "utf-8",
+            200,
+            "OK",
+            mapOf("Cache-Control" to "no-store"),
+            ByteArrayInputStream(body)
+        )
+    }
+
+    fun ensureServiceWorkerFiltered() {
+        if (!serviceWorkerConfigured.compareAndSet(false, true)) return
+        runCatching {
+            val controller = ServiceWorkerController.getInstance()
+            controller.serviceWorkerWebSettings.apply {
+                allowFileAccess = false
+                allowContentAccess = false
+                // Embed players never require persistent background ServiceWorkers;
+                // blocking SW network loads prevents background threads inside :sandboxed_process.
+                blockNetworkLoads = true
+            }
+            controller.setServiceWorkerClient(object : ServiceWorkerClient() {
+                override fun shouldInterceptRequest(request: WebResourceRequest?): WebResourceResponse? {
+                    val reqUrl = request?.url?.toString()
+                    return buildEmptyBlockedResponse(reqUrl)
+                }
+            })
+        }
+    }
+}
 
 object PlayerWebViewErrorMapper {
+
+    fun hasDrmRenderNode(): Boolean = runCatching {
+        val driDir = File("/dev/dri")
+        driDir.isDirectory && driDir.listFiles()?.any { it.name.startsWith("renderD") } == true
+    }.getOrDefault(false)
+
+    fun isNoRenderNodeEmulatorEnvironment(
+        fingerprint: String = Build.FINGERPRINT.orEmpty(),
+        hardware: String = Build.HARDWARE.orEmpty(),
+        model: String = Build.MODEL.orEmpty(),
+        product: String = Build.PRODUCT.orEmpty(),
+        hasRenderNode: Boolean = hasDrmRenderNode()
+    ): Boolean {
+        if (hasRenderNode) return false
+        val combined = "$fingerprint $hardware $model $product".lowercase()
+        return combined.contains("ranchu") ||
+            combined.contains("goldfish") ||
+            combined.contains("emulator") ||
+            combined.contains("sdk_gphone") ||
+            combined.contains("sdk_google_atv") ||
+            combined.contains("generic") ||
+            combined.contains("cuttlefish") ||
+            combined.contains("vsoc") ||
+            combined.contains("vbox86")
+    }
+
+    fun shouldPreferSoftwareWebViewLayer(
+        fingerprint: String = Build.FINGERPRINT.orEmpty(),
+        hardware: String = Build.HARDWARE.orEmpty(),
+        model: String = Build.MODEL.orEmpty(),
+        product: String = Build.PRODUCT.orEmpty(),
+        hasRenderNode: Boolean = hasDrmRenderNode()
+    ): Boolean = isNoRenderNodeEmulatorEnvironment(
+        fingerprint = fingerprint,
+        hardware = hardware,
+        model = model,
+        product = product,
+        hasRenderNode = hasRenderNode
+    )
 
     fun describeInitFailure(error: Throwable): String {
         val root = generateSequence(error) { it.cause }.lastOrNull() ?: error
@@ -55,8 +322,9 @@ object PlayerWebViewErrorMapper {
 
     fun shouldAutoRecoverRenderProcessGone(
         attemptCount: Int,
-        maxAutoRecoverAttempts: Int = 1
-    ): Boolean = attemptCount < maxAutoRecoverAttempts
+        maxAutoRecoverAttempts: Int = 1,
+        didCrash: Boolean = false
+    ): Boolean = !didCrash && attemptCount < maxAutoRecoverAttempts
 
     const val PLAYER_LOAD_TIMEOUT_MS = 20_000L
 
@@ -94,6 +362,70 @@ object PlayerWebViewErrorMapper {
     ): Boolean = !isTrailerMode && !hasError && (!isPageLoading || isPlaybackReady)
 }
 
+internal fun buildDocumentStartHardeningScript(
+    disableWebGl: Boolean = true,
+    disableMediaKeys: Boolean = false
+): String = """
+    (function() {
+        try {
+            if (window.__keyifTvHardened) return;
+            window.__keyifTvHardened = true;
+            try { window.open = function() { return null; }; } catch (e) {}
+            try {
+                if (navigator && navigator.serviceWorker) {
+                    Object.defineProperty(navigator, 'serviceWorker', {
+                        configurable: true,
+                        get: function() {
+                            return {
+                                register: function() { return Promise.reject(new Error('disabled')); },
+                                getRegistrations: function() { return Promise.resolve([]); },
+                                getRegistration: function() { return Promise.resolve(undefined); },
+                                ready: new Promise(function() {})
+                            };
+                        }
+                    });
+                }
+            } catch (e) {}
+            try {
+                var NoRtc = function() { throw new Error('WebRTC disabled'); };
+                window.RTCPeerConnection = NoRtc;
+                window.webkitRTCPeerConnection = NoRtc;
+                window.mozRTCPeerConnection = NoRtc;
+            } catch (e) {}
+            if ($disableWebGl) {
+                var guardCtx = function(orig) {
+                    return function(type) {
+                        var t = String(type || '').toLowerCase();
+                        if (t === 'webgl' || t === 'webgl2' || t === 'experimental-webgl' || t === 'webgl2-compute' || t === 'webgpu') {
+                            return null;
+                        }
+                        return orig.apply(this, arguments);
+                    };
+                };
+                try {
+                    if (typeof HTMLCanvasElement !== 'undefined' && HTMLCanvasElement.prototype.getContext) {
+                        HTMLCanvasElement.prototype.getContext = guardCtx(HTMLCanvasElement.prototype.getContext);
+                    }
+                } catch (e) {}
+                try {
+                    if (typeof OffscreenCanvas !== 'undefined' && OffscreenCanvas.prototype.getContext) {
+                        OffscreenCanvas.prototype.getContext = guardCtx(OffscreenCanvas.prototype.getContext);
+                    }
+                } catch (e) {}
+            }
+            if ($disableMediaKeys) {
+                try {
+                    if (navigator && typeof navigator.requestMediaKeySystemAccess === 'function') {
+                        navigator.requestMediaKeySystemAccess = function() {
+                            return Promise.reject(new DOMException('MediaKeySystem disabled', 'NotSupportedError'));
+                        };
+                    }
+                } catch (e) {}
+            }
+        } catch (e) {}
+    })();
+""".trimIndent()
+
 internal val PLAYER_READINESS_CHECK_JS = """
     (function() {
         try {
@@ -119,28 +451,42 @@ fun detachFromParent(view: View?) {
     runCatching { parent.removeView(view) }
 }
 
-fun releaseWebView(webView: WebView?) {
+fun releaseWebView(webView: WebView?, afterRenderProcessGone: Boolean = false) {
     if (webView == null) return
     detachFromParent(webView)
+    runCatching { webView.handler?.removeCallbacksAndMessages(null) }
     runCatching {
-        webView.stopLoading()
-        webView.onPause()
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_CLIENT_BASIC_USAGE)) {
+            WebViewCompat.setWebViewRenderProcessClient(webView, null)
+        }
+    }
+    runCatching {
+        if (!afterRenderProcessGone) {
+            webView.stopLoading()
+            webView.onPause()
+            webView.loadUrl("about:blank")
+            webView.clearHistory()
+            webView.clearCache(false)
+        }
         webView.webChromeClient = null
-        webView.clearHistory()
-        webView.clearCache(false)
+        webView.webViewClient = WebViewClient()
         webView.removeAllViews()
         webView.destroy()
     }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
+@Suppress("DEPRECATION")
 fun createConfiguredWebView(
     context: Context,
     userAgent: String,
     useSoftwareLayer: Boolean = false,
+    hardenEmulatorRenderer: Boolean = PlayerWebViewErrorMapper.isNoRenderNodeEmulatorEnvironment(),
+    onRendererUnresponsive: (() -> Unit)? = null,
     onShowCustomView: (View?, WebChromeClient.CustomViewCallback?) -> Unit,
     onHideCustomView: () -> Unit
 ): Result<WebView> = runCatching {
+    WebViewResourceGuard.ensureServiceWorkerFiltered()
     val view = WebView(context)
     try {
         view.setBackgroundColor(AndroidColor.BLACK)
@@ -148,23 +494,31 @@ fun createConfiguredWebView(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         )
-        if (useSoftwareLayer) {
-            view.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-        }
+        view.setLayerType(
+            if (useSoftwareLayer) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE,
+            null
+        )
         runCatching {
-            view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+            // Keep renderer process at IMPORTANT priority and do not waive while active
+            // to prevent LMK/background kills (code -1) during buffering or overlay draws.
+            view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         }
         view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            databaseEnabled = false
+            allowFileAccess = false
+            allowContentAccess = false
             mediaPlaybackRequiresUserGesture = false
-            allowContentAccess = true
             useWideViewPort = true
             loadWithOverviewMode = true
             cacheMode = WebSettings.LOAD_DEFAULT
             setSupportZoom(false)
             builtInZoomControls = false
             displayZoomControls = false
+            runCatching { setGeolocationEnabled(false) }
+            runCatching { allowFileAccessFromFileURLs = false }
+            runCatching { allowUniversalAccessFromFileURLs = false }
             runCatching { safeBrowsingEnabled = false }
             runCatching { setNeedInitialFocus(false) }
             runCatching {
@@ -173,6 +527,43 @@ fun createConfiguredWebView(
             runCatching { setSupportMultipleWindows(false) }
             runCatching { javaScriptCanOpenWindowsAutomatically = false }
             userAgentString = userAgent
+        }
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
+                WebSettingsCompat.setSafeBrowsingEnabled(view.settings, false)
+            }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.OFF_SCREEN_PRERASTER)) {
+                WebSettingsCompat.setOffscreenPreRaster(view.settings, false)
+            }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                WebViewCompat.addDocumentStartJavaScript(
+                    view,
+                    buildDocumentStartHardeningScript(
+                        disableWebGl = true,
+                        disableMediaKeys = hardenEmulatorRenderer
+                    ),
+                    setOf("*")
+                )
+            }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_VIEW_RENDERER_CLIENT_BASIC_USAGE)) {
+                WebViewCompat.setWebViewRenderProcessClient(
+                    view,
+                    object : WebViewRenderProcessClient() {
+                        override fun onRenderProcessUnresponsive(
+                            webView: WebView,
+                            renderer: WebViewRenderProcess?
+                        ) {
+                            Log.w("PlayerWebView", "WebView renderer unresponsive")
+                            onRendererUnresponsive?.invoke()
+                        }
+
+                        override fun onRenderProcessResponsive(
+                            webView: WebView,
+                            renderer: WebViewRenderProcess?
+                        ) = Unit
+                    }
+                )
+            }
         }
         view.webChromeClient = object : WebChromeClient() {
             override fun onShowCustomView(

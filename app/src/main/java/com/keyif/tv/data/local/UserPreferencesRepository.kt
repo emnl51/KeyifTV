@@ -54,6 +54,9 @@ class UserPreferencesRepository(private val context: Context) : CloudStreamPrefe
         val TMDB_AVATAR_PATH = stringPreferencesKey("tmdb_avatar_path")
 
         val CLOUDSTREAM_SNAPSHOT_JSON = stringPreferencesKey("cloudstream_plugins_snapshot_json")
+        val SUBTITLE_TEXT_SIZE = stringPreferencesKey("subtitle_text_size")
+        val SUBTITLE_STYLE = stringPreferencesKey("subtitle_style")
+        val SUBTITLE_BG_OPACITY = stringPreferencesKey("subtitle_bg_opacity")
     }
 
     private fun decodePreferences(prefs: Preferences): UserPreferences {
@@ -88,7 +91,10 @@ class UserPreferencesRepository(private val context: Context) : CloudStreamPrefe
             tmdbSessionId = prefs[Keys.TMDB_SESSION_ID].orEmpty(),
             tmdbAccountId = prefs[Keys.TMDB_ACCOUNT_ID] ?: 0,
             tmdbUsername = prefs[Keys.TMDB_USERNAME].orEmpty(),
-            tmdbAvatarPath = prefs[Keys.TMDB_AVATAR_PATH]?.takeIf { it.isNotBlank() }
+            tmdbAvatarPath = prefs[Keys.TMDB_AVATAR_PATH]?.takeIf { it.isNotBlank() },
+            subtitleTextSize = prefs[Keys.SUBTITLE_TEXT_SIZE] ?: "NORMAL",
+            subtitleStyle = prefs[Keys.SUBTITLE_STYLE] ?: "WHITE_OUTLINE",
+            subtitleBgOpacity = prefs[Keys.SUBTITLE_BG_OPACITY] ?: "SOFT"
         )
     }
 
@@ -151,6 +157,9 @@ class UserPreferencesRepository(private val context: Context) : CloudStreamPrefe
             } else {
                 prefs[Keys.TMDB_API_KEY] = sanitizedKey
             }
+            prefs[Keys.SUBTITLE_TEXT_SIZE] = updated.subtitleTextSize
+            prefs[Keys.SUBTITLE_STYLE] = updated.subtitleStyle
+            prefs[Keys.SUBTITLE_BG_OPACITY] = updated.subtitleBgOpacity
         }
     }
 }

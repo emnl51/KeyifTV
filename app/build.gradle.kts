@@ -94,6 +94,7 @@ dependencies {
     // Android TV Compose Material 3
     implementation(libs.androidx.tv.material)
     implementation(libs.androidx.navigation.compose)
+    implementation(libs.androidx.webkit)
 
     // Media3 Direct Stream Playback
     implementation(libs.androidx.media3.exoplayer)

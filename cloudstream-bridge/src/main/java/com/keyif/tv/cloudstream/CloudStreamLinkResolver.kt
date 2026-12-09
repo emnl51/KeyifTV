@@ -23,6 +23,7 @@ object CloudStreamLinkMapper {
     private data class SubtitleFormatSpec(
         val mimeType: String,
         val isSupported: Boolean,
+        val formatFromUrlKnown: Boolean,
         val unsupportedReason: String? = null
     )
 
@@ -30,35 +31,70 @@ object CloudStreamLinkMapper {
         val cleanPath = url.substringBefore('#').substringBefore('?').trim().lowercase(Locale.ROOT)
         val ext = cleanPath.substringAfterLast('/', "").substringAfterLast('.', "")
         return when (ext) {
-            "vtt", "webvtt" -> SubtitleFormatSpec("text/vtt", isSupported = true)
-            "srt" -> SubtitleFormatSpec("application/x-subrip", isSupported = true)
-            "ass", "ssa" -> SubtitleFormatSpec("text/x-ssa", isSupported = true)
-            "ttml", "dfxp", "xml" -> SubtitleFormatSpec("application/ttml+xml", isSupported = true)
+            "vtt", "webvtt" -> SubtitleFormatSpec("text/vtt", isSupported = true, formatFromUrlKnown = true)
+            "srt" -> SubtitleFormatSpec("application/x-subrip", isSupported = true, formatFromUrlKnown = true)
+            "ass", "ssa" -> SubtitleFormatSpec("text/x-ssa", isSupported = true, formatFromUrlKnown = true)
+            "ttml", "dfxp" -> SubtitleFormatSpec("application/ttml+xml", isSupported = true, formatFromUrlKnown = true)
+            "xml" -> SubtitleFormatSpec("", isSupported = true, formatFromUrlKnown = false)
             "sub", "idx", "sup", "smi", "sami", "rt", "sbv", "usf" -> SubtitleFormatSpec(
                 mimeType = "application/octet-stream",
                 isSupported = false,
+                formatFromUrlKnown = true,
                 unsupportedReason = "Desteklenmeyen altyazı formatı (.${ext.uppercase(Locale.ROOT)})"
             )
             else -> {
                 val fullLower = url.lowercase(Locale.ROOT)
                 when {
-                    Regex("([?&=./])(sub|idx|sup|smi|sami)([&#=]|$)").containsMatchIn(fullLower) -> {
-                        val matched = Regex("([?&=./])(sub|idx|sup|smi|sami)([&#=]|$)").find(fullLower)?.groupValues?.getOrNull(2).orEmpty()
+                    Regex("([?&=./])(sub|idx|sup|smi|sami|rt|sbv|usf)([&#=]|$)").containsMatchIn(fullLower) -> {
+                        val matched = Regex("([?&=./])(sub|idx|sup|smi|sami|rt|sbv|usf)([&#=]|$)")
+                            .find(fullLower)?.groupValues?.getOrNull(2).orEmpty()
                         SubtitleFormatSpec(
                             mimeType = "application/octet-stream",
                             isSupported = false,
+                            formatFromUrlKnown = true,
                             unsupportedReason = "Desteklenmeyen altyazı formatı (.${matched.uppercase(Locale.ROOT)})"
                         )
                     }
+                    Regex("([?&=./])(vtt|webvtt)([&#=]|$)").containsMatchIn(fullLower) ->
+                        SubtitleFormatSpec("text/vtt", isSupported = true, formatFromUrlKnown = true)
                     Regex("([?&=./])srt([&#=]|$)").containsMatchIn(fullLower) ->
-                        SubtitleFormatSpec("application/x-subrip", isSupported = true)
+                        SubtitleFormatSpec("application/x-subrip", isSupported = true, formatFromUrlKnown = true)
                     Regex("([?&=./])(ass|ssa)([&#=]|$)").containsMatchIn(fullLower) ->
-                        SubtitleFormatSpec("text/x-ssa", isSupported = true)
+                        SubtitleFormatSpec("text/x-ssa", isSupported = true, formatFromUrlKnown = true)
                     Regex("([?&=./])(ttml|dfxp)([&#=]|$)").containsMatchIn(fullLower) ->
-                        SubtitleFormatSpec("application/ttml+xml", isSupported = true)
-                    else -> SubtitleFormatSpec("text/vtt", isSupported = true)
+                        SubtitleFormatSpec("application/ttml+xml", isSupported = true, formatFromUrlKnown = true)
+                    else ->
+                        // Never assume text/vtt for extensionless or tokenized URLs; sniff actual content on download.
+                        SubtitleFormatSpec("", isSupported = true, formatFromUrlKnown = false)
                 }
             }
+        }
+    }
+
+    internal fun extractExplicitLinkLanguage(source: String, name: String): String {
+        val combined = "$name $source".trim()
+        if (combined.isBlank()) return ""
+        val lower = combined.lowercase(Locale("tr", "TR"))
+        return when {
+            Regex("""\b(türkçe|turkce|tr)\s*(dublaj|dub|ses)\b|\bdublaj\s*(tr|türkçe|turkce)\b""").containsMatchIn(lower) ->
+                "Türkçe Dublaj"
+            Regex("""\b(türkçe|turkce|tr)\s*(altyazı|altyazılı|altyazili|sub)\b|\baltyazı(lı|li)?\s*(tr|türkçe|turkce)\b""").containsMatchIn(lower) ->
+                "Türkçe Altyazılı"
+            Regex("""\b(ingilizce|english|en|eng)\s*(dublaj|dub|ses|audio)\b""").containsMatchIn(lower) ->
+                "İngilizce Dublaj"
+            Regex("""\b(ingilizce|english|en|eng)\s*(altyazı|altyazılı|sub)\b""").containsMatchIn(lower) ->
+                "İngilizce Altyazılı"
+            Regex("""\b(almanca|deutsch|de)\s*(dublaj|dub)\b""").containsMatchIn(lower) ->
+                "Almanca Dublaj"
+            Regex("""\b(orijinal|original)\s*(dil|ses|audio)\b""").containsMatchIn(lower) ->
+                "Orijinal Dil"
+            Regex("""\bdual\s*(audio|ses|dil)?\b""").containsMatchIn(lower) ->
+                "Çift Ses (Dual)"
+            Regex("""\b(dublaj)\b""").containsMatchIn(lower) ->
+                "Dublaj"
+            Regex("""\b(altyazılı|altyazili)\b""").containsMatchIn(lower) ->
+                "Altyazılı"
+            else -> ""
         }
     }
 
@@ -130,7 +166,8 @@ object CloudStreamLinkMapper {
                     referer = resolvedReferer,
                     cookies = resolvedCookies,
                     isSupported = formatSpec.isSupported,
-                    unsupportedReason = formatSpec.unsupportedReason
+                    unsupportedReason = formatSpec.unsupportedReason,
+                    formatFromUrlKnown = formatSpec.formatFromUrlKnown
                 )
             }
     }
@@ -189,6 +226,7 @@ object CloudStreamLinkMapper {
 
                 val displaySource = link.source.ifBlank { providerName }
                 val displayName = link.name.ifBlank { displaySource }
+                val explicitLanguage = extractExplicitLinkLanguage(link.source, link.name)
                 val linkSubtitles = mapSubtitlesWithContext(
                     rawSubtitles = rawSubtitles,
                     inheritedHeaders = link.headers,
@@ -208,7 +246,7 @@ object CloudStreamLinkMapper {
                     cookies = cookieHeader,
                     quality = link.quality,
                     qualityLabel = qualityStr,
-                    language = "",
+                    language = explicitLanguage,
                     streamTypeName = streamTypeName,
                     isDirectStream = isDirect,
                     subtitles = linkSubtitles,

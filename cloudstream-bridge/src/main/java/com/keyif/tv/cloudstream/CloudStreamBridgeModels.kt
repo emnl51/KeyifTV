@@ -220,7 +220,8 @@ data class ResolvedSubtitleTrack(
     val referer: String = "",
     val cookies: String? = null,
     val isSupported: Boolean = true,
-    val unsupportedReason: String? = null
+    val unsupportedReason: String? = null,
+    val formatFromUrlKnown: Boolean = true
 )
 
 data class ResolvedDrmInfo(

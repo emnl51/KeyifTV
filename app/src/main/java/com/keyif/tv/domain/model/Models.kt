@@ -125,7 +125,10 @@ data class UserPreferences(
     val tmdbSessionId: String = "",
     val tmdbAccountId: Int = 0,
     val tmdbUsername: String = "",
-    val tmdbAvatarPath: String? = null
+    val tmdbAvatarPath: String? = null,
+    val subtitleTextSize: String = "NORMAL",
+    val subtitleStyle: String = "WHITE_OUTLINE",
+    val subtitleBgOpacity: String = "SOFT"
 )
 
 data class AffinityPersonScore(

@@ -2,7 +2,10 @@
 
 package com.keyif.tv.ui.player
 
+import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.util.Log
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,9 +15,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
@@ -24,10 +29,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.ParserException
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -35,31 +42,81 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.keyif.tv.cloudstream.ResolvedCloudStreamLink
 import com.keyif.tv.cloudstream.ResolvedSubtitleTrack
 import com.keyif.tv.data.remote.NetworkClientProvider
+import com.keyif.tv.domain.player.ExternalSubtitleProcessor
+import com.keyif.tv.domain.player.InMemorySubtitleDataSource
+import com.keyif.tv.domain.player.InMemorySubtitleStore
 import com.keyif.tv.domain.player.Media3TrackInspector
 import com.keyif.tv.domain.player.PlayerAudioTrack
 import com.keyif.tv.domain.player.PlayerSubtitleTrack
 import com.keyif.tv.domain.player.PlayerTrackState
+import com.keyif.tv.domain.player.RoutingMediaDataSourceFactory
+import com.keyif.tv.domain.player.SeparateDubLinkInfo
+import com.keyif.tv.domain.player.SubtitleAppearanceSettings
+import com.keyif.tv.domain.player.SubtitleLoadOutcome
+import com.keyif.tv.domain.player.SubtitleSearchResult
+import com.keyif.tv.domain.player.SubtitleSourceType
+import com.keyif.tv.domain.player.ValidatedSubtitlePayload
 import java.io.IOException
+import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private const val DEFAULT_MEDIA_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
 class Media3PlayerController internal constructor(
     private val exoPlayer: ExoPlayer,
-    private val supportedExternalSubtitles: List<ResolvedSubtitleTrack>,
-    private val allExternalSubtitles: List<ResolvedSubtitleTrack>,
+    private val link: ResolvedCloudStreamLink,
+    private val subtitleStore: InMemorySubtitleStore,
+    private val coroutineScope: CoroutineScope,
+    supportedExternalSubtitles: List<ResolvedSubtitleTrack>,
+    allExternalSubtitles: List<ResolvedSubtitleTrack>,
+    private val separateDubLinks: List<SeparateDubLinkInfo>,
+    initialSubtitlesDisabled: Boolean = false,
+    private val preferredSubtitleLanguage: String? = null,
+    private val onBeforeSubtitleReload: () -> Unit,
     private val onTrackStateChanged: (PlayerTrackState) -> Unit
 ) {
     private var textRenderer: SyncAwareTextRenderer? = null
-    private var subtitlesDisabledByUser: Boolean = false
+    private var playerViewRef: PlayerView? = null
+    private var subtitlesDisabledByUser: Boolean = initialSubtitlesDisabled
+    private val dynamicSupportedSubtitles = supportedExternalSubtitles.toMutableList()
+    private val dynamicAllSubtitles = allExternalSubtitles.toMutableList()
     private val subtitleErrorsByUrl = linkedMapOf<String, String>()
+    private val retryableErrorUrls = linkedSetOf<String>()
+    private val attachedExternalSubtitles = linkedMapOf<Int, ValidatedSubtitlePayload>()
     private var subtitleDecodeError: String? = null
+    private var subtitleLoadingUrl: String? = null
+    private var pendingSelectExternalIdx: Int? = null
+    private var hasAudioOverride: Boolean = false
     private var subtitleOffsetMs: Long = 0L
+    private var autoAppliedPreferredExternal: Boolean = false
+    private var disposed: Boolean = false
+
+    internal fun attachPlayerView(view: PlayerView?) {
+        playerViewRef = view
+    }
+
+    fun showNativeController() {
+        val pv = playerViewRef ?: return
+        pv.useController = true
+        pv.isFocusable = true
+        pv.isFocusableInTouchMode = true
+        pv.showController()
+        pv.post {
+            pv.requestFocus()
+        }
+    }
+
+    fun hideNativeController() {
+        playerViewRef?.hideController()
+    }
 
     internal fun attachTextRenderer(renderer: SyncAwareTextRenderer) {
         textRenderer = renderer
@@ -68,13 +125,20 @@ class Media3PlayerController internal constructor(
         }
     }
 
-    internal fun markSubtitleLoadError(url: String, errorMessage: String) {
+    internal fun markSubtitleLoadError(url: String, errorMessage: String, retryable: Boolean = false) {
         subtitleErrorsByUrl[url] = errorMessage
+        if (retryable) {
+            retryableErrorUrls.add(url)
+        } else {
+            retryableErrorUrls.remove(url)
+        }
         publishTrackState()
     }
 
     internal fun clearSubtitleLoadError(url: String) {
-        if (subtitleErrorsByUrl.remove(url) != null) {
+        val removed = subtitleErrorsByUrl.remove(url) != null
+        val removedRetry = retryableErrorUrls.remove(url)
+        if (removed || removedRetry) {
             publishTrackState()
         }
     }
@@ -84,16 +148,102 @@ class Media3PlayerController internal constructor(
         publishTrackState()
     }
 
+    internal fun resolveSourceUrlForUri(uri: Uri?): String? {
+        if (uri == null) return null
+        return if (uri.scheme == RoutingMediaDataSourceFactory.MEMORY_SUBTITLE_SCHEME) {
+            subtitleStore.get(uri)?.sourceUrl
+        } else {
+            uri.toString()
+        }
+    }
+
+    internal fun handleTracksChanged(tracks: Tracks) {
+        val pendingIdx = pendingSelectExternalIdx
+        if (pendingIdx != null) {
+            val expectedPrefix = "${Media3TrackInspector.EXTERNAL_SUBTITLE_ID_PREFIX}$pendingIdx"
+            var matchedGroup: Tracks.Group? = null
+            var matchedTrackIdx = -1
+            for (group in tracks.groups) {
+                if (group.type != C.TRACK_TYPE_TEXT) continue
+                for (i in 0 until group.length) {
+                    val fmtId = group.getTrackFormat(i).id.orEmpty()
+                    if (fmtId == expectedPrefix || fmtId.contains(expectedPrefix)) {
+                        matchedGroup = group
+                        matchedTrackIdx = i
+                        break
+                    }
+                }
+                if (matchedGroup != null) break
+            }
+            if (matchedGroup != null && matchedTrackIdx >= 0 && matchedGroup.isTrackSupported(matchedTrackIdx)) {
+                pendingSelectExternalIdx = null
+                subtitlesDisabledByUser = false
+                subtitleDecodeError = null
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(TrackSelectionOverride(matchedGroup.mediaTrackGroup, matchedTrackIdx))
+                    .build()
+            }
+        } else if (!autoAppliedPreferredExternal && !subtitlesDisabledByUser && !preferredSubtitleLanguage.isNullOrBlank()) {
+            val normPref = Media3TrackInspector.normalizeLanguageCode(preferredSubtitleLanguage)
+            val hasSelectedText = tracks.groups.any { grp ->
+                grp.type == C.TRACK_TYPE_TEXT && (0 until grp.length).any { idx -> grp.isTrackSelected(idx) }
+            }
+            if (!hasSelectedText && normPref.isNotEmpty()) {
+                val matchingExt = dynamicAllSubtitles.firstOrNull { sub ->
+                    sub.isSupported && Media3TrackInspector.normalizeLanguageCode(sub.language) == normPref
+                }
+                if (matchingExt != null) {
+                    autoAppliedPreferredExternal = true
+                    val builtState = Media3TrackInspector.buildTrackState(
+                        tracks = tracks,
+                        subtitlesDisabledByUser = false,
+                        supportedExternalSubtitles = dynamicSupportedSubtitles.toList(),
+                        allExternalSubtitles = dynamicAllSubtitles.toList(),
+                        subtitleErrorsByUrl = subtitleErrorsByUrl.toMap(),
+                        subtitleDecodeError = subtitleDecodeError,
+                        isPlaying = exoPlayer.isPlaying || exoPlayer.playWhenReady,
+                        subtitleOffsetMs = subtitleOffsetMs,
+                        hasAudioOverride = hasAudioOverride,
+                        subtitleLoadingUrl = subtitleLoadingUrl,
+                        retryableErrorUrls = retryableErrorUrls.toSet(),
+                        separateDubLinks = separateDubLinks
+                    )
+                    builtState.subtitleTracks.firstOrNull { it.externalUrl == matchingExt.url }?.let { target ->
+                        selectSubtitleTrack(target)
+                        return
+                    }
+                }
+            }
+        }
+        publishTrackState(tracks)
+    }
+
+    internal fun markDisposed() {
+        disposed = true
+        playerViewRef = null
+        subtitleLoadingUrl = null
+        pendingSelectExternalIdx = null
+        subtitleStore.clear()
+    }
+
     internal fun publishTrackState(tracks: Tracks = exoPlayer.currentTracks) {
+        val activeAudioOverride = hasAudioOverride ||
+            exoPlayer.trackSelectionParameters.overrides.values.any { it.type == C.TRACK_TYPE_AUDIO }
         val state = Media3TrackInspector.buildTrackState(
             tracks = tracks,
             subtitlesDisabledByUser = subtitlesDisabledByUser,
-            supportedExternalSubtitles = supportedExternalSubtitles,
-            allExternalSubtitles = allExternalSubtitles,
+            supportedExternalSubtitles = dynamicSupportedSubtitles.toList(),
+            allExternalSubtitles = dynamicAllSubtitles.toList(),
             subtitleErrorsByUrl = subtitleErrorsByUrl.toMap(),
             subtitleDecodeError = subtitleDecodeError,
             isPlaying = exoPlayer.isPlaying || exoPlayer.playWhenReady,
-            subtitleOffsetMs = subtitleOffsetMs
+            subtitleOffsetMs = subtitleOffsetMs,
+            hasAudioOverride = activeAudioOverride,
+            subtitleLoadingUrl = subtitleLoadingUrl,
+            retryableErrorUrls = retryableErrorUrls.toSet(),
+            separateDubLinks = separateDubLinks
         )
         onTrackStateChanged(state)
     }
@@ -130,29 +280,222 @@ class Media3PlayerController internal constructor(
     fun selectAudioTrack(track: PlayerAudioTrack) {
         val group = exoPlayer.currentTracks.groups.getOrNull(track.groupIndex) ?: return
         if (group.type != C.TRACK_TYPE_AUDIO || track.trackIndex !in 0 until group.length) return
+        hasAudioOverride = true
         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
             .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
             .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, track.trackIndex))
+            .build()
+        publishTrackState()
+    }
+
+    fun selectAutoAudio() {
+        hasAudioOverride = false
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
             .build()
         publishTrackState()
     }
 
     fun selectSubtitleTrack(track: PlayerSubtitleTrack) {
-        if (!track.isSupported) return
-        val group = exoPlayer.currentTracks.groups.getOrNull(track.groupIndex) ?: return
-        if (group.type != C.TRACK_TYPE_TEXT || track.trackIndex !in 0 until group.length) return
+        if (!track.isSupported && !track.canRetryOnError) return
+
+        // Embedded track or already attached external track in Media3 Tracks
+        val group = exoPlayer.currentTracks.groups.getOrNull(track.groupIndex)
+        if (group != null && group.type == C.TRACK_TYPE_TEXT && track.trackIndex in 0 until group.length) {
+            subtitlesDisabledByUser = false
+            subtitleDecodeError = null
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, track.trackIndex))
+                .build()
+            publishTrackState()
+            return
+        }
+
+        // Lazy on-demand download + format verification + Media3 attachment for CloudStream external subtitles
+        if (track.sourceType == SubtitleSourceType.EMBEDDED_STREAM) return
+        val externalUrl = track.externalUrl ?: return
+        val extIdx = dynamicAllSubtitles.indexOfFirst { it.url == externalUrl }
+        if (extIdx < 0) return
+        val resolvedSub = dynamicAllSubtitles[extIdx]
+        if (subtitleLoadingUrl == externalUrl) return
+
+        // Reuse validated payload if already cached in memory for this playback session
+        val cachedPayload = attachedExternalSubtitles[extIdx]
+        if (cachedPayload != null) {
+            subtitleStore.put(cachedPayload)
+            activateAttachedSubtitle(extIdx, externalUrl)
+            return
+        }
+
+        coroutineScope.launch {
+            subtitleErrorsByUrl.remove(externalUrl)
+            retryableErrorUrls.remove(externalUrl)
+            subtitleDecodeError = null
+            subtitleLoadingUrl = externalUrl
+            publishTrackState()
+
+            val outcome = ExternalSubtitleProcessor.downloadAndValidate(resolvedSub)
+            if (disposed) return@launch
+
+            subtitleLoadingUrl = null
+            when (outcome) {
+                is SubtitleLoadOutcome.Success -> {
+                    subtitleStore.put(outcome.payload)
+                    attachedExternalSubtitles[extIdx] = outcome.payload
+                    subtitleErrorsByUrl.remove(externalUrl)
+                    retryableErrorUrls.remove(externalUrl)
+                    activateAttachedSubtitle(extIdx, externalUrl)
+                }
+                is SubtitleLoadOutcome.DownloadError -> {
+                    Log.w("Media3Subtitle", "Subtitle download error: ${outcome.technicalDetail}")
+                    subtitleErrorsByUrl[externalUrl] = outcome.message
+                    retryableErrorUrls.add(externalUrl)
+                    subtitleDecodeError = outcome.message
+                    publishTrackState()
+                }
+                is SubtitleLoadOutcome.UnsupportedFormat -> {
+                    Log.w("Media3Subtitle", "Subtitle unsupported format: ${outcome.technicalDetail}")
+                    subtitleErrorsByUrl[externalUrl] = outcome.message
+                    retryableErrorUrls.remove(externalUrl)
+                    subtitleDecodeError = outcome.message
+                    publishTrackState()
+                }
+                is SubtitleLoadOutcome.ParseError -> {
+                    Log.e("Media3Subtitle", "Subtitle ParserException: ${outcome.technicalDetail}")
+                    subtitleErrorsByUrl[externalUrl] = outcome.message
+                    retryableErrorUrls.remove(externalUrl)
+                    subtitleDecodeError = outcome.message
+                    publishTrackState()
+                }
+            }
+        }
+    }
+
+    fun attachSearchResultSubtitle(result: SubtitleSearchResult) {
+        val cleanUrl = result.downloadUrl.trim()
+        if (cleanUrl.isBlank()) return
+        val existingIdx = dynamicAllSubtitles.indexOfFirst { it.url == cleanUrl }
+        val extIdx = if (existingIdx >= 0) {
+            existingIdx
+        } else {
+            val newTrack = ResolvedSubtitleTrack(
+                url = cleanUrl,
+                language = result.languageCode.ifBlank { "und" },
+                label = "${result.languageLabel} (${result.providerLabel})",
+                mimeType = "",
+                isSupported = true,
+                formatFromUrlKnown = false
+            )
+            dynamicAllSubtitles.add(newTrack)
+            dynamicSupportedSubtitles.add(newTrack)
+            dynamicAllSubtitles.lastIndex
+        }
+        val targetTrack = dynamicAllSubtitles[extIdx]
+        selectSubtitleTrack(
+            PlayerSubtitleTrack(
+                id = "sub_search_$extIdx",
+                groupIndex = -1,
+                trackIndex = -1,
+                languageCode = Media3TrackInspector.normalizeLanguageCode(targetTrack.language),
+                displayName = Media3TrackInspector.formatSubtitleDisplayName(targetTrack.label, targetTrack.language),
+                sourceType = SubtitleSourceType.EXTERNAL_CLOUDSTREAM,
+                mimeType = targetTrack.mimeType,
+                isSupported = true,
+                externalUrl = targetTrack.url,
+                formatPendingVerification = !targetTrack.formatFromUrlKnown
+            )
+        )
+    }
+
+    fun attachLocalSubtitleBytes(fileName: String, rawBytes: ByteArray): SubtitleLoadOutcome {
+        val cleanName = fileName.trim().ifBlank { "Yerel Altyazı" }
+        val displayTitle = cleanName.substringBeforeLast('.').ifBlank { cleanName }
+        val localUrl = "local-file://${System.currentTimeMillis()}/${Uri.encode(cleanName)}"
+        val ext = cleanName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val hintMime = when (ext) {
+            "srt" -> MimeTypes.APPLICATION_SUBRIP
+            "vtt", "webvtt" -> MimeTypes.TEXT_VTT
+            "ass", "ssa" -> MimeTypes.TEXT_SSA
+            "ttml", "dfxp" -> MimeTypes.APPLICATION_TTML
+            else -> null
+        }
+
+        val outcome = ExternalSubtitleProcessor.validateAndNormalizeBytes(
+            rawBytes = rawBytes,
+            contentTypeHeader = "",
+            sourceUrl = localUrl,
+            finalUrl = localUrl,
+            urlHintMimeType = hintMime,
+            language = "und",
+            label = displayTitle
+        )
+        when (outcome) {
+            is SubtitleLoadOutcome.Success -> {
+                subtitleDecodeError = null
+                subtitleStore.put(outcome.payload)
+                val resolvedTrack = ResolvedSubtitleTrack(
+                    url = localUrl,
+                    language = outcome.payload.language,
+                    label = displayTitle,
+                    mimeType = outcome.payload.mimeType,
+                    isSupported = true,
+                    formatFromUrlKnown = true
+                )
+                dynamicAllSubtitles.add(resolvedTrack)
+                dynamicSupportedSubtitles.add(resolvedTrack)
+                val extIdx = dynamicAllSubtitles.lastIndex
+                attachedExternalSubtitles[extIdx] = outcome.payload
+                activateAttachedSubtitle(extIdx, localUrl)
+            }
+            is SubtitleLoadOutcome.DownloadError -> {
+                subtitleDecodeError = outcome.message
+                publishTrackState()
+            }
+            is SubtitleLoadOutcome.UnsupportedFormat -> {
+                subtitleDecodeError = outcome.message
+                publishTrackState()
+            }
+            is SubtitleLoadOutcome.ParseError -> {
+                subtitleDecodeError = outcome.message
+                publishTrackState()
+            }
+        }
+        return outcome
+    }
+
+    private fun activateAttachedSubtitle(extIdx: Int, externalUrl: String) {
         subtitlesDisabledByUser = false
         subtitleDecodeError = null
-        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+        subtitleErrorsByUrl.remove(externalUrl)
+        pendingSelectExternalIdx = extIdx
+
+        val currentPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val playWhenReady = exoPlayer.playWhenReady
+        val existingParams = exoPlayer.trackSelectionParameters
+
+        onBeforeSubtitleReload()
+        val updatedMediaItem = buildMediaItem(
+            link = link,
+            attachedSubtitles = attachedExternalSubtitles
+        )
+        exoPlayer.setMediaItem(updatedMediaItem, currentPos)
+        exoPlayer.trackSelectionParameters = existingParams
             .buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, track.trackIndex))
             .build()
+        exoPlayer.playWhenReady = playWhenReady
+        exoPlayer.prepare()
         publishTrackState()
     }
 
     fun disableSubtitles() {
         subtitlesDisabledByUser = true
+        pendingSelectExternalIdx = null
         subtitleDecodeError = null
         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
             .buildUpon()
@@ -180,9 +523,15 @@ class Media3PlayerController internal constructor(
 @Composable
 fun Media3DirectPlayerHost(
     link: ResolvedCloudStreamLink,
+    separateDubLinks: List<SeparateDubLinkInfo> = emptyList(),
     resumePositionMs: Long,
     minimumSeekPositionMs: Long = 15_000L,
     reloadNonce: Int,
+    subtitleAppearance: SubtitleAppearanceSettings = SubtitleAppearanceSettings(),
+    preferredSubtitleDisabled: Boolean = false,
+    preferredSubtitleLanguage: String? = null,
+    suppressNativeController: Boolean = false,
+    onNativeControllerVisibilityChanged: (Boolean) -> Unit = {},
     onBufferingChanged: (Boolean) -> Unit,
     onPlaybackReady: () -> Unit,
     onProgressSample: (positionMs: Long, durationMs: Long) -> Unit,
@@ -193,6 +542,7 @@ fun Media3DirectPlayerHost(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val controllerScope = rememberCoroutineScope()
 
     val currentOnBuffering by rememberUpdatedState(onBufferingChanged)
     val currentOnReady by rememberUpdatedState(onPlaybackReady)
@@ -200,6 +550,7 @@ fun Media3DirectPlayerHost(
     val currentOnTrackState by rememberUpdatedState(onTrackStateChanged)
     val currentOnControllerReady by rememberUpdatedState(onControllerReady)
     val currentOnError by rememberUpdatedState(onPlaybackError)
+    val currentOnNativeControllerVisibilityChanged by rememberUpdatedState(onNativeControllerVisibilityChanged)
 
     val supportedExternalSubtitles = remember(link) {
         link.subtitles.filter { it.isSupported }
@@ -213,14 +564,8 @@ fun Media3DirectPlayerHost(
         )
     }
 
-    val subtitleHeadersByUrl = remember(supportedExternalSubtitles) {
-        supportedExternalSubtitles.associate { sub ->
-            sub.url to buildRequestHeadersMap(
-                headers = sub.headers,
-                referer = sub.referer,
-                cookies = sub.cookies
-            )
-        }
+    val subtitleStore = remember(link.url, reloadNonce) {
+        InMemorySubtitleStore()
     }
 
     var controllerRef by remember(link.id, link.url, reloadNonce) {
@@ -230,9 +575,12 @@ fun Media3DirectPlayerHost(
     val exoPlayer = remember(context, link.url, reloadNonce) {
         val okHttpFactory = OkHttpDataSource.Factory(NetworkClientProvider.sharedOkHttp)
         val resolvingFactory = ResolvingDataSource.Factory(okHttpFactory) { dataSpec ->
-            val targetHeaders = subtitleHeadersByUrl[dataSpec.uri.toString()] ?: videoHeaders
-            dataSpec.withAdditionalHeaders(targetHeaders)
+            dataSpec.withAdditionalHeaders(videoHeaders)
         }
+        val routingFactory = RoutingMediaDataSourceFactory(
+            remoteFactory = resolvingFactory,
+            memorySubtitleFactory = InMemorySubtitleDataSource.Factory(subtitleStore)
+        )
 
         val renderersFactory = SyncAwareRenderersFactory(
             context = context,
@@ -246,28 +594,33 @@ fun Media3DirectPlayerHost(
         )
 
         ExoPlayer.Builder(context, renderersFactory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(resolvingFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(routingFactory))
             .build()
     }
 
-    val controller = remember(exoPlayer, supportedExternalSubtitles, link.subtitles) {
+    var seekApplied by remember(link.url, reloadNonce) { mutableStateOf(false) }
+
+    val controller = remember(exoPlayer, link, separateDubLinks, subtitleStore) {
         Media3PlayerController(
             exoPlayer = exoPlayer,
+            link = link,
+            subtitleStore = subtitleStore,
+            coroutineScope = controllerScope,
             supportedExternalSubtitles = supportedExternalSubtitles,
             allExternalSubtitles = link.subtitles,
+            separateDubLinks = separateDubLinks,
+            initialSubtitlesDisabled = preferredSubtitleDisabled,
+            preferredSubtitleLanguage = preferredSubtitleLanguage,
+            onBeforeSubtitleReload = { seekApplied = true },
             onTrackStateChanged = { state -> currentOnTrackState(state) }
         ).also {
             controllerRef = it
         }
     }
 
-    var seekApplied by remember(link.url, reloadNonce) { mutableStateOf(false) }
-
     DisposableEffect(exoPlayer, controller) {
         currentOnControllerReady(controller)
         controller.publishTrackState()
-
-        val supportedSubUrls = supportedExternalSubtitles.map { it.url }.toSet()
 
         val playerListener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -303,7 +656,7 @@ fun Media3DirectPlayerHost(
             }
 
             override fun onTracksChanged(tracks: Tracks) {
-                controller.publishTrackState(tracks)
+                controller.handleTracksChanged(tracks)
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -329,13 +682,33 @@ fun Media3DirectPlayerHost(
                 error: IOException,
                 wasCanceled: Boolean
             ) {
-                val requestUri = loadEventInfo.dataSpec.uri.toString()
-                if (requestUri in supportedSubUrls || mediaLoadData.trackType == C.TRACK_TYPE_TEXT) {
-                    if (requestUri in supportedSubUrls) {
-                        controller.markSubtitleLoadError(
-                            url = requestUri,
-                            errorMessage = "Altyazı yüklenemedi (${error.javaClass.simpleName})"
-                        )
+                if (wasCanceled) return
+                val requestUri = loadEventInfo.dataSpec.uri
+                val isSubtitleLoad = requestUri.scheme == RoutingMediaDataSourceFactory.MEMORY_SUBTITLE_SCHEME ||
+                    mediaLoadData.trackType == C.TRACK_TYPE_TEXT
+                if (!isSubtitleLoad) return
+
+                val sourceUrl = controller.resolveSourceUrlForUri(requestUri)
+                val parserCause = findParserCause(error)
+                if (parserCause != null) {
+                    val msg = "Altyazı ayrıştırılamadı (ParserException): ${parserCause.message ?: "geçersiz sözdizimi"}"
+                    if (sourceUrl != null) {
+                        controller.markSubtitleLoadError(sourceUrl, msg, retryable = false)
+                    }
+                    controller.markSubtitleDecodeError(msg)
+                } else {
+                    val msg = when (error) {
+                        is HttpDataSource.InvalidResponseCodeException ->
+                            "Altyazı indirilemedi (HTTP ${error.responseCode})"
+                        is HttpDataSource.HttpDataSourceException ->
+                            "Altyazı indirilemedi (Ağ hatası)"
+                        else ->
+                            "Altyazı yüklenemedi (${error.javaClass.simpleName})"
+                    }
+                    if (sourceUrl != null) {
+                        controller.markSubtitleLoadError(sourceUrl, msg, retryable = true)
+                    } else {
+                        controller.markSubtitleDecodeError(msg)
                     }
                 }
             }
@@ -345,9 +718,9 @@ fun Media3DirectPlayerHost(
                 loadEventInfo: LoadEventInfo,
                 mediaLoadData: MediaLoadData
             ) {
-                val requestUri = loadEventInfo.dataSpec.uri.toString()
-                if (requestUri in supportedSubUrls) {
-                    controller.clearSubtitleLoadError(requestUri)
+                val sourceUrl = controller.resolveSourceUrlForUri(loadEventInfo.dataSpec.uri)
+                if (sourceUrl != null) {
+                    controller.clearSubtitleLoadError(sourceUrl)
                 }
             }
         }
@@ -355,48 +728,26 @@ fun Media3DirectPlayerHost(
         exoPlayer.addListener(playerListener)
         exoPlayer.addAnalyticsListener(analyticsListener)
 
-        val mediaItemBuilder = MediaItem.Builder()
-            .setUri(Uri.parse(link.url))
+        // Attach no unverified remote subtitles initially — downloaded and validated lazily on user selection
+        val initialMediaItem = buildMediaItem(
+            link = link,
+            attachedSubtitles = emptyMap()
+        )
 
-        when {
-            link.url.contains(".m3u8", ignoreCase = true) || link.streamTypeName.contains("HLS", true) ->
-                mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
-            link.url.contains(".mpd", ignoreCase = true) || link.streamTypeName.contains("DASH", true) ->
-                mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+        val prefBuilder = exoPlayer.trackSelectionParameters.buildUpon()
+        prefBuilder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, preferredSubtitleDisabled)
+        if (!preferredSubtitleDisabled && !preferredSubtitleLanguage.isNullOrBlank()) {
+            prefBuilder.setPreferredTextLanguage(preferredSubtitleLanguage)
         }
-
-        if (supportedExternalSubtitles.isNotEmpty()) {
-            val subtitleConfigs = supportedExternalSubtitles.mapIndexed { idx, sub ->
-                MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
-                    .setId("${Media3TrackInspector.EXTERNAL_SUBTITLE_ID_PREFIX}$idx")
-                    .setMimeType(sub.mimeType)
-                    .setLanguage(sub.language)
-                    .setLabel(sub.label)
-                    .build()
-            }
-            mediaItemBuilder.setSubtitleConfigurations(subtitleConfigs)
-        }
-
-        link.drmConfig?.let { drm ->
-            val drmUuid = when {
-                drm.scheme.contains("playready", true) -> C.PLAYREADY_UUID
-                drm.scheme.contains("clearkey", true) -> C.CLEARKEY_UUID
-                else -> C.WIDEVINE_UUID
-            }
-            mediaItemBuilder.setDrmConfiguration(
-                MediaItem.DrmConfiguration.Builder(drmUuid)
-                    .setLicenseUri(drm.licenseUrl)
-                    .setLicenseRequestHeaders(drm.headers)
-                    .build()
-            )
-        }
+        exoPlayer.trackSelectionParameters = prefBuilder.build()
 
         currentOnBuffering(true)
-        exoPlayer.setMediaItem(mediaItemBuilder.build())
+        exoPlayer.setMediaItem(initialMediaItem)
         exoPlayer.playWhenReady = true
         exoPlayer.prepare()
 
         onDispose {
+            controller.markDisposed()
             currentOnControllerReady(null)
             exoPlayer.removeListener(playerListener)
             exoPlayer.removeAnalyticsListener(analyticsListener)
@@ -436,27 +787,124 @@ fun Media3DirectPlayerHost(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                useController = false
+                useController = true
                 controllerAutoShow = false
+                controllerShowTimeoutMs = 4_000
+                setShowSubtitleButton(true)
                 keepScreenOn = true
-                isFocusable = false
-                isFocusableInTouchMode = false
+                isFocusable = !suppressNativeController
+                isFocusableInTouchMode = !suppressNativeController
+                setControllerVisibilityListener(
+                    PlayerView.ControllerVisibilityListener { visibility ->
+                        currentOnNativeControllerVisibilityChanged(visibility == View.VISIBLE)
+                    }
+                )
                 player = exoPlayer
+                applySubtitleAppearance(this, subtitleAppearance)
+                controller.attachPlayerView(this)
             }
         },
         update = { playerView ->
-            playerView.useController = false
+            playerView.useController = true
+            playerView.isFocusable = !suppressNativeController
+            playerView.isFocusableInTouchMode = !suppressNativeController
+            if (suppressNativeController && playerView.isControllerFullyVisible) {
+                playerView.hideController()
+            }
             if (playerView.player !== exoPlayer) {
                 playerView.player = exoPlayer
             }
+            applySubtitleAppearance(playerView, subtitleAppearance)
+            controller.attachPlayerView(playerView)
         },
         onRelease = { playerView ->
+            controller.attachPlayerView(null)
+            playerView.setControllerVisibilityListener(null as PlayerView.ControllerVisibilityListener?)
             playerView.player = null
         },
         modifier = modifier
             .fillMaxSize()
+            .focusProperties {
+                canFocus = !suppressNativeController
+            }
             .testTag("media3_player_view")
     )
+}
+
+private fun applySubtitleAppearance(
+    playerView: PlayerView,
+    appearance: SubtitleAppearanceSettings
+) {
+    val subView = playerView.subtitleView ?: return
+    subView.setFractionalTextSize(appearance.textSize.fractionalSize)
+    subView.setApplyEmbeddedStyles(false)
+    val bgAlpha = (appearance.backgroundOpacity.alphaFraction * 255f).toInt().coerceIn(0, 255)
+    val bgColor = AndroidColor.argb(bgAlpha, 0, 0, 0)
+    val style = CaptionStyleCompat(
+        appearance.stylePreset.foregroundArgb,
+        bgColor,
+        AndroidColor.TRANSPARENT,
+        appearance.stylePreset.edgeType,
+        appearance.stylePreset.edgeColorArgb,
+        null
+    )
+    subView.setStyle(style)
+}
+
+private fun buildMediaItem(
+    link: ResolvedCloudStreamLink,
+    attachedSubtitles: Map<Int, ValidatedSubtitlePayload>
+): MediaItem {
+    val mediaItemBuilder = MediaItem.Builder()
+        .setUri(Uri.parse(link.url))
+
+    when {
+        link.url.contains(".m3u8", ignoreCase = true) || link.streamTypeName.contains("HLS", true) ->
+            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        link.url.contains(".mpd", ignoreCase = true) || link.streamTypeName.contains("DASH", true) ->
+            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+    }
+
+    if (attachedSubtitles.isNotEmpty()) {
+        val subtitleConfigs = attachedSubtitles.entries
+            .sortedBy { it.key }
+            .map { (idx, payload) ->
+                MediaItem.SubtitleConfiguration.Builder(payload.memoryUri)
+                    .setId("${Media3TrackInspector.EXTERNAL_SUBTITLE_ID_PREFIX}$idx")
+                    .setMimeType(payload.mimeType)
+                    .setLanguage(payload.language)
+                    .setLabel(payload.label)
+                    .build()
+            }
+        mediaItemBuilder.setSubtitleConfigurations(subtitleConfigs)
+    }
+
+    link.drmConfig?.let { drm ->
+        val drmUuid = when {
+            drm.scheme.contains("playready", true) -> C.PLAYREADY_UUID
+            drm.scheme.contains("clearkey", true) -> C.CLEARKEY_UUID
+            else -> C.WIDEVINE_UUID
+        }
+        mediaItemBuilder.setDrmConfiguration(
+            MediaItem.DrmConfiguration.Builder(drmUuid)
+                .setLicenseUri(drm.licenseUrl)
+                .setLicenseRequestHeaders(drm.headers)
+                .build()
+        )
+    }
+
+    return mediaItemBuilder.build()
+}
+
+private fun findParserCause(t: Throwable): ParserException? {
+    var cur: Throwable? = t
+    var depth = 0
+    while (cur != null && depth < 8) {
+        if (cur is ParserException) return cur
+        cur = cur.cause
+        depth++
+    }
+    return null
 }
 
 internal fun buildRequestHeadersMap(

@@ -196,8 +196,8 @@ class PlayerTrackAndSyncTest {
     }
 
     @Test
-    fun `PlayerAutoHidePolicy enforces 4 second timer only while playing with no open menu or error`() {
-        assertEquals(4_000L, PlayerAutoHidePolicy.AUTO_HIDE_DELAY_MS)
+    fun `PlayerAutoHidePolicy enforces 8 second timer only while playing, unlocked, and with no open menu or error`() {
+        assertEquals(8_000L, PlayerAutoHidePolicy.AUTO_HIDE_DELAY_MS)
         assertEquals(250L, PlayerAutoHidePolicy.SUBTITLE_SYNC_STEP_MS)
 
         assertTrue(
@@ -205,7 +205,17 @@ class PlayerTrackAndSyncTest {
                 controlsVisible = true,
                 activeMenuOpen = false,
                 hasError = false,
-                isPlaying = true
+                isPlaying = true,
+                controlsLocked = false
+            )
+        )
+        assertFalse(
+            PlayerAutoHidePolicy.shouldScheduleAutoHide(
+                controlsVisible = true,
+                activeMenuOpen = false,
+                hasError = false,
+                isPlaying = true,
+                controlsLocked = true
             )
         )
         assertFalse(
@@ -295,5 +305,239 @@ class PlayerTrackAndSyncTest {
         assertEquals("Provider Two", updated?.providerName)
         assertEquals("https://cdn2.example.com/master.m3u8", updated?.activeLink?.url)
         assertEquals(2, updated?.providerCandidates?.size)
+    }
+
+    @Test
+    fun `Media3TrackInspector reads roleFlags and Label metadata, preserves unknown language, and reflects on-demand subtitle states`() {
+        val labeledAudioGroup = Tracks.Group(
+            TrackGroup(
+                "aud_roles",
+                Format.Builder()
+                    .setId("tr_dub")
+                    .setSampleMimeType(MimeTypes.AUDIO_AAC)
+                    .setLanguage("tr")
+                    .setRoleFlags(C.ROLE_FLAG_DUB)
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .setLabels(listOf(androidx.media3.common.Label("tr", "Türkçe Dublaj")))
+                    .setChannelCount(2)
+                    .build(),
+                Format.Builder()
+                    .setId("en_comm")
+                    .setSampleMimeType(MimeTypes.AUDIO_E_AC3)
+                    .setLanguage("en")
+                    .setRoleFlags(C.ROLE_FLAG_COMMENTARY)
+                    .setChannelCount(6)
+                    .build(),
+                Format.Builder()
+                    .setId("mystery")
+                    .setSampleMimeType(MimeTypes.AUDIO_AAC)
+                    .setLanguage("und")
+                    .setLabel(null)
+                    .setChannelCount(2)
+                    .build()
+            ),
+            true,
+            intArrayOf(C.FORMAT_HANDLED, C.FORMAT_HANDLED, C.FORMAT_HANDLED),
+            booleanArrayOf(true, false, false)
+        )
+
+        val externalSubs = listOf(
+            ResolvedSubtitleTrack(
+                url = "https://sub.example.com/pending?id=1",
+                language = "tr",
+                label = "Türkçe",
+                mimeType = "",
+                formatFromUrlKnown = false,
+                isSupported = true
+            ),
+            ResolvedSubtitleTrack(
+                url = "https://sub.example.com/retry.vtt",
+                language = "en",
+                label = "İngilizce",
+                mimeType = MimeTypes.TEXT_VTT,
+                formatFromUrlKnown = true,
+                isSupported = true
+            ),
+            ResolvedSubtitleTrack(
+                url = "https://sub.example.com/broken.srt",
+                language = "de",
+                label = "Almanca",
+                mimeType = MimeTypes.APPLICATION_SUBRIP,
+                formatFromUrlKnown = true,
+                isSupported = true
+            )
+        )
+
+        val state = Media3TrackInspector.buildTrackState(
+            tracks = Tracks(listOf(labeledAudioGroup)),
+            subtitlesDisabledByUser = false,
+            supportedExternalSubtitles = externalSubs,
+            allExternalSubtitles = externalSubs,
+            subtitleErrorsByUrl = mapOf(
+                "https://sub.example.com/retry.vtt" to "Altyazı indirilemedi (HTTP 503)",
+                "https://sub.example.com/broken.srt" to "Altyazı ayrıştırılamadı (ParserException)"
+            ),
+            subtitleDecodeError = null,
+            isPlaying = true,
+            subtitleOffsetMs = 0L,
+            hasAudioOverride = true,
+            subtitleLoadingUrl = "https://sub.example.com/pending?id=1",
+            retryableErrorUrls = setOf("https://sub.example.com/retry.vtt"),
+            separateDubLinks = listOf(
+                SeparateDubLinkInfo(0, "FastCDN · 1080p", "Türkçe Dublaj", "1080p")
+            )
+        )
+
+        assertFalse(state.isAutoAudioSelected)
+        assertEquals(3, state.audioTracks.size)
+        assertTrue(state.audioTracks[0].displayName.contains("Türkçe Dublaj"))
+        assertTrue(state.audioTracks[0].detailSummary.contains("Dublaj"))
+        assertTrue(state.audioTracks[0].isDefaultFlag)
+        assertTrue(state.audioTracks[0].hasLanguageMetadata)
+
+        assertTrue(state.audioTracks[1].detailSummary.contains("Yorum"))
+
+        assertEquals("Bilinmeyen Dil", state.audioTracks[2].displayName)
+        assertFalse(state.audioTracks[2].hasLanguageMetadata)
+
+        assertEquals(3, state.subtitleTracks.size)
+        // Track 0: currently downloading & pending verification
+        assertTrue(state.subtitleTracks[0].isLoading)
+        assertTrue(state.subtitleTracks[0].isSupported)
+        assertTrue(state.subtitleTracks[0].formatPendingVerification)
+
+        // Track 1: download error is retryable -> remains selectable
+        assertTrue(state.subtitleTracks[1].canRetryOnError)
+        assertTrue(state.subtitleTracks[1].isSupported)
+
+        // Track 2: ParserException is NOT retryable -> marked unsupported
+        assertFalse(state.subtitleTracks[2].canRetryOnError)
+        assertFalse(state.subtitleTracks[2].isSupported)
+        assertTrue(state.subtitleTracks[2].unsupportedReason?.contains("ParserException") == true)
+
+        assertEquals(1, state.separateDubLinks.size)
+    }
+
+    @Test
+    fun `Media3TrackInspector extracts videoQualityLabel and classifies local-file subtitle as LOCAL_FILE`() {
+        val videoGroup = Tracks.Group(
+            TrackGroup(
+                "vid",
+                Format.Builder()
+                    .setSampleMimeType(MimeTypes.VIDEO_H264)
+                    .setWidth(1920)
+                    .setHeight(1080)
+                    .build()
+            ),
+            true,
+            intArrayOf(C.FORMAT_HANDLED),
+            booleanArrayOf(true)
+        )
+        val localSub = ResolvedSubtitleTrack(
+            url = "local-file://1234/film.tr.srt",
+            language = "tr",
+            label = "film.tr",
+            mimeType = MimeTypes.APPLICATION_SUBRIP,
+            isSupported = true,
+            formatFromUrlKnown = true
+        )
+        val textGroup = Tracks.Group(
+            TrackGroup(
+                "txt_local",
+                Format.Builder()
+                    .setId("cs_ext_0")
+                    .setSampleMimeType(MimeTypes.APPLICATION_SUBRIP)
+                    .setLanguage("tr")
+                    .setLabel("film.tr")
+                    .build()
+            ),
+            true,
+            intArrayOf(C.FORMAT_HANDLED),
+            booleanArrayOf(true)
+        )
+
+        val state = Media3TrackInspector.buildTrackState(
+            tracks = Tracks(listOf(videoGroup, textGroup)),
+            subtitlesDisabledByUser = false,
+            supportedExternalSubtitles = listOf(localSub),
+            allExternalSubtitles = listOf(localSub),
+            subtitleErrorsByUrl = emptyMap(),
+            subtitleDecodeError = null,
+            isPlaying = true,
+            subtitleOffsetMs = 0L
+        )
+
+        assertEquals("1080p", state.videoQualityLabel)
+        assertEquals(1, state.subtitleTracks.size)
+        assertEquals(SubtitleSourceType.LOCAL_FILE, state.subtitleTracks.first().sourceType)
+    }
+
+    @Test
+    fun `SubtitleSearchService combines session subtitles and OpenSubtitles catalog and filters by language and query`() = kotlinx.coroutines.runBlocking {
+        val fakeClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                assertTrue(url.contains("/series/tt0944947:1:2.json"))
+                val body = """
+                    {
+                      "subtitles": [
+                        {"id": "101", "url": "https://dl.opensubtitles.org/en_101.srt", "lang": "eng"},
+                        {"id": "102", "url": "https://dl.opensubtitles.org/tr_102.srt", "lang": "tur"}
+                      ]
+                    }
+                """.trimIndent()
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(okhttp3.ResponseBody.Companion.run { body.toResponseBody(null) })
+                    .build()
+            }
+            .build()
+
+        val sessionSubs = listOf(
+            ResolvedSubtitleTrack(
+                url = "https://cs.example.com/sub_tr.vtt",
+                language = "tr",
+                label = "TR Provider",
+                mimeType = MimeTypes.TEXT_VTT,
+                isSupported = true
+            )
+        )
+
+        val allRes = SubtitleSearchService.searchSubtitles(
+            mediaType = MediaType.TV,
+            imdbId = "tt0944947",
+            mediaTitle = "Örnek Dizi",
+            season = 1,
+            episode = 2,
+            providerName = "HDFilm",
+            sessionSubtitles = sessionSubs,
+            languageFilterCode = "",
+            customQuery = "",
+            httpClient = fakeClient
+        ) as SubtitleSearchUiState.Results
+
+        assertEquals(3, allRes.items.size)
+        assertEquals("tr", allRes.items.first().languageCode)
+        assertTrue(allRes.querySummary.contains("S01B02"))
+        assertTrue(allRes.querySummary.contains("tt0944947"))
+
+        val trOnly = SubtitleSearchService.searchSubtitles(
+            mediaType = MediaType.TV,
+            imdbId = "tt0944947",
+            mediaTitle = "Örnek Dizi",
+            season = 1,
+            episode = 2,
+            providerName = "HDFilm",
+            sessionSubtitles = sessionSubs,
+            languageFilterCode = "tr",
+            customQuery = "opensubtitles",
+            httpClient = fakeClient
+        ) as SubtitleSearchUiState.Results
+
+        assertEquals(1, trOnly.items.size)
+        assertEquals("https://dl.opensubtitles.org/tr_102.srt", trOnly.items.first().downloadUrl)
     }
 }

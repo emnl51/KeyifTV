@@ -8,31 +8,49 @@ package com.keyif.tv.ui.player
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -40,18 +58,55 @@ import com.keyif.tv.domain.player.PlayerAudioTrack
 import com.keyif.tv.domain.player.PlayerAutoHidePolicy
 import com.keyif.tv.domain.player.PlayerSubtitleTrack
 import com.keyif.tv.domain.player.PlayerTrackState
+import com.keyif.tv.domain.player.SubtitleAppearanceSettings
+import com.keyif.tv.domain.player.SubtitleBackgroundOpacity
+import com.keyif.tv.domain.player.SubtitleSearchResult
+import com.keyif.tv.domain.player.SubtitleSearchUiState
+import com.keyif.tv.domain.player.SubtitleSourceType
+import com.keyif.tv.domain.player.SubtitleStylePreset
+import com.keyif.tv.domain.player.SubtitleTextSizePreset
 import com.keyif.tv.ui.components.KeyifTvButton
+import com.keyif.tv.ui.components.KeyifTvFilterChip
 import com.keyif.tv.ui.components.KeyifTvOutlinedButton
 import com.keyif.tv.ui.theme.KeyifTvColors
+
+enum class SubtitleMenuTab(val label: String, val tagSuffix: String) {
+    SELECT("Seçim", "select"),
+    SEARCH("Arama", "search"),
+    SYNC("Senkronizasyon", "sync"),
+    STYLE("Görünüm", "style"),
+    LOCAL("Dosyadan", "local")
+}
 
 @Composable
 internal fun SubtitlesFloatingCardContent(
     trackState: PlayerTrackState,
     closeFocusRequester: FocusRequester,
+    initialTab: SubtitleMenuTab = SubtitleMenuTab.SELECT,
+    subtitleSearchState: SubtitleSearchUiState = SubtitleSearchUiState.Idle,
+    subtitleSearchContextLabel: String = "",
+    subtitleAppearance: SubtitleAppearanceSettings = SubtitleAppearanceSettings(),
+    onInteraction: () -> Unit = {},
     onSelectSubtitle: (PlayerSubtitleTrack) -> Unit,
     onDisableSubtitles: () -> Unit,
+    onAdjustSubtitleOffset: (Long) -> Unit = {},
+    onResetSubtitleOffset: () -> Unit = {},
+    onSearchSubtitles: (languageCode: String, query: String) -> Unit = { _, _ -> },
+    onSelectSearchedSubtitle: (SubtitleSearchResult) -> Unit = {},
+    onUpdateSubtitleAppearance: (SubtitleAppearanceSettings) -> Unit = {},
+    onPickLocalSubtitleFile: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
+    var searchLangFilter by remember { mutableStateOf("") }
+    var searchQueryText by remember { mutableStateOf("") }
+
+    LaunchedEffect(activeTab) {
+        if (activeTab == SubtitleMenuTab.SEARCH && subtitleSearchState is SubtitleSearchUiState.Idle) {
+            onSearchSubtitles(searchLangFilter, searchQueryText)
+        }
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -70,23 +125,30 @@ internal fun SubtitlesFloatingCardContent(
             )
             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
-                    text = "Altyazı Yönetimi",
+                    text = "Altyazı",
                     style = MaterialTheme.typography.titleMedium,
                     color = KeyifTvColors.TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val supportedCount = trackState.subtitleTracks.count { it.isSupported }
-                val summary = if (trackState.subtitleTracks.isEmpty()) {
-                    "Altyazı algılanmadı"
-                } else {
-                    "$supportedCount desteklenen · ${trackState.subtitleTracks.size} toplam"
+                val summary = when {
+                    trackState.subtitleLoadingUrl != null -> "Altyazı indiriliyor ve doğrulanıyor..."
+                    trackState.subtitlesDisabled -> "Altyazı kapalı"
+                    trackState.selectedSubtitleTrack != null ->
+                        "Aktif: ${trackState.selectedSubtitleTrack!!.displayName}"
+                    trackState.subtitleTracks.isEmpty() -> "Altyazı bulunmadı · Arama veya dosya ekleyin"
+                    else -> "${trackState.subtitleTracks.count { it.isSupported }} kullanılabilir altyazı"
                 }
                 Text(
                     text = summary,
                     style = MaterialTheme.typography.labelMedium,
-                    color = KeyifTvColors.TextSecondary,
-                    maxLines = 1
+                    color = if (trackState.subtitleLoadingUrl != null) {
+                        KeyifTvColors.PrimaryAmber
+                    } else {
+                        KeyifTvColors.TextSecondary
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -100,6 +162,27 @@ internal fun SubtitlesFloatingCardContent(
         ) {
             Icon(Icons.Filled.Close, contentDescription = "Kapat", modifier = Modifier.size(16.dp))
             Text("Kapat", modifier = Modifier.padding(start = 4.dp))
+        }
+    }
+
+    // Unified 5-tab bar under Altyazı
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .focusRestorer()
+    ) {
+        items(SubtitleMenuTab.entries, key = { it.name }) { tab ->
+            KeyifTvFilterChip(
+                selected = activeTab == tab,
+                onClick = {
+                    onInteraction()
+                    activeTab = tab
+                },
+                modifier = Modifier.testTag("player_subtitle_tab_${tab.tagSuffix}")
+            ) {
+                Text(tab.label)
+            }
         }
     }
 
@@ -128,6 +211,105 @@ internal fun SubtitlesFloatingCardContent(
         }
     }
 
+    when (activeTab) {
+        SubtitleMenuTab.SELECT -> {
+            SubtitleSelectionSection(
+                trackState = trackState,
+                onSelectSubtitle = {
+                    onInteraction()
+                    onSelectSubtitle(it)
+                },
+                onDisableSubtitles = {
+                    onInteraction()
+                    onDisableSubtitles()
+                },
+                onOpenSearchTab = {
+                    onInteraction()
+                    activeTab = SubtitleMenuTab.SEARCH
+                },
+                onOpenLocalTab = {
+                    onInteraction()
+                    activeTab = SubtitleMenuTab.LOCAL
+                }
+            )
+        }
+
+        SubtitleMenuTab.SEARCH -> {
+            SubtitleSearchSection(
+                searchState = subtitleSearchState,
+                contextLabel = subtitleSearchContextLabel,
+                selectedLanguageCode = searchLangFilter,
+                queryText = searchQueryText,
+                isDownloading = trackState.subtitleLoadingUrl != null,
+                onLanguageFilterChange = { lang ->
+                    onInteraction()
+                    searchLangFilter = lang
+                    onSearchSubtitles(lang, searchQueryText)
+                },
+                onQueryTextChange = {
+                    onInteraction()
+                    searchQueryText = it
+                },
+                onRunSearch = {
+                    onInteraction()
+                    onSearchSubtitles(searchLangFilter, searchQueryText)
+                },
+                onSelectResult = { res ->
+                    onInteraction()
+                    onSelectSearchedSubtitle(res)
+                    activeTab = SubtitleMenuTab.SELECT
+                }
+            )
+        }
+
+        SubtitleMenuTab.SYNC -> {
+            SubtitleSyncSection(
+                trackState = trackState,
+                onAdjustOffset = { delta ->
+                    onInteraction()
+                    onAdjustSubtitleOffset(delta)
+                },
+                onResetOffset = {
+                    onInteraction()
+                    onResetSubtitleOffset()
+                }
+            )
+        }
+
+        SubtitleMenuTab.STYLE -> {
+            SubtitleAppearanceSection(
+                appearance = subtitleAppearance,
+                onUpdate = { next ->
+                    onInteraction()
+                    onUpdateSubtitleAppearance(next)
+                }
+            )
+        }
+
+        SubtitleMenuTab.LOCAL -> {
+            SubtitleLocalFileSection(
+                localTracks = trackState.subtitleTracks.filter { it.sourceType == SubtitleSourceType.LOCAL_FILE },
+                onPickFile = {
+                    onInteraction()
+                    onPickLocalSubtitleFile()
+                },
+                onSelectSubtitle = {
+                    onInteraction()
+                    onSelectSubtitle(it)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SubtitleSelectionSection(
+    trackState: PlayerTrackState,
+    onSelectSubtitle: (PlayerSubtitleTrack) -> Unit,
+    onDisableSubtitles: () -> Unit,
+    onOpenSearchTab: () -> Unit,
+    onOpenLocalTab: () -> Unit
+) {
     if (trackState.subtitleTracks.isEmpty()) {
         Column(
             modifier = Modifier
@@ -136,7 +318,7 @@ internal fun SubtitlesFloatingCardContent(
                 .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(12.dp))
                 .padding(16.dp)
                 .testTag("player_subtitle_empty_state"),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 text = "Bu kaynakta altyazı bulunamadı",
@@ -148,6 +330,26 @@ internal fun SubtitlesFloatingCardContent(
                 style = MaterialTheme.typography.bodyMedium,
                 color = KeyifTvColors.TextSecondary
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KeyifTvOutlinedButton(
+                    onClick = onOpenSearchTab,
+                    borderColor = KeyifTvColors.PrimaryAmber,
+                    focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Altyazı Ara")
+                }
+                KeyifTvOutlinedButton(
+                    onClick = onOpenLocalTab,
+                    borderColor = KeyifTvColors.HairlineBorder,
+                    focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Dosyadan Yükle")
+                }
+            }
         }
         return
     }
@@ -187,7 +389,8 @@ internal fun SubtitlesFloatingCardContent(
             if (track.isSupported) {
                 val selected = !trackState.subtitlesDisabled && track.isSelected
                 KeyifTvButton(
-                    onClick = { onSelectSubtitle(track) },
+                    onClick = { if (!track.isLoading) onSelectSubtitle(track) },
+                    enabled = !track.isLoading,
                     containerColor = if (selected) KeyifTvColors.PrimaryAmber else KeyifTvColors.Surface,
                     contentColor = if (selected) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
                     focusedContainerColor = Color(0xFFFBBF24),
@@ -213,17 +416,37 @@ internal fun SubtitlesFloatingCardContent(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val formatBadge = if (track.formatPendingVerification) {
+                                "Seçilince doğrulanır"
+                            } else {
+                                shortSubtitleMimeLabel(track.mimeType)
+                            }
                             Text(
-                                text = "${track.sourceType.badgeLabel} · ${shortSubtitleMimeLabel(track.mimeType)}",
+                                text = "${track.sourceType.badgeLabel} · $formatBadge",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (selected) Color(0xFF0B0E14) else KeyifTvColors.TextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (track.errorMessage != null && track.canRetryOnError) {
+                                Text(
+                                    text = "${track.errorMessage} · Tekrar dene",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) Color(0xFF7F1D1D) else KeyifTvColors.CrimsonAlert,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                        if (selected) {
+                        val statusBadge = when {
+                            track.isLoading -> "İndiriliyor..."
+                            selected -> "Aktif"
+                            track.canRetryOnError -> "Tekrar Dene"
+                            else -> null
+                        }
+                        if (statusBadge != null) {
                             Text(
-                                text = "Aktif",
+                                text = statusBadge,
                                 style = MaterialTheme.typography.labelMedium,
                                 modifier = Modifier.padding(start = 8.dp)
                             )
@@ -231,7 +454,6 @@ internal fun SubtitlesFloatingCardContent(
                     }
                 }
             } else {
-                // Non-selectable incompatibility/load-error notice — never faked as working
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -275,10 +497,478 @@ internal fun SubtitlesFloatingCardContent(
 }
 
 @Composable
+private fun SubtitleSearchSection(
+    searchState: SubtitleSearchUiState,
+    contextLabel: String,
+    selectedLanguageCode: String,
+    queryText: String,
+    isDownloading: Boolean,
+    onLanguageFilterChange: (String) -> Unit,
+    onQueryTextChange: (String) -> Unit,
+    onRunSearch: () -> Unit,
+    onSelectResult: (SubtitleSearchResult) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("player_subtitle_search_panel"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (contextLabel.isNotBlank()) {
+            Text(
+                text = contextLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = KeyifTvColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .background(KeyifTvColors.Surface, RoundedCornerShape(10.dp))
+                    .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                if (queryText.isEmpty()) {
+                    Text(
+                        text = "Dil veya sürüm ara (isteğe bağlı)...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = KeyifTvColors.TextMuted,
+                        maxLines = 1
+                    )
+                }
+                BasicTextField(
+                    value = queryText,
+                    onValueChange = onQueryTextChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = KeyifTvColors.TextPrimary),
+                    cursorBrush = SolidColor(KeyifTvColors.PrimaryAmber),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onRunSearch() }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("player_subtitle_search_input")
+                )
+            }
+
+            KeyifTvButton(
+                onClick = onRunSearch,
+                containerColor = KeyifTvColors.PrimaryAmber,
+                contentColor = Color(0xFF0B0E14),
+                focusedContainerColor = Color(0xFFFBBF24),
+                focusedContentColor = Color(0xFF0B0E14),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.testTag("player_subtitle_search_button")
+            ) {
+                Icon(Icons.Filled.Search, contentDescription = "Ara", modifier = Modifier.size(16.dp))
+                Text("Ara", modifier = Modifier.padding(start = 4.dp))
+            }
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            listOf("" to "Tümü", "tr" to "Türkçe", "en" to "İngilizce").forEach { (code, label) ->
+                KeyifTvFilterChip(
+                    selected = selectedLanguageCode == code,
+                    onClick = { onLanguageFilterChange(code) },
+                    modifier = Modifier.testTag("player_subtitle_lang_filter_${code.ifBlank { "all" }}")
+                ) {
+                    Text(label)
+                }
+            }
+        }
+
+        when (searchState) {
+            SubtitleSearchUiState.Idle,
+            SubtitleSearchUiState.Loading -> {
+                Text(
+                    text = "Altyazı kaynakları taranıyor...",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = KeyifTvColors.PrimaryAmber,
+                    modifier = Modifier
+                        .padding(vertical = 8.dp)
+                        .testTag("player_subtitle_search_loading")
+                )
+            }
+
+            is SubtitleSearchUiState.Error -> {
+                Text(
+                    text = searchState.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = KeyifTvColors.CrimsonAlert,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(KeyifTvColors.Surface, RoundedCornerShape(10.dp))
+                        .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(10.dp))
+                        .padding(12.dp)
+                        .testTag("player_subtitle_search_error")
+                )
+            }
+
+            is SubtitleSearchUiState.Results -> {
+                if (searchState.items.isEmpty()) {
+                    Text(
+                        text = "Eşleşen altyazı bulunamadı. Farklı bir dil filtresi veya sorgu deneyin.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = KeyifTvColors.TextSecondary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(KeyifTvColors.Surface, RoundedCornerShape(10.dp))
+                            .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(10.dp))
+                            .padding(12.dp)
+                            .testTag("player_subtitle_search_empty")
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        itemsIndexed(searchState.items, key = { idx, item -> "sr_${idx}_${item.id}" }) { idx, item ->
+                            KeyifTvButton(
+                                onClick = { if (!isDownloading) onSelectResult(item) },
+                                enabled = !isDownloading,
+                                containerColor = KeyifTvColors.Surface,
+                                contentColor = KeyifTvColors.TextPrimary,
+                                focusedContainerColor = KeyifTvColors.PrimaryAmber,
+                                focusedContentColor = Color(0xFF0B0E14),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("player_subtitle_search_result_$idx")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "${item.languageLabel} · ${item.title}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val meta = listOfNotNull(
+                                            item.providerLabel,
+                                            item.formatHint.takeIf { it.isNotBlank() }
+                                        ).joinToString(" · ")
+                                        Text(
+                                            text = meta,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = KeyifTvColors.TextSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isDownloading) "Yükleniyor..." else "Yükle",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(start = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubtitleSyncSection(
+    trackState: PlayerTrackState,
+    onAdjustOffset: (Long) -> Unit,
+    onResetOffset: () -> Unit
+) {
+    val offsetMs = trackState.subtitleOffsetMs
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("player_subtitle_sync_panel"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(KeyifTvColors.Surface, RoundedCornerShape(12.dp))
+                .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(12.dp))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = PlayerAutoHidePolicy.formatOffsetMs(offsetMs),
+                style = MaterialTheme.typography.headlineMedium,
+                color = KeyifTvColors.PrimaryAmber,
+                modifier = Modifier.testTag("player_sync_offset_value")
+            )
+            val hint = when {
+                offsetMs < 0L -> "Altyazı daha erken gösteriliyor"
+                offsetMs > 0L -> "Altyazı daha geç gösteriliyor"
+                else -> "Varsayılan zamanlama (250 ms adımlarla ayar)"
+            }
+            Text(
+                text = hint,
+                style = MaterialTheme.typography.labelMedium,
+                color = KeyifTvColors.TextSecondary
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRestorer(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            KeyifTvButton(
+                onClick = { onAdjustOffset(-PlayerAutoHidePolicy.SUBTITLE_SYNC_STEP_MS) },
+                containerColor = KeyifTvColors.Surface,
+                contentColor = KeyifTvColors.TextPrimary,
+                focusedContainerColor = KeyifTvColors.PrimaryAmber,
+                focusedContentColor = Color(0xFF0B0E14),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("player_sync_minus_button")
+            ) {
+                Text("-250 ms (Erken)")
+            }
+
+            KeyifTvButton(
+                onClick = { onAdjustOffset(PlayerAutoHidePolicy.SUBTITLE_SYNC_STEP_MS) },
+                containerColor = KeyifTvColors.Surface,
+                contentColor = KeyifTvColors.TextPrimary,
+                focusedContainerColor = KeyifTvColors.PrimaryAmber,
+                focusedContentColor = Color(0xFF0B0E14),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("player_sync_plus_button")
+            ) {
+                Text("+250 ms (Gecikmeli)")
+            }
+        }
+
+        KeyifTvOutlinedButton(
+            onClick = onResetOffset,
+            borderColor = KeyifTvColors.PrimaryAmber,
+            focusedBorderColor = KeyifTvColors.PrimaryAmber,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("player_sync_reset_button")
+        ) {
+            Text("Sıfırla (0 ms)")
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SubtitleAppearanceSection(
+    appearance: SubtitleAppearanceSettings,
+    onUpdate: (SubtitleAppearanceSettings) -> Unit
+) {
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("player_subtitle_style_panel")
+    ) {
+        item(key = "preview") {
+            val previewFontSize = when (appearance.textSize) {
+                SubtitleTextSizePreset.SMALL -> 14.sp
+                SubtitleTextSizePreset.NORMAL -> 17.sp
+                SubtitleTextSizePreset.LARGE -> 20.sp
+                SubtitleTextSizePreset.EXTRA_LARGE -> 23.sp
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(KeyifTvColors.Surface, RoundedCornerShape(10.dp))
+                    .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(10.dp))
+                    .padding(vertical = 8.dp, horizontal = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Örnek Altyazı Görünümü",
+                    fontSize = previewFontSize,
+                    color = Color(appearance.stylePreset.foregroundArgb),
+                    modifier = Modifier
+                        .background(
+                            Color.Black.copy(alpha = appearance.backgroundOpacity.alphaFraction),
+                            RoundedCornerShape(6.dp)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        item(key = "size") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Yazı Boyutu", style = MaterialTheme.typography.labelMedium, color = KeyifTvColors.TextSecondary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SubtitleTextSizePreset.entries.forEach { size ->
+                        KeyifTvFilterChip(
+                            selected = appearance.textSize == size,
+                            onClick = { onUpdate(appearance.copy(textSize = size)) },
+                            modifier = Modifier.testTag("player_subtitle_size_${size.name.lowercase()}")
+                        ) {
+                            Text(size.label)
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "style") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Renk ve Stil", style = MaterialTheme.typography.labelMedium, color = KeyifTvColors.TextSecondary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SubtitleStylePreset.entries.forEach { preset ->
+                        KeyifTvFilterChip(
+                            selected = appearance.stylePreset == preset,
+                            onClick = { onUpdate(appearance.copy(stylePreset = preset)) },
+                            modifier = Modifier.testTag("player_subtitle_color_${preset.name.lowercase()}")
+                        ) {
+                            Text(preset.label)
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "bg") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Arka Plan Opaklığı", style = MaterialTheme.typography.labelMedium, color = KeyifTvColors.TextSecondary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SubtitleBackgroundOpacity.entries.forEach { bg ->
+                        KeyifTvFilterChip(
+                            selected = appearance.backgroundOpacity == bg,
+                            onClick = { onUpdate(appearance.copy(backgroundOpacity = bg)) },
+                            modifier = Modifier.testTag("player_subtitle_bg_${bg.name.lowercase()}")
+                        ) {
+                            Text(bg.label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubtitleLocalFileSection(
+    localTracks: List<PlayerSubtitleTrack>,
+    onPickFile: () -> Unit,
+    onSelectSubtitle: (PlayerSubtitleTrack) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("player_subtitle_local_panel"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(KeyifTvColors.Surface, RoundedCornerShape(12.dp))
+                .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(12.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Cihazdan Altyazı Yükle",
+                style = MaterialTheme.typography.titleMedium,
+                color = KeyifTvColors.TextPrimary
+            )
+            Text(
+                text = "Desteklenen biçimler: SRT, WebVTT, ASS/SSA ve TTML. Dosya Media3 ayrıştırıcısı ile doğrulanır.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = KeyifTvColors.TextSecondary
+            )
+            KeyifTvButton(
+                onClick = onPickFile,
+                containerColor = KeyifTvColors.PrimaryAmber,
+                contentColor = Color(0xFF0B0E14),
+                focusedContainerColor = Color(0xFFFBBF24),
+                focusedContentColor = Color(0xFF0B0E14),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("player_subtitle_pick_file_button")
+            ) {
+                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text("Altyazı Dosyası Seç", modifier = Modifier.padding(start = 8.dp))
+            }
+        }
+
+        if (localTracks.isNotEmpty()) {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                itemsIndexed(localTracks, key = { idx, tr -> "loc_${idx}_${tr.id}" }) { idx, track ->
+                    KeyifTvOutlinedButton(
+                        onClick = { onSelectSubtitle(track) },
+                        borderColor = if (track.isSelected) KeyifTvColors.PrimaryAmber else KeyifTvColors.HairlineBorder,
+                        focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("player_subtitle_local_track_$idx")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${track.displayName} · ${shortSubtitleMimeLabel(track.mimeType)}",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (track.isSelected) {
+                                Text("Aktif", color = KeyifTvColors.PrimaryAmber)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun AudioFloatingCardContent(
     trackState: PlayerTrackState,
     closeFocusRequester: FocusRequester,
     onSelectAudio: (PlayerAudioTrack) -> Unit,
+    onSelectAutoAudio: () -> Unit = {},
+    onOpenSources: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     Row(
@@ -305,8 +995,13 @@ internal fun AudioFloatingCardContent(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val summaryText = when (trackState.audioTracks.size) {
+                    0 -> "Parça bilgisi bulunmuyor"
+                    1 -> "Tek ses parçası mevcut"
+                    else -> "${trackState.audioTracks.size} ses parçası algılandı"
+                }
                 Text(
-                    text = "${trackState.audioTracks.size} ses parçası algılandı",
+                    text = summaryText,
                     style = MaterialTheme.typography.labelMedium,
                     color = KeyifTvColors.TextSecondary,
                     maxLines = 1
@@ -330,59 +1025,228 @@ internal fun AudioFloatingCardContent(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        itemsIndexed(trackState.audioTracks, key = { idx, item -> "aud_${idx}_${item.id}" }) { idx, track ->
-            val selected = track.isSelected
-            KeyifTvButton(
-                onClick = { onSelectAudio(track) },
-                enabled = track.isSupported,
-                containerColor = if (selected) KeyifTvColors.PrimaryAmber else KeyifTvColors.Surface,
-                contentColor = if (selected) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
-                focusedContainerColor = Color(0xFFFBBF24),
-                focusedContentColor = Color(0xFF0B0E14),
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("player_audio_track_$idx")
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+        when {
+            trackState.audioTracks.isEmpty() -> {
+                item(key = "audio_empty") {
                     Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(KeyifTvColors.Surface, RoundedCornerShape(12.dp))
+                            .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(12.dp))
+                            .padding(14.dp)
+                            .testTag("player_audio_empty_state"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = track.displayName,
+                            text = "Parça bilgisi bulunmuyor",
                             style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = KeyifTvColors.TextPrimary
                         )
-                        val detail = track.detailSummary.ifBlank {
-                            if (track.languageCode.isNotBlank()) track.languageCode.uppercase() else "Standart akış"
-                        }
                         Text(
-                            text = detail,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (selected) Color(0xFF0B0E14) else KeyifTvColors.TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = "Bu medya akışı için kullanılabilir ses parçası bilgisi alınamadı.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = KeyifTvColors.TextSecondary
                         )
                     }
-                    when {
-                        selected -> Text(
-                            text = "Aktif",
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(start = 8.dp)
+                }
+            }
+
+            trackState.audioTracks.size == 1 -> {
+                val singleTrack = trackState.audioTracks.first()
+                item(key = "audio_single_readonly") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(KeyifTvColors.Surface, RoundedCornerShape(12.dp))
+                            .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(12.dp))
+                            .padding(14.dp)
+                            .testTag("player_audio_single_track_info"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (singleTrack.hasLanguageMetadata) {
+                                singleTrack.displayName
+                            } else {
+                                "Tek Ses Parçası"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = KeyifTvColors.TextPrimary
                         )
-                        !track.isSupported -> Text(
-                            text = "Desteklenmiyor",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = KeyifTvColors.CrimsonAlert,
-                            modifier = Modifier.padding(start = 8.dp)
+                        val infoParts = buildList {
+                            add("Bu akışta yalnızca tek ses parçası mevcut")
+                            if (!singleTrack.hasLanguageMetadata) {
+                                add("Parça dil bilgisi bulunmuyor")
+                            }
+                            if (singleTrack.detailSummary.isNotBlank()) {
+                                add(singleTrack.detailSummary)
+                            }
+                        }
+                        Text(
+                            text = infoParts.joinToString(" · "),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = KeyifTvColors.TextSecondary
                         )
+                    }
+                }
+            }
+
+            else -> {
+                item(key = "audio_auto") {
+                    val isAuto = trackState.isAutoAudioSelected
+                    KeyifTvButton(
+                        onClick = onSelectAutoAudio,
+                        containerColor = if (isAuto) KeyifTvColors.PrimaryAmber else KeyifTvColors.Surface,
+                        contentColor = if (isAuto) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
+                        focusedContainerColor = Color(0xFFFBBF24),
+                        focusedContentColor = Color(0xFF0B0E14),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("player_audio_auto_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Otomatik (Akış Varsayılanı)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Varsayılan ses parçası seçimine izin ver",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isAuto) Color(0xFF0B0E14) else KeyifTvColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (isAuto) {
+                                Text(
+                                    text = "Aktif",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(start = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                itemsIndexed(trackState.audioTracks, key = { idx, item -> "aud_${idx}_${item.id}" }) { idx, track ->
+                    val manualSelected = !trackState.isAutoAudioSelected && track.isSelected
+                    val activeViaAuto = trackState.isAutoAudioSelected && track.isSelected
+                    KeyifTvButton(
+                        onClick = { onSelectAudio(track) },
+                        enabled = track.isSupported,
+                        containerColor = if (manualSelected) KeyifTvColors.PrimaryAmber else KeyifTvColors.Surface,
+                        contentColor = if (manualSelected) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
+                        focusedContainerColor = Color(0xFFFBBF24),
+                        focusedContentColor = Color(0xFF0B0E14),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("player_audio_track_$idx")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = track.displayName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val detail = buildList {
+                                    if (!track.hasLanguageMetadata) {
+                                        add("Parça dil bilgisi bulunmuyor")
+                                    } else if (track.languageCode.isNotBlank()) {
+                                        add(track.languageCode.uppercase())
+                                    }
+                                    if (track.detailSummary.isNotBlank()) {
+                                        add(track.detailSummary)
+                                    }
+                                }.joinToString(" · ").ifBlank { "Standart akış" }
+                                Text(
+                                    text = detail,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (manualSelected) Color(0xFF0B0E14) else KeyifTvColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            when {
+                                manualSelected -> Text(
+                                    text = "Aktif",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(start = 8.dp)
+                                )
+                                activeViaAuto -> Text(
+                                    text = "Oto · Çalıyor",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = KeyifTvColors.PrimaryAmber,
+                                    modifier = Modifier.padding(start = 8.dp)
+                                )
+                                !track.isSupported -> Text(
+                                    text = "Desteklenmiyor",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = KeyifTvColors.CrimsonAlert,
+                                    modifier = Modifier.padding(start = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (trackState.separateDubLinks.isNotEmpty()) {
+            item(key = "audio_separate_dubs") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(KeyifTvColors.PrimaryAmber.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                        .border(1.dp, KeyifTvColors.PrimaryAmber.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        .padding(12.dp)
+                        .testTag("player_audio_separate_dubs_card"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Ayrı Dublaj / Dil Bağlantıları Mevcut",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = KeyifTvColors.PrimaryAmber
+                    )
+                    val variantsText = trackState.separateDubLinks.joinToString(", ") {
+                        "${it.language} (${it.qualityLabel})"
+                    }
+                    Text(
+                        text = "Sağlayıcı farklı dilleri ayrı video kaynağı olarak sunuyor: $variantsText",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = KeyifTvColors.TextSecondary
+                    )
+                    KeyifTvOutlinedButton(
+                        onClick = onOpenSources,
+                        borderColor = KeyifTvColors.PrimaryAmber,
+                        focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("player_audio_open_sources_button")
+                    ) {
+                        Text("Kaynaklar Menüsünü Aç")
                     }
                 }
             }
@@ -445,80 +1309,11 @@ internal fun SyncFloatingCardContent(
         }
     }
 
-    val offsetMs = trackState.subtitleOffsetMs
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(KeyifTvColors.Surface, RoundedCornerShape(12.dp))
-            .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(12.dp))
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Text(
-            text = PlayerAutoHidePolicy.formatOffsetMs(offsetMs),
-            style = MaterialTheme.typography.headlineMedium,
-            color = KeyifTvColors.PrimaryAmber,
-            modifier = Modifier.testTag("player_sync_offset_value")
-        )
-        val hint = when {
-            offsetMs < 0L -> "Altyazı daha erken gösteriliyor"
-            offsetMs > 0L -> "Altyazı daha geç gösteriliyor"
-            else -> "Varsayılan zamanlama (kaynak değişiminde 0 ms olur)"
-        }
-        Text(
-            text = hint,
-            style = MaterialTheme.typography.labelMedium,
-            color = KeyifTvColors.TextSecondary
-        )
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .focusRestorer(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        KeyifTvButton(
-            onClick = { onAdjustOffset(-PlayerAutoHidePolicy.SUBTITLE_SYNC_STEP_MS) },
-            containerColor = KeyifTvColors.Surface,
-            contentColor = KeyifTvColors.TextPrimary,
-            focusedContainerColor = KeyifTvColors.PrimaryAmber,
-            focusedContentColor = Color(0xFF0B0E14),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-            modifier = Modifier
-                .weight(1f)
-                .testTag("player_sync_minus_button")
-        ) {
-            Text("-250 ms (Erken)")
-        }
-
-        KeyifTvButton(
-            onClick = { onAdjustOffset(PlayerAutoHidePolicy.SUBTITLE_SYNC_STEP_MS) },
-            containerColor = KeyifTvColors.Surface,
-            contentColor = KeyifTvColors.TextPrimary,
-            focusedContainerColor = KeyifTvColors.PrimaryAmber,
-            focusedContentColor = Color(0xFF0B0E14),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-            modifier = Modifier
-                .weight(1f)
-                .testTag("player_sync_plus_button")
-        ) {
-            Text("+250 ms (Gecikmeli)")
-        }
-    }
-
-    KeyifTvOutlinedButton(
-        onClick = onResetOffset,
-        borderColor = KeyifTvColors.PrimaryAmber,
-        focusedBorderColor = KeyifTvColors.PrimaryAmber,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("player_sync_reset_button")
-    ) {
-        Text("Sıfırla (0 ms)")
-    }
+    SubtitleSyncSection(
+        trackState = trackState,
+        onAdjustOffset = onAdjustOffset,
+        onResetOffset = onResetOffset
+    )
 }
 
 private fun shortSubtitleMimeLabel(mimeType: String): String = when {

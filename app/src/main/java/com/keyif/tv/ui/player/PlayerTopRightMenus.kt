@@ -66,6 +66,9 @@ import com.keyif.tv.domain.model.formatWatchMinuteLabel
 import com.keyif.tv.domain.player.PlayerAudioTrack
 import com.keyif.tv.domain.player.PlayerSubtitleTrack
 import com.keyif.tv.domain.player.PlayerTrackState
+import com.keyif.tv.domain.player.SubtitleAppearanceSettings
+import com.keyif.tv.domain.player.SubtitleSearchResult
+import com.keyif.tv.domain.player.SubtitleSearchUiState
 import com.keyif.tv.ui.components.KeyifTvButton
 import com.keyif.tv.ui.components.KeyifTvCard
 import com.keyif.tv.ui.components.KeyifTvFilterChip
@@ -100,10 +103,20 @@ fun PlayerTopRightMenuHost(
     onSelectProviderCandidate: (ProviderSearchResult) -> Unit = {},
     trackState: PlayerTrackState = PlayerTrackState(),
     onSelectAudioTrack: (PlayerAudioTrack) -> Unit = {},
+    onSelectAutoAudioTrack: () -> Unit = {},
+    onOpenSourcesFromAudio: () -> Unit = {},
     onSelectSubtitleTrack: (PlayerSubtitleTrack) -> Unit = {},
     onDisableSubtitles: () -> Unit = {},
     onAdjustSubtitleOffset: (Long) -> Unit = {},
     onResetSubtitleOffset: () -> Unit = {},
+    subtitleSearchState: SubtitleSearchUiState = SubtitleSearchUiState.Idle,
+    subtitleSearchContextLabel: String = "",
+    subtitleAppearance: SubtitleAppearanceSettings = SubtitleAppearanceSettings(),
+    onMenuInteraction: () -> Unit = {},
+    onSearchSubtitles: (languageCode: String, query: String) -> Unit = { _, _ -> },
+    onSelectSearchedSubtitle: (SubtitleSearchResult) -> Unit = {},
+    onUpdateSubtitleAppearance: (SubtitleAppearanceSettings) -> Unit = {},
+    onPickLocalSubtitleFile: () -> Unit = {},
     seasons: List<TvSeasonSummary>,
     drawerSeasonNumber: Int,
     onSelectSeason: (Int) -> Unit,
@@ -141,11 +154,13 @@ fun PlayerTopRightMenuHost(
         val cardShape = RoundedCornerShape(16.dp)
         val maxCardWidth = when (activeMenu) {
             PlayerTopRightMenu.EPISODES -> 520.dp
-            PlayerTopRightMenu.SOURCES -> 440.dp
+            PlayerTopRightMenu.SUBTITLES -> 520.dp
+            PlayerTopRightMenu.SOURCES -> 450.dp
             else -> 420.dp
         }
         val maxCardHeight = when (activeMenu) {
             PlayerTopRightMenu.EPISODES -> 560.dp
+            PlayerTopRightMenu.SUBTITLES -> 580.dp
             PlayerTopRightMenu.SOURCES -> 540.dp
             else -> 500.dp
         }
@@ -211,8 +226,19 @@ fun PlayerTopRightMenuHost(
                     SubtitlesFloatingCardContent(
                         trackState = trackState,
                         closeFocusRequester = closeFocusRequester,
+                        initialTab = SubtitleMenuTab.SELECT,
+                        subtitleSearchState = subtitleSearchState,
+                        subtitleSearchContextLabel = subtitleSearchContextLabel,
+                        subtitleAppearance = subtitleAppearance,
+                        onInteraction = onMenuInteraction,
                         onSelectSubtitle = onSelectSubtitleTrack,
                         onDisableSubtitles = onDisableSubtitles,
+                        onAdjustSubtitleOffset = onAdjustSubtitleOffset,
+                        onResetSubtitleOffset = onResetSubtitleOffset,
+                        onSearchSubtitles = onSearchSubtitles,
+                        onSelectSearchedSubtitle = onSelectSearchedSubtitle,
+                        onUpdateSubtitleAppearance = onUpdateSubtitleAppearance,
+                        onPickLocalSubtitleFile = onPickLocalSubtitleFile,
                         onDismiss = onDismiss
                     )
                 }
@@ -221,6 +247,8 @@ fun PlayerTopRightMenuHost(
                         trackState = trackState,
                         closeFocusRequester = closeFocusRequester,
                         onSelectAudio = onSelectAudioTrack,
+                        onSelectAutoAudio = onSelectAutoAudioTrack,
+                        onOpenSources = onOpenSourcesFromAudio,
                         onDismiss = onDismiss
                     )
                 }
@@ -368,6 +396,7 @@ private fun SourcesFloatingCardContent(
                             )
                             Text(
                                 text = listOfNotNull(
+                                    link.providerName.takeIf { it.isNotBlank() && !it.equals(link.sourceName, ignoreCase = true) },
                                     link.streamTypeName,
                                     link.language.takeIf { it.isNotBlank() },
                                     link.subtitles.takeIf { it.isNotEmpty() }?.let { "${it.size} altyazı" },

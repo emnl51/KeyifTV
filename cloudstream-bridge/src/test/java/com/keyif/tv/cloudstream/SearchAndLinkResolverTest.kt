@@ -593,4 +593,76 @@ class SearchAndLinkResolverTest {
         assertFalse(supTrack.isSupported)
         assertTrue(supTrack.unsupportedReason?.contains("SUP") == true)
     }
+
+    @Test
+    fun `CloudStreamLinkMapper defers extensionless subtitle format to runtime sniffing and extracts only explicit dub languages`() {
+        val rawLinks = listOf(
+            ExtractorLink(
+                source = "VidyTR · Türkçe Dublaj",
+                name = "1080p",
+                url = "https://cdn.example.com/trdub.m3u8",
+                referer = "https://vidy.example.com/",
+                quality = Qualities.P1080.value,
+                type = ExtractorLinkType.M3U8
+            ),
+            ExtractorLink(
+                source = "VidyEN · English Dub",
+                name = "720p",
+                url = "https://cdn.example.com/endub.m3u8",
+                referer = "https://vidy.example.com/",
+                quality = Qualities.P720.value,
+                type = ExtractorLinkType.M3U8
+            ),
+            ExtractorLink(
+                source = "FastMirror",
+                name = "1080p",
+                url = "https://cdn.example.com/unlabeled.m3u8",
+                referer = "https://vidy.example.com/",
+                quality = Qualities.P1080.value,
+                type = ExtractorLinkType.M3U8
+            )
+        )
+        val rawSubtitles = listOf(
+            SubtitleFile(
+                lang = "Türkçe",
+                url = "https://subs.example.com/download?id=98765&token=opaque"
+            ),
+            SubtitleFile(
+                lang = "İngilizce",
+                url = "https://subs.example.com/captions/en.xml"
+            ),
+            SubtitleFile(
+                lang = "İspanyolca",
+                url = "https://subs.example.com/captions/es.sami"
+            )
+        )
+
+        val (mappedLinks, mappedSubs) = CloudStreamLinkMapper.mapLinksAndSubtitles(
+            providerId = "MultiDubProvider",
+            providerName = "MultiDubProvider",
+            rawLinks = rawLinks,
+            rawSubtitles = rawSubtitles
+        )
+
+        assertEquals(3, mappedLinks.size)
+        val linksByUrl = mappedLinks.associateBy { it.url }
+        assertEquals("Türkçe Dublaj", linksByUrl["https://cdn.example.com/trdub.m3u8"]?.language)
+        assertEquals("İngilizce Dublaj", linksByUrl["https://cdn.example.com/endub.m3u8"]?.language)
+        assertEquals("", linksByUrl["https://cdn.example.com/unlabeled.m3u8"]?.language)
+
+        assertEquals(3, mappedSubs.size)
+        val extensionless = mappedSubs[0]
+        assertTrue(extensionless.isSupported)
+        assertFalse(extensionless.formatFromUrlKnown)
+        assertEquals("", extensionless.mimeType)
+
+        val xmlSub = mappedSubs[1]
+        assertTrue(xmlSub.isSupported)
+        assertFalse(xmlSub.formatFromUrlKnown)
+        assertEquals("", xmlSub.mimeType)
+
+        val samiSub = mappedSubs[2]
+        assertFalse(samiSub.isSupported)
+        assertTrue(samiSub.unsupportedReason?.contains("SAMI") == true)
+    }
 }

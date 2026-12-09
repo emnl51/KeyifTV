@@ -57,9 +57,10 @@ class PlayerWebViewErrorMapperTest {
     }
 
     @Test
-    fun `shouldAutoRecoverRenderProcessGone allows single automatic retry`() {
-        assertTrue(PlayerWebViewErrorMapper.shouldAutoRecoverRenderProcessGone(attemptCount = 0))
-        assertFalse(PlayerWebViewErrorMapper.shouldAutoRecoverRenderProcessGone(attemptCount = 1))
+    fun `shouldAutoRecoverRenderProcessGone retries once on memory reclaim and avoids crash loop on didCrash`() {
+        assertTrue(PlayerWebViewErrorMapper.shouldAutoRecoverRenderProcessGone(attemptCount = 0, didCrash = false))
+        assertFalse(PlayerWebViewErrorMapper.shouldAutoRecoverRenderProcessGone(attemptCount = 1, didCrash = false))
+        assertFalse(PlayerWebViewErrorMapper.shouldAutoRecoverRenderProcessGone(attemptCount = 0, didCrash = true))
     }
 
     @Test
@@ -187,5 +188,140 @@ class PlayerWebViewErrorMapperTest {
                 hasError = true
             )
         )
+    }
+
+    @Test
+    fun `shouldPreferSoftwareWebViewLayer returns true on emulator without rendernode and false on physical TV`() {
+        assertTrue(
+            PlayerWebViewErrorMapper.shouldPreferSoftwareWebViewLayer(
+                fingerprint = "google/sdk_google_atv64_arm64/emulator64_arm64:14",
+                hardware = "ranchu",
+                model = "sdk_google_atv64_arm64",
+                product = "sdk_google_atv64_arm64",
+                hasRenderNode = false
+            )
+        )
+        assertFalse(
+            PlayerWebViewErrorMapper.shouldPreferSoftwareWebViewLayer(
+                fingerprint = "google/sdk_google_atv64_arm64/emulator64_arm64:14",
+                hardware = "ranchu",
+                model = "sdk_google_atv64_arm64",
+                product = "sdk_google_atv64_arm64",
+                hasRenderNode = true
+            )
+        )
+        assertFalse(
+            PlayerWebViewErrorMapper.shouldPreferSoftwareWebViewLayer(
+                fingerprint = "amlogic/h726/h726:12/SQ1D",
+                hardware = "amlogic",
+                model = "H726 TV Box",
+                product = "h726",
+                hasRenderNode = false
+            )
+        )
+    }
+
+    @Test
+    fun `WebViewResourceGuard blocks ad trackers popunders and devtools traps while allowing video streams`() {
+        val allowed = setOf("vidlink.pro", "youtube.com")
+
+        assertTrue(
+            WebViewResourceGuard.shouldBlockUrl(
+                url = "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+                isMainFrame = false,
+                allowedHosts = allowed
+            )
+        )
+        assertTrue(
+            WebViewResourceGuard.shouldBlockUrl(
+                url = "https://cdn.popads.net/pop.js",
+                isMainFrame = true,
+                allowedHosts = allowed
+            )
+        )
+        assertTrue(
+            WebViewResourceGuard.shouldBlockUrl(
+                url = "https://cdn.example.com/assets/disable-devtool.min.js",
+                isMainFrame = false,
+                allowedHosts = allowed
+            )
+        )
+        assertTrue(
+            WebViewResourceGuard.shouldBlockUrl(
+                url = "intent://launch#Intent;end",
+                isMainFrame = true,
+                allowedHosts = allowed
+            )
+        )
+
+        assertFalse(
+            WebViewResourceGuard.shouldBlockUrl(
+                url = "https://vidlink.pro/movie/550",
+                isMainFrame = true,
+                allowedHosts = allowed
+            )
+        )
+        assertFalse(
+            WebViewResourceGuard.shouldBlockUrl(
+                url = "https://rr3---sn-4g5e6nsz.googlevideo.com/videoplayback?id=123",
+                isMainFrame = false,
+                allowedHosts = allowed
+            )
+        )
+        assertFalse(
+            WebViewResourceGuard.shouldBlockUrl(
+                url = "blob:https://vidlink.pro/1234-5678",
+                isMainFrame = false,
+                allowedHosts = allowed
+            )
+        )
+        assertFalse(
+            WebViewResourceGuard.shouldBlockUrl(
+                url = "about:blank",
+                isMainFrame = true,
+                allowedHosts = allowed
+            )
+        )
+        assertTrue(
+            WebViewResourceGuard.shouldBlockUrl(
+                url = "https://vidlink.pro/favicon.ico",
+                isMainFrame = false,
+                allowedHosts = allowed
+            )
+        )
+        assertTrue(
+            WebViewResourceGuard.shouldBlockUrl(
+                url = "https://vidlink.pro/sw.js",
+                isMainFrame = false,
+                allowedHosts = allowed
+            )
+        )
+        assertTrue(
+            WebViewResourceGuard.shouldBlockUrl(
+                url = "https://cdn.bidgear.com/ads.js",
+                isMainFrame = false,
+                allowedHosts = allowed
+            )
+        )
+    }
+
+    @Test
+    fun `buildDocumentStartHardeningScript disables WebGL WebRTC ServiceWorker popups and emulator EME`() {
+        val emulatorScript = buildDocumentStartHardeningScript(
+            disableWebGl = true,
+            disableMediaKeys = true
+        )
+        assertTrue(emulatorScript.contains("webgl2"))
+        assertTrue(emulatorScript.contains("serviceWorker"))
+        assertTrue(emulatorScript.contains("RTCPeerConnection"))
+        assertTrue(emulatorScript.contains("window.open"))
+        assertTrue(emulatorScript.contains("requestMediaKeySystemAccess"))
+        assertTrue(emulatorScript.contains("if (true)"))
+
+        val tvScript = buildDocumentStartHardeningScript(
+            disableWebGl = true,
+            disableMediaKeys = false
+        )
+        assertTrue(tvScript.contains("if (false)"))
     }
 }
