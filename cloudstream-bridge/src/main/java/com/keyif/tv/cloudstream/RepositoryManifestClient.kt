@@ -27,17 +27,74 @@ data class RepoSyncResult(
 }
 
 /**
- * Fetches and validates CloudStream `repo.json` and `plugins.json` documents over HTTPS.
+ * Fetches and validates CloudStream `repo.json` and `plugins.json` documents over HTTPS,
+ * and resolves short codes via built-in presets or standard `cutt.ly` HTTPS redirects.
  */
 class RepositoryManifestClient(
     private val okHttpClient: OkHttpClient = CloudStreamRuntimeHost.okHttpClient,
-    private val hostApiVersion: Int = CloudStreamRuntimeHost.HOST_API_VERSION
+    private val hostApiVersion: Int = CloudStreamRuntimeHost.HOST_API_VERSION,
+    private val shortCodePresets: List<CloudStreamShortCodePreset> = emptyList(),
+    private val shortLinkBaseUrl: String = DEFAULT_SHORT_LINK_BASE_URL
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
         isLenient = true
     }
+
+    fun getShortCodePresets(): List<CloudStreamShortCodePreset> = shortCodePresets
+
+    fun looksLikeShortCode(rawInput: String): Boolean {
+        val trimmed = rawInput.trim()
+        return trimmed.isNotEmpty() && !trimmed.contains("://")
+    }
+
+    suspend fun resolveRepositoryInput(rawInput: String): Result<ResolvedRepoInput> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val trimmed = rawInput.trim()
+                require(trimmed.isNotEmpty()) {
+                    "Lütfen bir HTTPS repo.json adresi veya kısa kod girin"
+                }
+
+                if (trimmed.contains("://")) {
+                    val normalizedUrl = normalizeHttpsUrl(trimmed)
+                    val presetMatch = shortCodePresets.firstOrNull {
+                        it.repoUrl.equals(normalizedUrl, ignoreCase = true)
+                    }
+                    return@runCatching ResolvedRepoInput(
+                        resolvedUrl = normalizedUrl,
+                        shortCode = presetMatch?.code,
+                        matchedPresetLabel = presetMatch?.label
+                    )
+                }
+
+                require(!trimmed.contains('/')) {
+                    "Tam adres giriyorsanız https:// ile başlamalıdır; kısa kodlarda '/' kullanılamaz"
+                }
+                require(SHORT_CODE_REGEX.matches(trimmed)) {
+                    "Geçersiz kısa kod biçimi. Yalnızca harf, rakam, '.', '_' veya '-' kullanın"
+                }
+
+                val preset = shortCodePresets.firstOrNull {
+                    it.code.equals(trimmed, ignoreCase = true)
+                }
+                if (preset != null) {
+                    val presetUrl = normalizeHttpsUrl(preset.repoUrl)
+                    return@runCatching ResolvedRepoInput(
+                        resolvedUrl = presetUrl,
+                        shortCode = preset.code,
+                        matchedPresetLabel = preset.label
+                    )
+                }
+
+                val resolvedViaRedirect = resolveShortCodeViaRedirect(trimmed)
+                ResolvedRepoInput(
+                    resolvedUrl = resolvedViaRedirect,
+                    shortCode = trimmed
+                )
+            }
+        }
 
     suspend fun fetchRepositoryManifest(repoUrl: String): Result<CloudStreamRepoManifest> =
         withContext(Dispatchers.IO) {
@@ -120,6 +177,58 @@ class RepositoryManifestClient(
     fun isPluginApiCompatible(metadata: CloudStreamPluginMetadata): Boolean =
         metadata.apiVersion <= 0 || metadata.apiVersion <= hostApiVersion
 
+    private fun resolveShortCodeViaRedirect(shortCode: String): String {
+        val noRedirectClient = okHttpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+
+        var currentUrl = "${shortLinkBaseUrl.trimEnd('/')}/$shortCode"
+        require(CloudStreamRuntimeHost.isSafeHttpsUrl(currentUrl)) {
+            "Geçersiz kısa kod yönlendirme servisi adresi"
+        }
+
+        var redirected = false
+        for (hop in 0 until MAX_REDIRECT_HOPS) {
+            val request = Request.Builder()
+                .url(currentUrl)
+                .header("Accept", "application/json, text/plain, */*")
+                .get()
+                .build()
+
+            noRedirectClient.newCall(request).execute().use { response ->
+                if (response.code in REDIRECT_STATUS_CODES) {
+                    val location = response.header("Location")?.trim().orEmpty()
+                    if (location.isBlank()) {
+                        throw IOException("Kısa kod '$shortCode' için boş yönlendirme hedefi döndü")
+                    }
+                    val nextUrl = runCatching { URI(currentUrl).resolve(location).toString() }
+                        .getOrNull()
+                        ?: throw IOException("Kısa kod yönlendirme adresi çözümlenemedi")
+                    require(CloudStreamRuntimeHost.isSafeHttpsUrl(nextUrl)) {
+                        "Kısa kod güvensiz (HTTPS olmayan) bir adrese yönlendiriyor: $nextUrl"
+                    }
+                    currentUrl = nextUrl
+                    redirected = true
+                } else if (response.isSuccessful) {
+                    if (redirected) {
+                        return currentUrl
+                    }
+                    val contentType = response.header("Content-Type").orEmpty()
+                    val bodyPreview = response.body?.string()?.trimStart().orEmpty()
+                    val looksLikeJson = contentType.contains("json", ignoreCase = true) || bodyPreview.startsWith("{")
+                    if (looksLikeJson) {
+                        return currentUrl
+                    }
+                    throw IOException("Kısa kod '$shortCode' geçerli bir CloudStream deposuna yönlendirmedi")
+                } else {
+                    throw IOException("Kısa kod '$shortCode' çözümlenemedi (HTTP ${response.code})")
+                }
+            }
+        }
+        throw IOException("Kısa kod '$shortCode' çok fazla yönlendirme içeriyor")
+    }
+
     private fun executeBoundedGet(url: String, maxBytes: Long): String {
         val request = Request.Builder()
             .url(url)
@@ -128,6 +237,10 @@ class RepositoryManifestClient(
             .build()
 
         okHttpClient.newCall(request).execute().use { response ->
+            val finalUrl = response.request.url.toString()
+            require(CloudStreamRuntimeHost.isSafeHttpsUrl(finalUrl)) {
+                "Yalnızca güvenli HTTPS depo yönlendirmeleri kabul edilir: $finalUrl"
+            }
             if (!response.isSuccessful) {
                 throw IOException("HTTP ${response.code}: ${response.message}")
             }
@@ -155,8 +268,12 @@ class RepositoryManifestClient(
     }
 
     companion object {
+        const val DEFAULT_SHORT_LINK_BASE_URL = "https://cutt.ly"
         private const val MAX_MANIFEST_BYTES = 1L * 1024L * 1024L
         private const val MAX_PLUGIN_LIST_BYTES = 10L * 1024L * 1024L
+        private const val MAX_REDIRECT_HOPS = 5
+        private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
+        private val SHORT_CODE_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
 
         fun normalizeHttpsUrl(rawUrl: String): String {
             val trimmed = rawUrl.trim()

@@ -19,6 +19,8 @@ data class CloudStreamManagerUiState(
     val plugins: List<CloudStreamInstalledPluginConfig> = emptyList(),
     val loadedPluginIds: Set<String> = emptySet(),
     val availableUpdatesByPluginId: Map<String, Int> = emptyMap(),
+    val restorableBuiltInRepos: List<BuiltInCloudStreamRepoSpec> = emptyList(),
+    val shortCodePresets: List<CloudStreamShortCodePreset> = emptyList(),
     val isBusy: Boolean = false,
     val statusMessage: String? = null,
     val lastError: String? = null
@@ -26,16 +28,27 @@ data class CloudStreamManagerUiState(
 
 /**
  * Coordinates repository registration, explicit per-repository security consent gating,
- * remote plugin metadata synchronization, verified `.cs3` downloads/updates, and runtime loading.
+ * built-in repository seeding/syncing, verified `.cs3` downloads/updates, and runtime loading.
  */
 class CloudStreamPluginManager(
     private val manifestClient: RepositoryManifestClient,
     private val downloadManager: PluginDownloadManager,
     private val pluginLoader: CloudStreamPluginLoader,
-    private val preferencesStore: CloudStreamPreferencesStore
+    private val preferencesStore: CloudStreamPreferencesStore,
+    private val defaultBuiltInRepos: List<BuiltInCloudStreamRepoSpec> = emptyList()
 ) {
     private val stateMutex = Mutex()
+    private val builtInSyncMutex = Mutex()
     private val latestRemoteMetadataByKey = ConcurrentHashMap<String, CloudStreamPluginMetadata>()
+
+    private val normalizedBuiltInSpecs: List<Pair<String, BuiltInCloudStreamRepoSpec>> by lazy {
+        defaultBuiltInRepos.mapNotNull { spec ->
+            runCatching {
+                val normalized = RepositoryManifestClient.normalizeHttpsUrl(spec.url)
+                normalized to spec.copy(url = normalized)
+            }.getOrNull()
+        }
+    }
 
     private val _state = MutableStateFlow(CloudStreamManagerUiState())
     val state: StateFlow<CloudStreamManagerUiState> = _state.asStateFlow()
@@ -59,7 +72,8 @@ class CloudStreamPluginManager(
         stateMutex.withLock {
             if (initialized) return
             try {
-                val snapshot = preferencesStore.loadSnapshot()
+                val initialSnapshot = preferencesStore.loadSnapshot()
+                val snapshot = seedBuiltInRepositoriesIfNeeded(initialSnapshot)
                 val consentedRepoMap = snapshot.repositories.associateBy { it.url }
 
                 val updatedPlugins = snapshot.plugins.map { plugin ->
@@ -100,7 +114,7 @@ class CloudStreamPluginManager(
                 }
 
                 val updatedSnapshot = snapshot.copy(plugins = updatedPlugins)
-                if (updatedSnapshot != snapshot) {
+                if (updatedSnapshot != initialSnapshot) {
                     preferencesStore.saveSnapshot(updatedSnapshot)
                 }
                 BridgeLog.d(
@@ -115,21 +129,274 @@ class CloudStreamPluginManager(
         }
     }
 
+    /**
+     * Syncs built-in repositories in the background on startup (or after restoring) and
+     * downloads/enables compatible active plugins automatically when configured.
+     */
+    suspend fun syncAndActivateBuiltInRepositoriesIfNeeded() {
+        ensureInitialized()
+        if (normalizedBuiltInSpecs.isEmpty()) return
+
+        builtInSyncMutex.withLock {
+            for ((normalizedUrl, spec) in normalizedBuiltInSpecs) {
+                val preCheck = stateMutex.withLock {
+                    val snapshot = ensureLoadedSnapshot()
+                    val wasRemoved = snapshot.removedBuiltInRepoUrls.any {
+                        it.equals(normalizedUrl, ignoreCase = true)
+                    }
+                    val repo = snapshot.repositories.firstOrNull {
+                        it.url.equals(normalizedUrl, ignoreCase = true)
+                    }
+                    val hasRepoPlugins = snapshot.plugins.any {
+                        it.repoUrl.equals(normalizedUrl, ignoreCase = true)
+                    }
+                    Triple(snapshot, repo, wasRemoved to hasRepoPlugins)
+                }
+
+                val snapshotBeforeSync = preCheck.first
+                val repoBeforeSync = preCheck.second
+                val (wasRemoved, hasRepoPlugins) = preCheck.third
+
+                if (wasRemoved || repoBeforeSync == null || !repoBeforeSync.enabled) {
+                    continue
+                }
+
+                val needsSync = repoBeforeSync.lastSyncedAtMs == 0L || !hasRepoPlugins
+                val alreadyAutoActivated = snapshotBeforeSync.autoActivatedBuiltInRepoUrls.any {
+                    it.equals(normalizedUrl, ignoreCase = true)
+                }
+
+                if (!needsSync && (!spec.autoEnableCompatiblePlugins || alreadyAutoActivated || !repoBeforeSync.consentGranted)) {
+                    continue
+                }
+
+                if (needsSync) {
+                    val syncOutcome = syncRepository(normalizedUrl)
+                    if (syncOutcome.isFailure) {
+                        BridgeLog.w(
+                            "CloudStreamPluginMgr",
+                            "Built-in repo sync deferred for $normalizedUrl: ${syncOutcome.exceptionOrNull()?.message}"
+                        )
+                        continue
+                    }
+                }
+
+                if (!spec.autoEnableCompatiblePlugins) continue
+
+                val activationPrep = stateMutex.withLock {
+                    val current = ensureLoadedSnapshot()
+                    val stillRemoved = current.removedBuiltInRepoUrls.any {
+                        it.equals(normalizedUrl, ignoreCase = true)
+                    }
+                    val currentRepo = current.repositories.firstOrNull {
+                        it.url.equals(normalizedUrl, ignoreCase = true)
+                    }
+                    val alreadyDone = current.autoActivatedBuiltInRepoUrls.any {
+                        it.equals(normalizedUrl, ignoreCase = true)
+                    }
+                    if (stillRemoved || currentRepo == null || !currentRepo.enabled || !currentRepo.consentGranted || alreadyDone) {
+                        null
+                    } else {
+                        val candidates = current.plugins.filter { plugin ->
+                            plugin.repoUrl.equals(normalizedUrl, ignoreCase = true) &&
+                                plugin.status != 0 &&
+                                (plugin.apiVersion <= 0 || plugin.apiVersion <= CloudStreamRuntimeHost.HOST_API_VERSION)
+                        }
+                        currentRepo to candidates
+                    }
+                } ?: continue
+
+                val (activeRepo, candidates) = activationPrep
+                if (candidates.isEmpty()) {
+                    stateMutex.withLock {
+                        val current = ensureLoadedSnapshot()
+                        if (current.repositories.any { it.url.equals(normalizedUrl, ignoreCase = true) }) {
+                            val updated = current.copy(
+                                autoActivatedBuiltInRepoUrls = (current.autoActivatedBuiltInRepoUrls + normalizedUrl)
+                                    .distinctBy { it.lowercase() }
+                            )
+                            preferencesStore.saveSnapshot(updated)
+                            publishState(updated)
+                        }
+                    }
+                    continue
+                }
+
+                _state.value = _state.value.copy(
+                    isBusy = true,
+                    lastError = null,
+                    statusMessage = "${activeRepo.name} eklentileri hazırlanıyor (${candidates.size})..."
+                )
+
+                var successCount = 0
+                var failureCount = 0
+                var abortedByUser = false
+
+                for (candidate in candidates) {
+                    val stillAllowed = stateMutex.withLock {
+                        val current = ensureLoadedSnapshot()
+                        val removed = current.removedBuiltInRepoUrls.any {
+                            it.equals(normalizedUrl, ignoreCase = true)
+                        }
+                        val repoNow = current.repositories.firstOrNull {
+                            it.url.equals(normalizedUrl, ignoreCase = true)
+                        }
+                        !removed && repoNow != null && repoNow.enabled && repoNow.consentGranted
+                    }
+                    if (!stillAllowed) {
+                        abortedByUser = true
+                        break
+                    }
+
+                    val alreadyLoaded = pluginLoader.isPluginLoaded(candidate.pluginId) && candidate.enabled
+                    if (alreadyLoaded) {
+                        successCount++
+                        continue
+                    }
+
+                    when (enablePluginInternal(candidate.pluginId, candidate.repoUrl)) {
+                        is PluginLoadOutcome.Success -> successCount++
+                        is PluginLoadOutcome.Failure -> failureCount++
+                    }
+                }
+
+                if (!abortedByUser) {
+                    stateMutex.withLock {
+                        val latest = ensureLoadedSnapshot()
+                        val repoLatest = latest.repositories.firstOrNull {
+                            it.url.equals(normalizedUrl, ignoreCase = true)
+                        }
+                        val removed = latest.removedBuiltInRepoUrls.any {
+                            it.equals(normalizedUrl, ignoreCase = true)
+                        }
+                        if (!removed && repoLatest != null && repoLatest.enabled && repoLatest.consentGranted) {
+                            val nextSnapshot = if (successCount > 0) {
+                                latest.copy(
+                                    autoActivatedBuiltInRepoUrls = (latest.autoActivatedBuiltInRepoUrls + normalizedUrl)
+                                        .distinctBy { it.lowercase() }
+                                )
+                            } else {
+                                latest
+                            }
+                            if (nextSnapshot != latest) {
+                                preferencesStore.saveSnapshot(nextSnapshot)
+                            }
+                            val statusText = when {
+                                successCount > 0 && failureCount > 0 ->
+                                    "${repoLatest.name} hazır ($successCount eklenti etkinleştirildi, $failureCount atlandı)."
+                                successCount > 0 ->
+                                    "${repoLatest.name} hazır ($successCount eklenti etkinleştirildi)."
+                                else ->
+                                    "${repoLatest.name} eşitlendi; eklentiler etkinleştirilemedi."
+                            }
+                            publishState(
+                                snapshot = nextSnapshot,
+                                status = statusText,
+                                error = if (successCount == 0 && failureCount > 0) {
+                                    "Varsayılan depodaki eklentiler yüklenemedi. Eşitle veya tek tek etkinleştirmeyi deneyin."
+                                } else {
+                                    null
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun restoreBuiltInRepository(repoUrl: String): Result<Unit> {
+        ensureInitialized()
+        val normalizedUrl = runCatching {
+            RepositoryManifestClient.normalizeHttpsUrl(repoUrl)
+        }.getOrElse { return Result.failure(it) }
+
+        val spec = normalizedBuiltInSpecs.firstOrNull {
+            it.first.equals(normalizedUrl, ignoreCase = true)
+        }?.second ?: return Result.failure(IllegalArgumentException("Varsayılan depo tanımı bulunamadı"))
+
+        stateMutex.withLock {
+            val current = ensureLoadedSnapshot()
+            val now = System.currentTimeMillis()
+            val updatedRepos = if (current.repositories.any { it.url.equals(normalizedUrl, ignoreCase = true) }) {
+                current.repositories.map {
+                    if (it.url.equals(normalizedUrl, ignoreCase = true)) {
+                        it.copy(
+                            enabled = true,
+                            consentGranted = spec.autoGrantConsent || it.consentGranted,
+                            consentGrantedAtMs = if (spec.autoGrantConsent && it.consentGrantedAtMs == 0L) now else it.consentGrantedAtMs,
+                            isBuiltIn = true,
+                            shortCode = it.shortCode ?: spec.shortCode,
+                            lastError = null
+                        )
+                    } else {
+                        it
+                    }
+                }
+            } else {
+                current.repositories + CloudStreamRepoConfig(
+                    url = normalizedUrl,
+                    name = spec.name,
+                    description = spec.description,
+                    enabled = true,
+                    consentGranted = spec.autoGrantConsent,
+                    consentGrantedAtMs = if (spec.autoGrantConsent) now else 0L,
+                    isBuiltIn = true,
+                    shortCode = spec.shortCode
+                )
+            }
+            val next = current.copy(
+                repositories = updatedRepos,
+                seededBuiltInRepoUrls = (current.seededBuiltInRepoUrls + normalizedUrl).distinctBy { it.lowercase() },
+                removedBuiltInRepoUrls = current.removedBuiltInRepoUrls.filterNot {
+                    it.equals(normalizedUrl, ignoreCase = true)
+                },
+                autoActivatedBuiltInRepoUrls = current.autoActivatedBuiltInRepoUrls.filterNot {
+                    it.equals(normalizedUrl, ignoreCase = true)
+                }
+            )
+            preferencesStore.saveSnapshot(next)
+            publishState(next, status = "${spec.name} geri yükleniyor...")
+        }
+
+        syncAndActivateBuiltInRepositoriesIfNeeded()
+        return Result.success(Unit)
+    }
+
     suspend fun addRepository(rawUrl: String): Result<CloudStreamRepoConfig> = stateMutex.withLock {
         val current = ensureLoadedSnapshot()
-        val normalizedUrl = runCatching {
-            RepositoryManifestClient.normalizeHttpsUrl(rawUrl)
-        }.getOrElse { err ->
-            val msg = err.message ?: "Geçersiz HTTPS depo URL'si"
+        val trimmedInput = rawUrl.trim()
+        val isShortCodeInput = manifestClient.looksLikeShortCode(trimmedInput)
+        _state.value = _state.value.copy(
+            isBusy = true,
+            lastError = null,
+            statusMessage = if (isShortCodeInput) {
+                "Kısa kod çözümleniyor: $trimmedInput..."
+            } else {
+                "Depo okunuyor..."
+            }
+        )
+
+        val resolved = manifestClient.resolveRepositoryInput(trimmedInput).getOrElse { err ->
+            val msg = err.message ?: "Geçersiz HTTPS depo adresi veya kısa kod"
             publishState(current, error = msg)
             return Result.failure(err)
         }
+        val normalizedUrl = resolved.resolvedUrl
 
         if (current.repositories.any { it.url.equals(normalizedUrl, ignoreCase = true) }) {
-            val msg = "Bu CloudStream deposu zaten ekli."
+            val msg = if (!resolved.shortCode.isNullOrBlank()) {
+                "Kısa kod '${resolved.shortCode}' deposu zaten ekli ($normalizedUrl)."
+            } else {
+                "Bu CloudStream deposu zaten ekli."
+            }
             publishState(current, status = msg)
             return Result.failure(IllegalStateException(msg))
         }
+
+        val builtInSpec = normalizedBuiltInSpecs.firstOrNull {
+            it.first.equals(normalizedUrl, ignoreCase = true)
+        }?.second
 
         _state.value = _state.value.copy(isBusy = true, lastError = null, statusMessage = "Depo okunuyor...")
         val syncResult = manifestClient.syncRepository(normalizedUrl)
@@ -146,7 +413,9 @@ class CloudStreamPluginManager(
                     consentGranted = false,
                     consentGrantedAtMs = 0L,
                     lastSyncedAtMs = now,
-                    lastError = synced.errors.firstOrNull()
+                    lastError = synced.errors.firstOrNull(),
+                    isBuiltIn = builtInSpec != null,
+                    shortCode = resolved.shortCode
                 )
                 val mergedPlugins = mergeRemotePlugins(
                     existingPlugins = current.plugins,
@@ -156,7 +425,15 @@ class CloudStreamPluginManager(
                 )
                 val nextSnapshot = current.copy(
                     repositories = current.repositories + newRepo,
-                    plugins = mergedPlugins
+                    plugins = mergedPlugins,
+                    seededBuiltInRepoUrls = if (builtInSpec != null) {
+                        (current.seededBuiltInRepoUrls + synced.repoUrl).distinctBy { it.lowercase() }
+                    } else {
+                        current.seededBuiltInRepoUrls
+                    },
+                    removedBuiltInRepoUrls = current.removedBuiltInRepoUrls.filterNot {
+                        it.equals(synced.repoUrl, ignoreCase = true)
+                    }
                 )
                 preferencesStore.saveSnapshot(nextSnapshot)
                 val warningSuffix = if (synced.errors.isNotEmpty()) {
@@ -164,9 +441,14 @@ class CloudStreamPluginManager(
                 } else {
                     ""
                 }
+                val addedStatus = if (!resolved.shortCode.isNullOrBlank()) {
+                    "Kısa kod '${resolved.shortCode}' -> ${synced.repoUrl} çözümlendi (${synced.aggregatedPlugins.size} eklenti). Çalıştırmak için depo onayı gerekir.$warningSuffix"
+                } else {
+                    "${newRepo.name} eklendi (${synced.aggregatedPlugins.size} eklenti). Çalıştırmak için depo onayı gerekir.$warningSuffix"
+                }
                 publishState(
                     snapshot = nextSnapshot,
-                    status = "${newRepo.name} eklendi (${synced.aggregatedPlugins.size} eklenti). Çalıştırmak için depo onayı gerekir.$warningSuffix"
+                    status = addedStatus
                 )
                 Result.success(newRepo)
             },
@@ -308,23 +590,45 @@ class CloudStreamPluginManager(
 
     suspend fun removeRepository(repoUrl: String) = stateMutex.withLock {
         val current = ensureLoadedSnapshot()
+        val removedRepo = current.repositories.firstOrNull { it.url.equals(repoUrl, ignoreCase = true) }
         current.plugins
             .filter { it.repoUrl.equals(repoUrl, ignoreCase = true) }
             .forEach { pluginLoader.unloadPlugin(it.pluginId) }
         downloadManager.deleteRepositoryFiles(repoUrl)
 
+        val matchedBuiltInUrl = normalizedBuiltInSpecs.firstOrNull {
+            it.first.equals(repoUrl, ignoreCase = true)
+        }?.first
+        val trackRemovalUrl = matchedBuiltInUrl ?: if (removedRepo?.isBuiltIn == true) removedRepo.url else null
+
         val next = current.copy(
             repositories = current.repositories.filterNot { it.url.equals(repoUrl, ignoreCase = true) },
-            plugins = current.plugins.filterNot { it.repoUrl.equals(repoUrl, ignoreCase = true) }
+            plugins = current.plugins.filterNot { it.repoUrl.equals(repoUrl, ignoreCase = true) },
+            removedBuiltInRepoUrls = if (trackRemovalUrl != null) {
+                (current.removedBuiltInRepoUrls + trackRemovalUrl).distinctBy { it.lowercase() }
+            } else {
+                current.removedBuiltInRepoUrls
+            },
+            autoActivatedBuiltInRepoUrls = current.autoActivatedBuiltInRepoUrls.filterNot {
+                it.equals(repoUrl, ignoreCase = true)
+            }
         )
         preferencesStore.saveSnapshot(next)
         publishState(next, status = "Depo ve bağlı eklenti dosyaları kaldırıldı.")
     }
 
-    suspend fun enablePlugin(pluginId: String): PluginLoadOutcome = stateMutex.withLock {
+    suspend fun enablePlugin(pluginId: String): PluginLoadOutcome =
+        enablePluginInternal(pluginId = pluginId, repoUrlFilter = null)
+
+    private suspend fun enablePluginInternal(
+        pluginId: String,
+        repoUrlFilter: String?
+    ): PluginLoadOutcome = stateMutex.withLock {
         val current = ensureLoadedSnapshot()
-        val plugin = current.plugins.firstOrNull { it.pluginId == pluginId }
-            ?: return PluginLoadOutcome.Failure(pluginId, "Eklenti metadata kaydı bulunamadı")
+        val plugin = current.plugins.firstOrNull {
+            it.pluginId == pluginId &&
+                (repoUrlFilter == null || it.repoUrl.equals(repoUrlFilter, ignoreCase = true))
+        } ?: return PluginLoadOutcome.Failure(pluginId, "Eklenti metadata kaydı bulunamadı")
         val repo = current.repositories.firstOrNull { it.url.equals(plugin.repoUrl, ignoreCase = true) }
             ?: return PluginLoadOutcome.Failure(pluginId, "Bağlı depo bulunamadı")
 
@@ -523,6 +827,72 @@ class CloudStreamPluginManager(
             plugins = snapshot.plugins.map { if (it.pluginId == pluginId) transform(it) else it }
         )
 
+    private fun seedBuiltInRepositoriesIfNeeded(
+        snapshot: CloudStreamPluginPreferencesSnapshot
+    ): CloudStreamPluginPreferencesSnapshot {
+        if (normalizedBuiltInSpecs.isEmpty()) return snapshot
+
+        var updatedRepos = snapshot.repositories
+        var updatedSeeded = snapshot.seededBuiltInRepoUrls
+        val removedSet = snapshot.removedBuiltInRepoUrls.map { it.lowercase() }.toSet()
+        val now = System.currentTimeMillis()
+
+        for ((normalizedUrl, spec) in normalizedBuiltInSpecs) {
+            if (normalizedUrl.lowercase() in removedSet) continue
+
+            val existing = updatedRepos.firstOrNull { it.url.equals(normalizedUrl, ignoreCase = true) }
+            val alreadySeeded = updatedSeeded.any { it.equals(normalizedUrl, ignoreCase = true) }
+
+            if (existing != null) {
+                val missingBuiltInMeta = !existing.isBuiltIn ||
+                    (existing.shortCode == null && spec.shortCode != null) ||
+                    (!alreadySeeded && spec.autoGrantConsent && !existing.consentGranted)
+                if (missingBuiltInMeta) {
+                    updatedRepos = updatedRepos.map {
+                        if (it.url.equals(normalizedUrl, ignoreCase = true)) {
+                            it.copy(
+                                isBuiltIn = true,
+                                shortCode = it.shortCode ?: spec.shortCode,
+                                consentGranted = it.consentGranted || (!alreadySeeded && spec.autoGrantConsent),
+                                consentGrantedAtMs = if (!it.consentGranted && !alreadySeeded && spec.autoGrantConsent) {
+                                    now
+                                } else {
+                                    it.consentGrantedAtMs
+                                }
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                }
+                if (!alreadySeeded) {
+                    updatedSeeded = (updatedSeeded + normalizedUrl).distinctBy { it.lowercase() }
+                }
+            } else if (!alreadySeeded) {
+                updatedRepos = updatedRepos + CloudStreamRepoConfig(
+                    url = normalizedUrl,
+                    name = spec.name,
+                    description = spec.description,
+                    enabled = true,
+                    consentGranted = spec.autoGrantConsent,
+                    consentGrantedAtMs = if (spec.autoGrantConsent) now else 0L,
+                    isBuiltIn = true,
+                    shortCode = spec.shortCode
+                )
+                updatedSeeded = (updatedSeeded + normalizedUrl).distinctBy { it.lowercase() }
+            }
+        }
+
+        return if (updatedRepos != snapshot.repositories || updatedSeeded != snapshot.seededBuiltInRepoUrls) {
+            snapshot.copy(
+                repositories = updatedRepos,
+                seededBuiltInRepoUrls = updatedSeeded
+            )
+        } else {
+            snapshot
+        }
+    }
+
     private fun publishState(
         snapshot: CloudStreamPluginPreferencesSnapshot,
         status: String? = null,
@@ -537,11 +907,19 @@ class CloudStreamPluginManager(
                 }
             }
         }
+        val restorable = normalizedBuiltInSpecs
+            .filter { (url, _) ->
+                snapshot.repositories.none { it.url.equals(url, ignoreCase = true) }
+            }
+            .map { it.second }
+
         _state.value = CloudStreamManagerUiState(
             repositories = snapshot.repositories,
             plugins = snapshot.plugins,
             loadedPluginIds = loadedIds,
             availableUpdatesByPluginId = updates,
+            restorableBuiltInRepos = restorable,
+            shortCodePresets = manifestClient.getShortCodePresets(),
             isBusy = false,
             statusMessage = status,
             lastError = error

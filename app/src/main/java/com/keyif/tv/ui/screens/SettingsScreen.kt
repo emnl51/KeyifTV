@@ -272,6 +272,19 @@ fun SettingsScreen(
                                 onRemoveRepository = { repoUrl ->
                                     scope.launch { pluginManager?.removeRepository(repoUrl) }
                                 },
+                                onRestoreBuiltInRepository = { repoUrl ->
+                                    scope.launch { pluginManager?.restoreBuiltInRepository(repoUrl) }
+                                },
+                                onQuickAddShortCode = { shortCode ->
+                                    val mgr = pluginManager ?: return@pluginManagementSettingsItems
+                                    repoUrlDraft = shortCode
+                                    scope.launch {
+                                        mgr.addRepository(shortCode).onSuccess { added ->
+                                            repoUrlDraft = ""
+                                            pendingConsentRepo = added
+                                        }
+                                    }
+                                },
                                 onEnableOrRequestConsentPlugin = { plugin: CloudStreamInstalledPluginConfig ->
                                     val mgr = pluginManager ?: return@pluginManagementSettingsItems
                                     val repo = pluginUiState.repositories.firstOrNull {

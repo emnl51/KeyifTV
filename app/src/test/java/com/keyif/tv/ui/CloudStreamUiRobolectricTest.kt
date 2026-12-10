@@ -1,11 +1,14 @@
 package com.keyif.tv.ui
 
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToKey
+import com.keyif.tv.cloudstream.BuiltInCloudStreamRepoSpec
+import com.keyif.tv.cloudstream.CloudStreamManagerUiState
 import com.keyif.tv.cloudstream.CloudStreamRepoConfig
 import com.keyif.tv.cloudstream.LinkResolutionResult
 import com.keyif.tv.cloudstream.MatchConfidence
@@ -13,6 +16,7 @@ import com.keyif.tv.cloudstream.ProviderSearchResult
 import com.keyif.tv.cloudstream.ProviderSearchStatus
 import com.keyif.tv.cloudstream.ResolvedCloudStreamLink
 import com.keyif.tv.cloudstream.ResolvedSubtitleTrack
+import com.keyif.tv.config.ProjectApiConfig
 import com.keyif.tv.domain.model.MediaType
 import com.keyif.tv.domain.player.EmbedPlayerCatalog
 import com.keyif.tv.ui.screens.LinkResolutionUiState
@@ -20,6 +24,7 @@ import com.keyif.tv.ui.screens.ProviderRowUiState
 import com.keyif.tv.ui.screens.RepositorySecurityConsentDialog
 import com.keyif.tv.ui.screens.SourceSelectionScreenContent
 import com.keyif.tv.ui.screens.SourceSelectionUiState
+import com.keyif.tv.ui.screens.pluginManagementSettingsItems
 import com.keyif.tv.ui.theme.KeyifTvTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -43,7 +48,8 @@ class CloudStreamUiRobolectricTest {
         val repo = CloudStreamRepoConfig(
             url = "https://repo.example.com/repo.json",
             name = "Örnek Depo",
-            consentGranted = false
+            consentGranted = false,
+            shortCode = "ornek"
         )
 
         composeRule.setContent {
@@ -57,6 +63,9 @@ class CloudStreamUiRobolectricTest {
         }
 
         composeRule.onNodeWithTag("repo_security_consent_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("consent_repo_resolved_summary").assertIsDisplayed()
+        composeRule.onNodeWithText("Kısa Kod: ornek", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Çözümlenen Adres: https://repo.example.com/repo.json", substring = true).assertIsDisplayed()
         composeRule.onNodeWithText("PathClassLoader", substring = true).assertIsDisplayed()
         composeRule.onNodeWithText("SHA-256", substring = true).assertIsDisplayed()
 
@@ -168,5 +177,61 @@ class CloudStreamUiRobolectricTest {
         composeRule.onNodeWithTag("builtin_source_vidlink_1")
             .performClick()
         assertEquals(0, selectedBuiltInIdx)
+    }
+
+    @Test
+    fun `pluginManagementSettingsItems displays built-in badge, short code chips, short code badge, and restore action`() {
+        assertEquals("https://repo.bigbullapp.com/repo.json", ProjectApiConfig.DEFAULT_CLOUDSTREAM_REPO_URL)
+        val builtInRepo = CloudStreamRepoConfig(
+            url = ProjectApiConfig.DEFAULT_CLOUDSTREAM_REPO_URL,
+            name = ProjectApiConfig.DEFAULT_CLOUDSTREAM_REPO_NAME,
+            description = ProjectApiConfig.DEFAULT_CLOUDSTREAM_REPO_DESCRIPTION,
+            enabled = true,
+            consentGranted = true,
+            isBuiltIn = true,
+            shortCode = ProjectApiConfig.DEFAULT_CLOUDSTREAM_REPO_SHORT_CODE
+        )
+        val restorableSpec = BuiltInCloudStreamRepoSpec(
+            url = ProjectApiConfig.DEFAULT_CLOUDSTREAM_REPO_URL,
+            name = ProjectApiConfig.DEFAULT_CLOUDSTREAM_REPO_NAME
+        )
+        var restoredUrl = ""
+        var clickedShortCode = ""
+
+        composeRule.setContent {
+            KeyifTvTheme {
+                LazyColumn {
+                    pluginManagementSettingsItems(
+                        uiState = CloudStreamManagerUiState(
+                            repositories = listOf(builtInRepo),
+                            restorableBuiltInRepos = listOf(restorableSpec),
+                            shortCodePresets = ProjectApiConfig.defaultCloudStreamShortCodePresets
+                        ),
+                        repoUrlDraft = "",
+                        onRepoUrlDraftChange = {},
+                        onAddRepository = {},
+                        onRequestConsent = {},
+                        onRevokeConsent = {},
+                        onSyncRepository = {},
+                        onToggleRepoEnabled = { _, _ -> },
+                        onRemoveRepository = {},
+                        onRestoreBuiltInRepository = { restoredUrl = it },
+                        onQuickAddShortCode = { clickedShortCode = it },
+                        onEnableOrRequestConsentPlugin = {},
+                        onDisablePlugin = {},
+                        onUpdatePlugin = {},
+                        onUninstallPlugin = {}
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("short_code_chip_bigbull").assertIsDisplayed().performClick()
+        assertEquals("bigbull", clickedShortCode)
+
+        composeRule.onNodeWithTag("repo_builtin_badge_BigBull App").assertIsDisplayed()
+        composeRule.onNodeWithTag("repo_shortcode_badge_bigbull").assertIsDisplayed()
+        composeRule.onNodeWithTag("restore_builtin_repo_button").assertIsDisplayed().performClick()
+        assertEquals(ProjectApiConfig.DEFAULT_CLOUDSTREAM_REPO_URL, restoredUrl)
     }
 }

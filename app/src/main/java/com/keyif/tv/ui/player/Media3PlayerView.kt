@@ -685,6 +685,9 @@ fun Media3DirectPlayerHost(
         ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(routingFactory))
             .build()
+            .apply {
+                volume = 1f
+            }
     }
 
     var seekApplied by remember(link.url, reloadNonce) { mutableStateOf(false) }

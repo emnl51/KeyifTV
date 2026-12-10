@@ -390,6 +390,220 @@ class RepositoryManifestPluginManagerTest {
         assertNotNull(CloudStreamProviderRegistry.getApiByName("SampleProvider"))
     }
 
+    @Test
+    fun `built-in default repo seeds on first startup, auto-activates compatible plugins, and respects user removal and restore`() = runTest {
+        val bigBullUrl = "https://repo.bigbullapp.com/repo.json"
+        val fakeClient = buildFakeClient(
+            mapOf(
+                bigBullUrl to MockPayload.Json(
+                    """
+                    {
+                      "name": "BigBull App",
+                      "description": "Gömülü Depo",
+                      "manifestVersion": 1,
+                      "pluginLists": ["https://repo.bigbullapp.com/plugins.json"]
+                    }
+                    """.trimIndent()
+                ),
+                "https://repo.bigbullapp.com/plugins.json" to MockPayload.Json(
+                    """
+                    [
+                      {
+                        "name": "BigBullActive",
+                        "internalName": "BigBullActive",
+                        "url": "https://repo.bigbullapp.com/active.cs3",
+                        "version": 1,
+                        "apiVersion": 1,
+                        "status": 1,
+                        "sha256": "$cs3Sha256"
+                      },
+                      {
+                        "name": "BigBullDown",
+                        "internalName": "BigBullDown",
+                        "url": "https://repo.bigbullapp.com/down.cs3",
+                        "version": 1,
+                        "apiVersion": 1,
+                        "status": 0
+                      },
+                      {
+                        "name": "BigBullFuture",
+                        "internalName": "BigBullFuture",
+                        "url": "https://repo.bigbullapp.com/future.cs3",
+                        "version": 1,
+                        "apiVersion": 99,
+                        "status": 1
+                      }
+                    ]
+                    """.trimIndent()
+                ),
+                "https://repo.bigbullapp.com/active.cs3" to MockPayload.Binary(cs3Bytes)
+            )
+        )
+        val spec = BuiltInCloudStreamRepoSpec(
+            url = bigBullUrl,
+            name = "BigBull App",
+            description = "Varsayılan depo",
+            autoGrantConsent = true,
+            autoEnableCompatiblePlugins = true
+        )
+        val store = InMemoryPrefsStore()
+        val loader = CloudStreamPluginLoader(
+            context = context,
+            classLoaderFactory = { _, parent ->
+                URLClassLoader(arrayOf(jvmJarFile.toURI().toURL()), parent).also { openedLoaders += it }
+            }
+        )
+        val manager = CloudStreamPluginManager(
+            manifestClient = RepositoryManifestClient(fakeClient),
+            downloadManager = PluginDownloadManager(context, fakeClient, loader, testRootDir),
+            pluginLoader = loader,
+            preferencesStore = store,
+            defaultBuiltInRepos = listOf(spec)
+        )
+
+        manager.initializeFromStorage()
+        val seededRepo = manager.state.value.repositories.single()
+        assertEquals(bigBullUrl, seededRepo.url)
+        assertTrue(seededRepo.isBuiltIn)
+        assertTrue(seededRepo.consentGranted)
+        assertTrue(seededRepo.enabled)
+
+        manager.syncAndActivateBuiltInRepositoriesIfNeeded()
+        assertEquals(setOf("BigBullActive"), manager.state.value.loadedPluginIds)
+        assertNotNull(CloudStreamProviderRegistry.getApiByName("SampleProvider"))
+        assertTrue(manager.state.value.restorableBuiltInRepos.isEmpty())
+
+        // Removing built-in repo persists across cold restarts
+        manager.removeRepository(bigBullUrl)
+        assertTrue(manager.state.value.repositories.isEmpty())
+        assertEquals(listOf(bigBullUrl), manager.state.value.restorableBuiltInRepos.map { it.url })
+        assertTrue(CloudStreamProviderRegistry.allApis().isEmpty())
+
+        CloudStreamProviderRegistry.clearAll()
+        CloudStreamExtractorRegistry.clearAll()
+        val coldLoader = CloudStreamPluginLoader(
+            context = context,
+            classLoaderFactory = { _, parent ->
+                URLClassLoader(arrayOf(jvmJarFile.toURI().toURL()), parent).also { openedLoaders += it }
+            }
+        )
+        val coldManager = CloudStreamPluginManager(
+            manifestClient = RepositoryManifestClient(fakeClient),
+            downloadManager = PluginDownloadManager(context, fakeClient, coldLoader, testRootDir),
+            pluginLoader = coldLoader,
+            preferencesStore = store,
+            defaultBuiltInRepos = listOf(spec)
+        )
+        coldManager.initializeFromStorage()
+        coldManager.syncAndActivateBuiltInRepositoriesIfNeeded()
+        assertTrue(coldManager.state.value.repositories.isEmpty())
+        assertEquals(listOf(bigBullUrl), coldManager.state.value.restorableBuiltInRepos.map { it.url })
+
+        // Restoring built-in repo brings it back, syncs, and activates compatible plugins
+        coldManager.restoreBuiltInRepository(bigBullUrl).getOrThrow()
+        assertEquals(1, coldManager.state.value.repositories.size)
+        assertEquals(setOf("BigBullActive"), coldManager.state.value.loadedPluginIds)
+        assertNotNull(CloudStreamProviderRegistry.getApiByName("SampleProvider"))
+        assertTrue(coldManager.state.value.restorableBuiltInRepos.isEmpty())
+    }
+
+    @Test
+    fun `short code resolution handles preset dictionary, cutt_ly HTTPS redirects, security blocks, and duplicates`() = runTest {
+        val fakeClient = buildFakeClient(
+            mapOf(
+                "https://repo.bigbullapp.com/repo.json" to MockPayload.Json(
+                    """
+                    {
+                      "name": "BigBull App",
+                      "manifestVersion": 1,
+                      "pluginLists": ["https://repo.bigbullapp.com/plugins.json"]
+                    }
+                    """.trimIndent()
+                ),
+                "https://repo.bigbullapp.com/plugins.json" to MockPayload.Json("[]"),
+                "https://cutt.ly/customtr" to MockPayload.Redirect(
+                    code = 302,
+                    location = "https://customtr.example.com/repo.json"
+                ),
+                "https://customtr.example.com/repo.json" to MockPayload.Json(
+                    """
+                    {
+                      "name": "CustomTR Depo",
+                      "description": "Kısa kod ile eklendi",
+                      "manifestVersion": 1,
+                      "pluginLists": ["https://customtr.example.com/plugins.json"]
+                    }
+                    """.trimIndent()
+                ),
+                "https://customtr.example.com/plugins.json" to MockPayload.Json(
+                    """
+                    [
+                      {
+                        "name": "CustomTrPlugin",
+                        "internalName": "CustomTrPlugin",
+                        "url": "https://customtr.example.com/plugin.cs3",
+                        "version": 1,
+                        "apiVersion": 1,
+                        "sha256": "$cs3Sha256"
+                      }
+                    ]
+                    """.trimIndent()
+                ),
+                "https://cutt.ly/unsafe" to MockPayload.Redirect(
+                    code = 302,
+                    location = "http://insecure.example.com/repo.json"
+                ),
+                "https://cutt.ly/landing" to MockPayload.Html("<html><body>Not a repo</body></html>")
+            )
+        )
+        val presets = listOf(
+            CloudStreamShortCodePreset(
+                code = "bigbull",
+                repoUrl = "https://repo.bigbullapp.com/repo.json",
+                label = "BigBull App"
+            )
+        )
+        val store = InMemoryPrefsStore()
+        val loader = CloudStreamPluginLoader(context)
+        val manager = CloudStreamPluginManager(
+            manifestClient = RepositoryManifestClient(
+                okHttpClient = fakeClient,
+                shortCodePresets = presets
+            ),
+            downloadManager = PluginDownloadManager(context, fakeClient, loader, testRootDir),
+            pluginLoader = loader,
+            preferencesStore = store
+        )
+
+        // 1. Curated preset short code resolves without redirect
+        val presetRepo = manager.addRepository("bigbull").getOrThrow()
+        assertEquals("https://repo.bigbullapp.com/repo.json", presetRepo.url)
+        assertEquals("bigbull", presetRepo.shortCode)
+        assertFalse(presetRepo.consentGranted)
+
+        // 2. Arbitrary cutt.ly short code follows HTTPS redirect & requires consent
+        val redirectedRepo = manager.addRepository("customtr").getOrThrow()
+        assertEquals("https://customtr.example.com/repo.json", redirectedRepo.url)
+        assertEquals("customtr", redirectedRepo.shortCode)
+        assertEquals("CustomTR Depo", redirectedRepo.name)
+        assertFalse(redirectedRepo.consentGranted)
+
+        // 3. Adding the resolved HTTPS URL or the short code again is rejected as duplicate
+        assertTrue(manager.addRepository("https://customtr.example.com/repo.json").isFailure)
+        assertTrue(manager.addRepository("customtr").isFailure)
+
+        // 4. Short code redirecting to http:// (non-HTTPS) is rejected cleanly
+        val insecureResult = manager.addRepository("unsafe")
+        assertTrue(insecureResult.isFailure)
+        assertTrue(manager.state.value.lastError?.contains("HTTPS", ignoreCase = true) == true)
+
+        // 5. Short code returning HTML landing page instead of redirect/JSON is rejected
+        assertTrue(manager.addRepository("landing").isFailure)
+
+        // 6. Invalid short code with slash is rejected with clear hint
+        assertTrue(manager.addRepository("example.com/repo.json").isFailure)
+    }
+
     private class InMemoryPrefsStore(
         initial: CloudStreamPluginPreferencesSnapshot = CloudStreamPluginPreferencesSnapshot()
     ) : CloudStreamPreferencesStore {
@@ -402,6 +616,8 @@ class RepositoryManifestPluginManagerTest {
 
     private sealed interface MockPayload {
         data class Json(val body: String) : MockPayload
+        data class Html(val body: String) : MockPayload
+        data class Redirect(val code: Int, val location: String) : MockPayload
         data class Binary(val bytes: ByteArray) : MockPayload
         data class HttpError(val code: Int) : MockPayload
     }
@@ -431,6 +647,21 @@ class RepositoryManifestPluginManagerTest {
                     .code(200)
                     .message("OK")
                     .body(payload.body.toResponseBody("application/json".toMediaType()))
+                    .build()
+                is MockPayload.Html -> Response.Builder()
+                    .request(request)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(payload.body.toResponseBody("text/html".toMediaType()))
+                    .build()
+                is MockPayload.Redirect -> Response.Builder()
+                    .request(request)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(payload.code)
+                    .message("Found")
+                    .header("Location", payload.location)
+                    .body(ByteArray(0).toResponseBody(null))
                     .build()
                 is MockPayload.Binary -> Response.Builder()
                     .request(request)

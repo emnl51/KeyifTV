@@ -5,6 +5,7 @@ import android.content.ComponentCallbacks2
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import com.keyif.tv.cloudstream.BuiltInCloudStreamRepoSpec
 import com.keyif.tv.cloudstream.CloudStreamLinkResolver
 import com.keyif.tv.cloudstream.CloudStreamPluginLoader
 import com.keyif.tv.cloudstream.CloudStreamPluginManager
@@ -12,6 +13,7 @@ import com.keyif.tv.cloudstream.CloudStreamRuntimeHost
 import com.keyif.tv.cloudstream.CloudStreamSearchCoordinator
 import com.keyif.tv.cloudstream.PluginDownloadManager
 import com.keyif.tv.cloudstream.RepositoryManifestClient
+import com.keyif.tv.config.ProjectApiConfig
 import com.keyif.tv.data.local.ImageCacheManager
 import com.keyif.tv.data.local.KeyifTvDatabase
 import com.keyif.tv.data.local.UserPreferencesRepository
@@ -62,7 +64,10 @@ class AppContainer(application: Application) {
 
     private val repositoryManifestClient: RepositoryManifestClient by lazy {
         CloudStreamRuntimeHost.initialize(NetworkClientProvider.sharedOkHttp)
-        RepositoryManifestClient(okHttpClient = NetworkClientProvider.sharedOkHttp)
+        RepositoryManifestClient(
+            okHttpClient = NetworkClientProvider.sharedOkHttp,
+            shortCodePresets = ProjectApiConfig.defaultCloudStreamShortCodePresets
+        )
     }
 
     private val pluginDownloadManager: PluginDownloadManager by lazy {
@@ -78,7 +83,17 @@ class AppContainer(application: Application) {
             manifestClient = repositoryManifestClient,
             downloadManager = pluginDownloadManager,
             pluginLoader = cloudStreamPluginLoader,
-            preferencesStore = preferencesRepo
+            preferencesStore = preferencesRepo,
+            defaultBuiltInRepos = listOf(
+                BuiltInCloudStreamRepoSpec(
+                    url = ProjectApiConfig.DEFAULT_CLOUDSTREAM_REPO_URL,
+                    name = ProjectApiConfig.DEFAULT_CLOUDSTREAM_REPO_NAME,
+                    description = ProjectApiConfig.DEFAULT_CLOUDSTREAM_REPO_DESCRIPTION,
+                    shortCode = ProjectApiConfig.DEFAULT_CLOUDSTREAM_REPO_SHORT_CODE,
+                    autoGrantConsent = true,
+                    autoEnableCompatiblePlugins = true
+                )
+            )
         )
     }
 
@@ -111,7 +126,10 @@ class KeyifTvApplication : Application(), SingletonImageLoader.Factory {
         container = AppContainer(this)
 
         appScope.launch {
-            runCatching { container.cloudStreamPluginManager.initializeFromStorage() }
+            runCatching {
+                container.cloudStreamPluginManager.initializeFromStorage()
+                container.cloudStreamPluginManager.syncAndActivateBuiltInRepositoriesIfNeeded()
+            }
         }
 
         // Staggered cold-start sync so initial TV UI and Home rails render smoothly on 2 GB RAM / H726

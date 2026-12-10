@@ -60,6 +60,30 @@ data class CloudStreamPluginManifest(
 )
 
 @Serializable
+data class CloudStreamShortCodePreset(
+    val code: String,
+    val repoUrl: String,
+    val label: String,
+    val description: String = ""
+)
+
+data class ResolvedRepoInput(
+    val resolvedUrl: String,
+    val shortCode: String? = null,
+    val matchedPresetLabel: String? = null
+)
+
+@Serializable
+data class BuiltInCloudStreamRepoSpec(
+    val url: String,
+    val name: String,
+    val description: String = "",
+    val shortCode: String? = null,
+    val autoGrantConsent: Boolean = true,
+    val autoEnableCompatiblePlugins: Boolean = true
+)
+
+@Serializable
 data class CloudStreamRepoConfig(
     val url: String,
     val name: String = "",
@@ -70,7 +94,9 @@ data class CloudStreamRepoConfig(
     val consentGranted: Boolean = false,
     val consentGrantedAtMs: Long = 0L,
     val lastSyncedAtMs: Long = 0L,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val isBuiltIn: Boolean = false,
+    val shortCode: String? = null
 )
 
 @Serializable
@@ -99,7 +125,10 @@ data class CloudStreamInstalledPluginConfig(
 @Serializable
 data class CloudStreamPluginPreferencesSnapshot(
     val repositories: List<CloudStreamRepoConfig> = emptyList(),
-    val plugins: List<CloudStreamInstalledPluginConfig> = emptyList()
+    val plugins: List<CloudStreamInstalledPluginConfig> = emptyList(),
+    val seededBuiltInRepoUrls: List<String> = emptyList(),
+    val removedBuiltInRepoUrls: List<String> = emptyList(),
+    val autoActivatedBuiltInRepoUrls: List<String> = emptyList()
 )
 
 data class LoadedPluginInstance(

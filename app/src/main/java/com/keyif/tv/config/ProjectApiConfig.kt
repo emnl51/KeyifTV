@@ -1,6 +1,7 @@
 package com.keyif.tv.config
 
 import com.keyif.tv.BuildConfig
+import com.keyif.tv.cloudstream.CloudStreamShortCodePreset
 
 /**
  * Merkezi proje API yapılandırması.
@@ -73,11 +74,27 @@ object ProjectApiConfig {
         return "$YOUTUBE_EMBED_BASE_URL/$safeKey?autoplay=1&mute=0&rel=0&modestbranding=1&playsinline=1"
     }
 
+    // --- Varsayılan Gömülü CloudStream Deposu & Kısa Kod Sözlüğü ---
+    const val DEFAULT_CLOUDSTREAM_REPO_URL = "https://repo.bigbullapp.com/repo.json"
+    const val DEFAULT_CLOUDSTREAM_REPO_NAME = "BigBull App"
+    const val DEFAULT_CLOUDSTREAM_REPO_DESCRIPTION = "KeyifTV varsayılan gömülü CloudStream kaynak deposu"
+    const val DEFAULT_CLOUDSTREAM_REPO_SHORT_CODE = "bigbull"
+
+    val defaultCloudStreamShortCodePresets: List<CloudStreamShortCodePreset> = listOf(
+        CloudStreamShortCodePreset(
+            code = DEFAULT_CLOUDSTREAM_REPO_SHORT_CODE,
+            repoUrl = DEFAULT_CLOUDSTREAM_REPO_URL,
+            label = DEFAULT_CLOUDSTREAM_REPO_NAME,
+            description = DEFAULT_CLOUDSTREAM_REPO_DESCRIPTION
+        )
+    )
+
     val coreEndpointsSummary: List<Pair<String, String>> = listOf(
         "TMDB v3 API" to TMDB_API_BASE_URL,
         "TMDB Görsel CDN" to TMDB_IMAGE_BASE_URL,
         "Rotten Tomatoes" to ROTTEN_TOMATOES_BASE_URL,
         "YouTube Fragman & Kapak" to YOUTUBE_EMBED_BASE_URL,
+        "Varsayılan CloudStream Deposu" to DEFAULT_CLOUDSTREAM_REPO_URL,
         "Gömülü Oynatıcı Havuzu" to "16 yerleşik sağlayıcı merkezi yapılandırmada tanımlı"
     )
 }

@@ -157,55 +157,7 @@ private val ALLOWED_TOP_LEVEL_HOSTS = setOf(
 private const val ANDROID_TV_PLAYER_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 13; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
-private val AUTO_UNMUTE_JS = """
-    (function() {
-        try {
-            function unmuteMedia(root) {
-                if (!root || !root.querySelectorAll) return;
-                var els = root.querySelectorAll('video, audio');
-                for (var i = 0; i < els.length; i++) {
-                    var el = els[i];
-                    if (!el.dataset.keyifTvUnmuted) {
-                        el.dataset.keyifTvUnmuted = '1';
-                        try {
-                            el.defaultMuted = false;
-                            el.removeAttribute('muted');
-                            el.muted = false;
-                            if (typeof el.volume === 'number' && el.volume === 0) {
-                                el.volume = 1.0;
-                            }
-                        } catch (e) {}
-                    }
-                }
-            }
-            unmuteMedia(document);
-            if (!window.__keyifTvPlayerApiUnmuted) {
-                window.__keyifTvPlayerApiUnmuted = true;
-                try {
-                    if (typeof jwplayer === 'function') {
-                        var jw = jwplayer();
-                        if (jw && typeof jw.setMute === 'function') jw.setMute(false);
-                        if (jw && typeof jw.setVolume === 'function') jw.setVolume(100);
-                    }
-                } catch (e) {}
-                try {
-                    if (window.player && typeof window.player.muted !== 'undefined') {
-                        window.player.muted = false;
-                        if (typeof window.player.volume === 'number' && window.player.volume === 0) {
-                            window.player.volume = 1.0;
-                        }
-                    }
-                } catch (e) {}
-                try {
-                    var muteBtns = document.querySelectorAll('[aria-label*="Unmute" i], [aria-label*="Sesi aç" i], .jw-icon-volume[aria-label*="Unmute" i], .plyr__control[data-plyr="mute"][aria-pressed="true"]');
-                    for (var k = 0; k < muteBtns.length; k++) {
-                        muteBtns[k].click();
-                    }
-                } catch (e) {}
-            }
-        } catch (e) {}
-    })();
-""".trimIndent()
+private val AUTO_UNMUTE_JS: String by lazy { buildStartupUnmuteScript() }
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -273,6 +225,7 @@ fun TvPlayerScreen(
     var reloadNonce by remember { mutableIntStateOf(0) }
     var forceWebViewFallback by remember(initialSessionId) { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
+    var controlsShownByPointer by remember { mutableStateOf(false) }
     var isPageLoading by remember { mutableStateOf(true) }
     var isMedia3Buffering by remember { mutableStateOf(false) }
     var playerErrorMessage by remember { mutableStateOf<String?>(null) }
@@ -532,8 +485,8 @@ fun TvPlayerScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var rendererAutoRecoverCount by remember(activeUrl) { mutableIntStateOf(0) }
-    var useSoftwareLayer by remember {
-        mutableStateOf(PlayerWebViewErrorMapper.shouldPreferSoftwareWebViewLayer())
+    var useSoftwareLayer by remember(activeUrl) {
+        mutableStateOf(false)
     }
     var isPlayerPlaybackReady by remember(activeUrl, reloadNonce, isMedia3Active) { mutableStateOf(false) }
 
@@ -547,7 +500,8 @@ fun TvPlayerScreen(
                 context = context,
                 userAgent = ANDROID_TV_PLAYER_USER_AGENT,
                 useSoftwareLayer = useSoftwareLayer,
-                hardenEmulatorRenderer = PlayerWebViewErrorMapper.isEmulatorEnvironment(),
+                hardenEmulatorRenderer = PlayerWebViewErrorMapper.isEmulatorEnvironment() ||
+                    !PlayerWebViewErrorMapper.hasDrmRenderNode(),
                 onShowCustomView = { view, callback ->
                     if (view == null) return@createConfiguredWebView
                     isPlayerPlaybackReady = true
@@ -619,7 +573,8 @@ fun TvPlayerScreen(
         val fallbackHardeningJs = if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             buildDocumentStartHardeningScript(
                 disableWebGl = true,
-                disableMediaKeys = PlayerWebViewErrorMapper.isEmulatorEnvironment()
+                disableMediaKeys = PlayerWebViewErrorMapper.isEmulatorEnvironment() ||
+                    !PlayerWebViewErrorMapper.hasDrmRenderNode()
             )
         } else {
             null
@@ -752,16 +707,14 @@ fun TvPlayerScreen(
                 }
                 runCatching { SingletonImageLoader.get(context).memoryCache?.clear() }
                 repository.trimMemoryCaches(aggressive = true)
-                val canAutoRecover = PlayerWebViewErrorMapper.shouldAutoRecoverRenderProcessGone(
+                val recovery = PlayerWebViewErrorMapper.resolveRenderProcessRecovery(
+                    useSoftwareLayer = useSoftwareLayer,
                     attemptCount = rendererAutoRecoverCount,
                     didCrash = didCrash
-                ) || PlayerWebViewErrorMapper.shouldFallbackToSoftwareOnRenderProcessGone(
-                    useSoftwareLayer = useSoftwareLayer,
-                    attemptCount = rendererAutoRecoverCount
                 )
-                if (canAutoRecover) {
+                if (recovery.shouldRecover) {
                     rendererAutoRecoverCount += 1
-                    useSoftwareLayer = true
+                    useSoftwareLayer = recovery.nextUseSoftwareLayer
                     webViewGeneration += 1
                     reloadNonce += 1
                 } else {
@@ -1092,13 +1045,15 @@ fun TvPlayerScreen(
         if (activeTopRightMenu != PlayerTopRightMenu.NONE) return@LaunchedEffect
         if (activeErrorMessage != null) {
             runCatching { errorRetryFocus.requestFocus() }
-        } else if (controlsVisible && lastOpenedMenu == PlayerTopRightMenu.NONE) {
+        } else if (!controlsVisible) {
+            controlsShownByPointer = false
+        } else if (lastOpenedMenu == PlayerTopRightMenu.NONE) {
             if (isMedia3Active) {
                 media3Controller?.syncControllerVisibility(
                     visible = true,
                     focusTimelineOnShow = true
                 )
-            } else {
+            } else if (!controlsShownByPointer) {
                 val initialFocus = if (!isTrailerMode) sourcesButtonFocus else exitButtonFocus
                 runCatching { initialFocus.requestFocus() }
             }
@@ -1300,7 +1255,8 @@ fun TvPlayerScreen(
             runCatching { fullscreenContainer.removeAllViews() }
             customFullscreenView = null
             activeCustomViewCallback = null
-        } else if (activeErrorMessage == null && !controlsVisible) {
+        } else if (!controlsVisible) {
+            controlsShownByPointer = false
             controlsVisible = true
             lastInteractionTick = System.currentTimeMillis()
         } else {
@@ -1319,6 +1275,7 @@ fun TvPlayerScreen(
                         if (event.type == PointerEventType.Move || event.type == PointerEventType.Press) {
                             lastInteractionTick = System.currentTimeMillis()
                             if (!controlsVisible) {
+                                controlsShownByPointer = true
                                 controlsVisible = true
                             }
                         }
@@ -1339,12 +1296,14 @@ fun TvPlayerScreen(
 
                 when (event.key) {
                     Key.Menu, Key.Info -> {
+                        controlsShownByPointer = false
                         controlsVisible = !controlsVisible
                         true
                     }
                     Key.DirectionUp,
                     Key.DirectionDown -> {
                         if (!controlsVisible && isMedia3Active) {
+                            controlsShownByPointer = false
                             controlsVisible = true
                             true
                         } else {
@@ -1355,6 +1314,7 @@ fun TvPlayerScreen(
                     Key.Enter,
                     Key.NumPadEnter -> {
                         if (!controlsVisible && isMedia3Active) {
+                            controlsShownByPointer = false
                             controlsVisible = true
                             true
                         } else {
@@ -1363,18 +1323,21 @@ fun TvPlayerScreen(
                     }
                     Key.MediaPlayPause,
                     Key.Spacebar -> {
-                        if (activeErrorMessage == null && isMedia3Active) {
+                        if (isMedia3Active) {
                             val willPlay = !trackState.isPlaying
                             media3Controller?.togglePlayPause()
                             transientOsdText = if (willPlay) "Oynatılıyor" else "Duraklatıldı"
-                            if (!willPlay) controlsVisible = true
+                            if (!willPlay) {
+                                controlsShownByPointer = false
+                                controlsVisible = true
+                            }
                             true
                         } else {
                             false
                         }
                     }
                     Key.MediaFastForward -> {
-                        if (activeErrorMessage == null && isMedia3Active) {
+                        if (isMedia3Active) {
                             media3Controller?.seekBy(10_000L)
                             transientOsdText = "+10 sn"
                             true
@@ -1383,7 +1346,7 @@ fun TvPlayerScreen(
                         }
                     }
                     Key.MediaRewind -> {
-                        if (activeErrorMessage == null && isMedia3Active) {
+                        if (isMedia3Active) {
                             media3Controller?.seekBy(-10_000L)
                             transientOsdText = "-10 sn"
                             true
@@ -1392,7 +1355,7 @@ fun TvPlayerScreen(
                         }
                     }
                     Key.DirectionRight -> {
-                        if (!controlsVisible && activeErrorMessage == null && isMedia3Active) {
+                        if (!controlsVisible && isMedia3Active) {
                             media3Controller?.seekBy(10_000L)
                             transientOsdText = "+10 sn"
                             true
@@ -1401,7 +1364,7 @@ fun TvPlayerScreen(
                         }
                     }
                     Key.DirectionLeft -> {
-                        if (!controlsVisible && activeErrorMessage == null && isMedia3Active) {
+                        if (!controlsVisible && isMedia3Active) {
                             media3Controller?.seekBy(-10_000L)
                             transientOsdText = "-10 sn"
                             true
@@ -1682,36 +1645,31 @@ fun TvPlayerScreen(
             visible = controlsVisible,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
         ) {
-            Box(
+            Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
                     .background(
-                        if (isMedia3Active) {
-                            Brush.verticalGradient(
-                                0.0f to KeyifTvColors.Background.copy(alpha = 0.90f),
-                                0.28f to Color.Transparent,
-                                1.0f to Color.Transparent
-                            )
-                        } else {
-                            Brush.verticalGradient(
-                                0.0f to KeyifTvColors.Background.copy(alpha = 0.90f),
-                                0.26f to Color.Transparent,
-                                0.68f to Color.Transparent,
-                                1.0f to KeyifTvColors.Background.copy(alpha = 0.94f)
-                            )
-                        }
+                        Brush.verticalGradient(
+                            0.0f to KeyifTvColors.Background.copy(alpha = 0.90f),
+                            0.72f to KeyifTvColors.Background.copy(alpha = 0.62f),
+                            1.0f to Color.Transparent
+                        )
                     )
                     .padding(
-                        horizontal = TvOverscan.Horizontal,
-                        vertical = TvOverscan.Vertical
-                    )
+                        start = TvOverscan.Horizontal,
+                        top = TvOverscan.Vertical,
+                        end = TvOverscan.Horizontal,
+                        bottom = 24.dp
+                    ),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Top Overlay Bar: Geri butonu, İçerik adı, Bölüm bilgisi, Kalite / çözünürlük bilgisi
+                // Top Overlay Bar: Geri butonu, İçerik adı, Bölüm bilgisi, Sağ üst kaynak/bölüm butonları
                 Row(
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .focusRequester(topBarFocusRequester)
                         .focusProperties {
@@ -1727,12 +1685,15 @@ fun TvPlayerScreen(
                         .onPreviewKeyEvent { event ->
                             if (event.type == KeyEventType.KeyDown &&
                                 event.key == Key.DirectionDown &&
-                                isMedia3Active &&
                                 activeTopRightMenu == PlayerTopRightMenu.NONE &&
                                 activeErrorMessage == null
                             ) {
                                 lastInteractionTick = System.currentTimeMillis()
-                                media3Controller?.focusNativeControllerFromTop()
+                                if (isMedia3Active) {
+                                    media3Controller?.focusNativeControllerFromTop()
+                                } else {
+                                    runCatching { webView?.requestFocus() }
+                                }
                                 true
                             } else {
                                 false
@@ -1853,153 +1814,56 @@ fun TvPlayerScreen(
                     }
 
                     if (!isTrailerMode) {
-                        Row(
-                            modifier = Modifier.focusRestorer(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (isMedia3Active) {
-                                val subtitlesAudioOpen = activeTopRightMenu == PlayerTopRightMenu.SUBTITLES
-                                val hasActiveSubOrMultiAudio = trackState.selectedSubtitleTrack != null ||
-                                    trackState.subtitleOffsetMs != 0L ||
-                                    trackState.hasMultipleAudioTracks
-                                KeyifTvOutlinedButton(
-                                    onClick = {
-                                        lastInteractionTick = System.currentTimeMillis()
-                                        lastOpenedMenuOrigin = subtitlesAudioButtonFocus
-                                        activeTopRightMenu = if (subtitlesAudioOpen) {
-                                            PlayerTopRightMenu.NONE
-                                        } else {
-                                            PlayerTopRightMenu.SUBTITLES
-                                        }
-                                    },
-                                    containerColor = if (subtitlesAudioOpen) KeyifTvColors.PrimaryAmber else Color.Transparent,
-                                    contentColor = if (subtitlesAudioOpen) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
-                                    borderColor = if (subtitlesAudioOpen || hasActiveSubOrMultiAudio) {
-                                        KeyifTvColors.PrimaryAmber
-                                    } else {
-                                        KeyifTvColors.HairlineBorder
-                                    },
-                                    focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                    modifier = Modifier
-                                        .focusRequester(subtitlesAudioButtonFocus)
-                                        .testTag("player_subtitles_audio_menu_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Subtitles,
-                                        contentDescription = null,
-                                        tint = if (subtitlesAudioOpen) Color(0xFF0B0E14) else KeyifTvColors.PrimaryAmber,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = "Altyazı / Ses",
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(start = 6.dp)
-                                    )
+                        PlayerTopRightActionButtons(
+                            mediaType = mediaType,
+                            isMedia3Active = isMedia3Active,
+                            trackState = trackState,
+                            activeTopRightMenu = activeTopRightMenu,
+                            subtitlesAudioButtonFocus = subtitlesAudioButtonFocus,
+                            sourcesButtonFocus = sourcesButtonFocus,
+                            episodesButtonFocus = episodesButtonFocus,
+                            onToggleSubtitlesAudio = {
+                                lastInteractionTick = System.currentTimeMillis()
+                                lastOpenedMenuOrigin = subtitlesAudioButtonFocus
+                                activeTopRightMenu = if (activeTopRightMenu == PlayerTopRightMenu.SUBTITLES) {
+                                    PlayerTopRightMenu.NONE
+                                } else {
+                                    PlayerTopRightMenu.SUBTITLES
+                                }
+                            },
+                            onToggleSources = {
+                                lastInteractionTick = System.currentTimeMillis()
+                                lastOpenedMenuOrigin = sourcesButtonFocus
+                                activeTopRightMenu = if (activeTopRightMenu == PlayerTopRightMenu.SOURCES) {
+                                    PlayerTopRightMenu.NONE
+                                } else {
+                                    PlayerTopRightMenu.SOURCES
+                                }
+                            },
+                            onToggleEpisodes = {
+                                lastInteractionTick = System.currentTimeMillis()
+                                lastOpenedMenuOrigin = episodesButtonFocus
+                                drawerSeasonNumber = activeSeason.coerceAtLeast(1)
+                                activeTopRightMenu = if (activeTopRightMenu == PlayerTopRightMenu.EPISODES) {
+                                    PlayerTopRightMenu.NONE
+                                } else {
+                                    PlayerTopRightMenu.EPISODES
                                 }
                             }
-
-                            val sourcesOpen = activeTopRightMenu == PlayerTopRightMenu.SOURCES
-                            KeyifTvOutlinedButton(
-                                onClick = {
-                                    lastInteractionTick = System.currentTimeMillis()
-                                    lastOpenedMenuOrigin = sourcesButtonFocus
-                                    activeTopRightMenu = if (sourcesOpen) {
-                                        PlayerTopRightMenu.NONE
-                                    } else {
-                                        PlayerTopRightMenu.SOURCES
-                                    }
-                                },
-                                containerColor = if (sourcesOpen) KeyifTvColors.PrimaryAmber else Color.Transparent,
-                                contentColor = if (sourcesOpen) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
-                                borderColor = KeyifTvColors.PrimaryAmber,
-                                focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                modifier = Modifier
-                                    .focusRequester(sourcesButtonFocus)
-                                    .testTag("player_sources_menu_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Tune,
-                                    contentDescription = null,
-                                    tint = if (sourcesOpen) Color(0xFF0B0E14) else KeyifTvColors.PrimaryAmber,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Kaynaklar",
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(start = 6.dp)
-                                )
-                            }
-
-                            if (mediaType == MediaType.TV) {
-                                val episodesOpen = activeTopRightMenu == PlayerTopRightMenu.EPISODES
-                                KeyifTvOutlinedButton(
-                                    onClick = {
-                                        lastInteractionTick = System.currentTimeMillis()
-                                        lastOpenedMenuOrigin = episodesButtonFocus
-                                        drawerSeasonNumber = activeSeason.coerceAtLeast(1)
-                                        activeTopRightMenu = if (episodesOpen) {
-                                            PlayerTopRightMenu.NONE
-                                        } else {
-                                            PlayerTopRightMenu.EPISODES
-                                        }
-                                    },
-                                    containerColor = if (episodesOpen) KeyifTvColors.PrimaryAmber else Color.Transparent,
-                                    contentColor = if (episodesOpen) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
-                                    borderColor = KeyifTvColors.PrimaryAmber,
-                                    focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                    modifier = Modifier
-                                        .focusRequester(episodesButtonFocus)
-                                        .testTag("player_episodes_menu_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.List,
-                                        contentDescription = null,
-                                        tint = if (episodesOpen) Color(0xFF0B0E14) else KeyifTvColors.PrimaryAmber,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = "Sezon & Bölümler",
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(start = 6.dp)
-                                    )
-                                }
-                            }
-                        }
+                        )
                     }
                 }
 
-                // Bottom Notice / WebView Status Bar (Media3 renders its own built-in bottom control bar)
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(bottom = if (isMedia3Active && rollbackNoticeMessage != null) 96.dp else 0.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    rollbackNoticeMessage?.let { notice ->
-                        Text(
-                            text = notice,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = KeyifTvColors.TextPrimary,
-                            modifier = Modifier
-                                .background(KeyifTvColors.CrimsonAlert.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
-                                .padding(horizontal = 14.dp, vertical = 8.dp)
-                                .testTag("player_rollback_notice")
-                        )
-                    }
-
-                    if (!isMedia3Active) {
-                        PlayerBottomControlBar(
-                            isMedia3Active = false,
-                            isTrailerMode = isTrailerMode,
-                            activeSourceTitle = activeSourceTitle,
-                            trackState = trackState
-                        )
-                    }
+                rollbackNoticeMessage?.let { notice ->
+                    Text(
+                        text = notice,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = KeyifTvColors.TextPrimary,
+                        modifier = Modifier
+                            .background(KeyifTvColors.CrimsonAlert.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .testTag("player_rollback_notice")
+                    )
                 }
             }
         }
@@ -2182,6 +2046,113 @@ fun TvPlayerScreen(
                     activeTopRightMenu = PlayerTopRightMenu.NONE
                 }
             )
+        }
+    }
+}
+
+@Composable
+internal fun PlayerTopRightActionButtons(
+    mediaType: MediaType,
+    isMedia3Active: Boolean,
+    trackState: PlayerTrackState,
+    activeTopRightMenu: PlayerTopRightMenu,
+    subtitlesAudioButtonFocus: FocusRequester,
+    sourcesButtonFocus: FocusRequester,
+    episodesButtonFocus: FocusRequester,
+    onToggleSubtitlesAudio: () -> Unit,
+    onToggleSources: () -> Unit,
+    onToggleEpisodes: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.focusRestorer(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (isMedia3Active) {
+            val subtitlesAudioOpen = activeTopRightMenu == PlayerTopRightMenu.SUBTITLES
+            val hasActiveSubOrMultiAudio = trackState.selectedSubtitleTrack != null ||
+                trackState.subtitleOffsetMs != 0L ||
+                trackState.hasMultipleAudioTracks
+            KeyifTvOutlinedButton(
+                onClick = onToggleSubtitlesAudio,
+                containerColor = if (subtitlesAudioOpen) KeyifTvColors.PrimaryAmber else Color.Transparent,
+                contentColor = if (subtitlesAudioOpen) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
+                borderColor = if (subtitlesAudioOpen || hasActiveSubOrMultiAudio) {
+                    KeyifTvColors.PrimaryAmber
+                } else {
+                    KeyifTvColors.HairlineBorder
+                },
+                focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .focusRequester(subtitlesAudioButtonFocus)
+                    .testTag("player_subtitles_audio_menu_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Subtitles,
+                    contentDescription = null,
+                    tint = if (subtitlesAudioOpen) Color(0xFF0B0E14) else KeyifTvColors.PrimaryAmber,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Altyazı / Ses",
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 6.dp)
+                )
+            }
+        }
+
+        val sourcesOpen = activeTopRightMenu == PlayerTopRightMenu.SOURCES
+        KeyifTvOutlinedButton(
+            onClick = onToggleSources,
+            containerColor = if (sourcesOpen) KeyifTvColors.PrimaryAmber else Color.Transparent,
+            contentColor = if (sourcesOpen) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
+            borderColor = KeyifTvColors.PrimaryAmber,
+            focusedBorderColor = KeyifTvColors.PrimaryAmber,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            modifier = Modifier
+                .focusRequester(sourcesButtonFocus)
+                .testTag("player_sources_menu_button")
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Tune,
+                contentDescription = null,
+                tint = if (sourcesOpen) Color(0xFF0B0E14) else KeyifTvColors.PrimaryAmber,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = "Kaynaklar",
+                maxLines = 1,
+                modifier = Modifier.padding(start = 6.dp)
+            )
+        }
+
+        if (mediaType == MediaType.TV) {
+            val episodesOpen = activeTopRightMenu == PlayerTopRightMenu.EPISODES
+            KeyifTvOutlinedButton(
+                onClick = onToggleEpisodes,
+                containerColor = if (episodesOpen) KeyifTvColors.PrimaryAmber else Color.Transparent,
+                contentColor = if (episodesOpen) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
+                borderColor = KeyifTvColors.PrimaryAmber,
+                focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .focusRequester(episodesButtonFocus)
+                    .testTag("player_episodes_menu_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.List,
+                    contentDescription = null,
+                    tint = if (episodesOpen) Color(0xFF0B0E14) else KeyifTvColors.PrimaryAmber,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Sezon & Bölümler",
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 6.dp)
+                )
+            }
         }
     }
 }

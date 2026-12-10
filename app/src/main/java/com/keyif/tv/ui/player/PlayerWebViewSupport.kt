@@ -255,14 +255,26 @@ object PlayerWebViewErrorMapper {
         fingerprint: String = Build.FINGERPRINT.orEmpty(),
         hardware: String = Build.HARDWARE.orEmpty(),
         model: String = Build.MODEL.orEmpty(),
-        product: String = Build.PRODUCT.orEmpty()
+        product: String = Build.PRODUCT.orEmpty(),
+        device: String = Build.DEVICE.orEmpty(),
+        board: String = Build.BOARD.orEmpty(),
+        brand: String = Build.BRAND.orEmpty(),
+        manufacturer: String = Build.MANUFACTURER.orEmpty()
     ): Boolean {
-        val combined = "$fingerprint $hardware $model $product".lowercase()
+        val combined = "$fingerprint $hardware $model $product $device $board $brand $manufacturer".lowercase()
         return combined.contains("ranchu") ||
             combined.contains("goldfish") ||
             combined.contains("emulator") ||
             combined.contains("sdk_gphone") ||
             combined.contains("sdk_google_atv") ||
+            combined.contains("sdk_atv") ||
+            combined.contains("aosp_tv") ||
+            combined.contains("cf_x86") ||
+            combined.contains("cf_arm") ||
+            combined.contains("android_x86") ||
+            combined.contains("google_sdk") ||
+            combined.contains("qemu") ||
+            combined.contains("crosvm") ||
             combined.contains("generic") ||
             combined.contains("cuttlefish") ||
             combined.contains("vsoc") ||
@@ -348,6 +360,35 @@ object PlayerWebViewErrorMapper {
         attemptCount: Int,
         maxFallbackAttempts: Int = 1
     ): Boolean = !useSoftwareLayer && attemptCount < maxFallbackAttempts
+
+    data class RenderProcessRecoveryPlan(
+        val shouldRecover: Boolean,
+        val nextUseSoftwareLayer: Boolean
+    )
+
+    fun resolveRenderProcessRecovery(
+        useSoftwareLayer: Boolean,
+        attemptCount: Int,
+        didCrash: Boolean,
+        maxAttempts: Int = 2
+    ): RenderProcessRecoveryPlan {
+        if (attemptCount >= maxAttempts) {
+            return RenderProcessRecoveryPlan(
+                shouldRecover = false,
+                nextUseSoftwareLayer = useSoftwareLayer
+            )
+        }
+        if (attemptCount == 0) {
+            return RenderProcessRecoveryPlan(
+                shouldRecover = true,
+                nextUseSoftwareLayer = !useSoftwareLayer
+            )
+        }
+        return RenderProcessRecoveryPlan(
+            shouldRecover = !didCrash,
+            nextUseSoftwareLayer = useSoftwareLayer
+        )
+    }
 
     const val PLAYER_LOAD_TIMEOUT_MS = 20_000L
 
@@ -457,6 +498,74 @@ internal fun buildDocumentStartHardeningScript(
     })();
 """.trimIndent()
 
+internal fun buildStartupUnmuteScript(): String = """
+    (function() {
+        try {
+            function unmuteRoot(doc) {
+                if (!doc || !doc.querySelectorAll) return;
+                var els = doc.querySelectorAll('video, audio');
+                for (var i = 0; i < els.length; i++) {
+                    var el = els[i];
+                    try {
+                        if (el.muted === true || el.defaultMuted === true || el.hasAttribute('muted') || (typeof el.volume === 'number' && el.volume === 0)) {
+                            el.defaultMuted = false;
+                            el.removeAttribute('muted');
+                            el.muted = false;
+                            if (typeof el.volume === 'number' && el.volume === 0) {
+                                el.volume = 1.0;
+                            }
+                        }
+                    } catch (e) {}
+                }
+                try {
+                    var plyrMuted = doc.querySelectorAll('.plyr__control[data-plyr="mute"][aria-pressed="true"]');
+                    for (var p = 0; p < plyrMuted.length; p++) {
+                        plyrMuted[p].click();
+                    }
+                    var vjsMuted = doc.querySelectorAll('.vjs-mute-control.vjs-vol-0');
+                    for (var v = 0; v < vjsMuted.length; v++) {
+                        vjsMuted[v].click();
+                    }
+                } catch (e) {}
+                try {
+                    var frames = doc.querySelectorAll('iframe');
+                    for (var f = 0; f < frames.length; f++) {
+                        try {
+                            if (frames[f].contentDocument) {
+                                unmuteRoot(frames[f].contentDocument);
+                            }
+                        } catch (e) {}
+                    }
+                } catch (e) {}
+            }
+            unmuteRoot(document);
+            try {
+                if (typeof jwplayer === 'function') {
+                    var jw = jwplayer();
+                    if (jw) {
+                        if (typeof jw.getMute === 'function' && jw.getMute() === true && typeof jw.setMute === 'function') {
+                            jw.setMute(false);
+                        }
+                        if (typeof jw.getVolume === 'function' && jw.getVolume() === 0 && typeof jw.setVolume === 'function') {
+                            jw.setVolume(100);
+                        }
+                    }
+                }
+            } catch (e) {}
+            try {
+                if (window.player && typeof window.player.muted !== 'undefined') {
+                    if (window.player.muted === true) {
+                        window.player.muted = false;
+                    }
+                    if (typeof window.player.volume === 'number' && window.player.volume === 0) {
+                        window.player.volume = 1.0;
+                    }
+                }
+            } catch (e) {}
+        } catch (e) {}
+    })();
+""".trimIndent()
+
 internal val PLAYER_READINESS_CHECK_JS = """
     (function() {
         try {
@@ -494,6 +603,7 @@ fun releaseWebView(webView: WebView?, afterRenderProcessGone: Boolean = false) {
     runCatching {
         if (!afterRenderProcessGone) {
             webView.stopLoading()
+            webView.loadUrl("about:blank")
             webView.onPause()
         }
         webView.webChromeClient = null
@@ -503,17 +613,33 @@ fun releaseWebView(webView: WebView?, afterRenderProcessGone: Boolean = false) {
     }
 }
 
+fun pruneEmptyWebViewSeedFiles(appDataDir: File?) {
+    if (appDataDir == null || !appDataDir.isDirectory) return
+    val webViewDir = File(appDataDir, "app_webview")
+    if (!webViewDir.isDirectory) return
+    listOf("variations_seed", "variations_seed_new").forEach { fileName ->
+        val candidate = File(webViewDir, fileName)
+        if (candidate.isFile && candidate.length() == 0L) {
+            runCatching { candidate.delete() }
+        }
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Suppress("DEPRECATION")
 fun createConfiguredWebView(
     context: Context,
     userAgent: String,
     useSoftwareLayer: Boolean = false,
-    hardenEmulatorRenderer: Boolean = PlayerWebViewErrorMapper.isEmulatorEnvironment(),
+    hardenEmulatorRenderer: Boolean = PlayerWebViewErrorMapper.isEmulatorEnvironment() || !PlayerWebViewErrorMapper.hasDrmRenderNode(),
     onRendererUnresponsive: (() -> Unit)? = null,
     onShowCustomView: (View?, WebChromeClient.CustomViewCallback?) -> Unit,
     onHideCustomView: () -> Unit
 ): Result<WebView> = runCatching {
+    runCatching {
+        val dataDir = context.applicationInfo?.dataDir?.let(::File) ?: context.filesDir?.parentFile
+        pruneEmptyWebViewSeedFiles(dataDir)
+    }
     WebViewResourceGuard.ensureServiceWorkerFiltered()
     val view = WebView(context)
     try {
@@ -527,9 +653,8 @@ fun createConfiguredWebView(
             null
         )
         runCatching {
-            // Keep renderer process at IMPORTANT priority and do not waive while active
-            // to prevent LMK/background kills (code -1) during buffering or overlay draws.
-            view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            // Keep active visible renderer at IMPORTANT priority and waive when hidden to avoid OOM kills.
+            view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
         }
         view.settings.apply {
             javaScriptEnabled = true
@@ -540,7 +665,7 @@ fun createConfiguredWebView(
             mediaPlaybackRequiresUserGesture = false
             useWideViewPort = true
             loadWithOverviewMode = true
-            cacheMode = WebSettings.LOAD_NO_CACHE
+            cacheMode = WebSettings.LOAD_DEFAULT
             setSupportZoom(false)
             builtInZoomControls = false
             displayZoomControls = false

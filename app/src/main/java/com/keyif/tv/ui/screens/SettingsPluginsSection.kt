@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -66,6 +67,8 @@ fun LazyListScope.pluginManagementSettingsItems(
     onSyncRepository: (String) -> Unit,
     onToggleRepoEnabled: (String, Boolean) -> Unit,
     onRemoveRepository: (String) -> Unit,
+    onRestoreBuiltInRepository: (String) -> Unit = {},
+    onQuickAddShortCode: (String) -> Unit = {},
     onEnableOrRequestConsentPlugin: (CloudStreamInstalledPluginConfig) -> Unit,
     onDisablePlugin: (String) -> Unit,
     onUpdatePlugin: (String) -> Unit,
@@ -97,7 +100,7 @@ fun LazyListScope.pluginManagementSettingsItems(
             }
 
             Text(
-                text = "Yalnızca güvendiğiniz HTTPS CloudStream depo manifestlerini (repo.json) ekleyin. Üçüncü parti .cs3 eklentileri KeyifTV ile aynı süreçte çalışır ve her depo için açık onay verilmeden indirilmez veya çalıştırılmaz.",
+                text = "Varsayılan BigBull App deposu ilk açılışta arka planda eşitlenir ve uyumlu eklentiler otomatik etkinleştirilir. Aşağıya HTTPS repo.json adresi veya CloudStream kısa kodu (ör. bigbull ya da cutt.ly kodu) girerek yeni depo ekleyebilirsiniz; manuel eklenen depolar açık güvenlik onayı verilmeden indirilmez veya çalıştırılmaz.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = KeyifTvColors.TextSecondary
             )
@@ -110,7 +113,7 @@ fun LazyListScope.pluginManagementSettingsItems(
                 TvTextInputBox(
                     value = repoUrlDraft,
                     onValueChange = onRepoUrlDraftChange,
-                    placeholder = "https://ornek.com/repo.json",
+                    placeholder = "https://ornek.com/repo.json veya kısa kod",
                     imeAction = ImeAction.Done,
                     onSubmit = onAddRepository,
                     modifier = Modifier
@@ -129,9 +132,63 @@ fun LazyListScope.pluginManagementSettingsItems(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = if (uiState.isBusy) "Ekleniyor..." else "Depo Ekle",
+                        text = if (uiState.isBusy) "İşleniyor..." else "Depo Ekle",
                         modifier = Modifier.padding(start = 6.dp)
                     )
+                }
+            }
+
+            if (uiState.shortCodePresets.isNotEmpty()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Hızlı Kısa Kodlar (veya herhangi bir cutt.ly kısa kodu yazın)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = KeyifTvColors.TextMuted
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(uiState.shortCodePresets, key = { "short_chip_${it.code}" }) { preset ->
+                            val isAlreadyAdded = uiState.repositories.any {
+                                it.url.equals(preset.repoUrl, ignoreCase = true)
+                            }
+                            KeyifTvOutlinedButton(
+                                enabled = !uiState.isBusy,
+                                onClick = { onQuickAddShortCode(preset.code) },
+                                borderColor = if (isAlreadyAdded) {
+                                    KeyifTvColors.EmeraldWatched.copy(alpha = 0.6f)
+                                } else {
+                                    KeyifTvColors.PrimaryAmber.copy(alpha = 0.7f)
+                                },
+                                focusedBorderColor = if (isAlreadyAdded) {
+                                    KeyifTvColors.EmeraldWatched
+                                } else {
+                                    KeyifTvColors.PrimaryAmber
+                                },
+                                modifier = Modifier.testTag("short_code_chip_${preset.code}")
+                            ) {
+                                if (isAlreadyAdded) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = null,
+                                        tint = KeyifTvColors.EmeraldWatched,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (isAlreadyAdded) {
+                                        "#${preset.code} · ${preset.label} (Ekli)"
+                                    } else {
+                                        "#${preset.code} · ${preset.label}"
+                                    },
+                                    modifier = Modifier.padding(start = if (isAlreadyAdded) 6.dp else 0.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -158,6 +215,33 @@ fun LazyListScope.pluginManagementSettingsItems(
                     modifier = Modifier.testTag("plugins_status_banner")
                 )
             }
+            if (uiState.restorableBuiltInRepos.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    uiState.restorableBuiltInRepos.forEach { spec ->
+                        KeyifTvOutlinedButton(
+                            enabled = !uiState.isBusy,
+                            onClick = { onRestoreBuiltInRepository(spec.url) },
+                            borderColor = KeyifTvColors.PrimaryAmber.copy(alpha = 0.7f),
+                            focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                            modifier = Modifier.testTag("restore_builtin_repo_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Varsayılan Depoyu Geri Yükle (${spec.name})",
+                                modifier = Modifier.padding(start = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -171,12 +255,12 @@ fun LazyListScope.pluginManagementSettingsItems(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "Henüz CloudStream deposu eklenmedi",
+                    text = "Aktif CloudStream deposu bulunmuyor",
                     style = MaterialTheme.typography.titleMedium,
                     color = KeyifTvColors.TextPrimary
                 )
                 Text(
-                    text = "Varsayılan olarak hiçbir harici depo önceden etkin gelmez. Yukarıya HTTPS repo.json adresi girerek kendi kaynak sağlayıcılarınızı yönetebilirsiniz.",
+                    text = "Kayıtlı bir depo yok. Yukarıya HTTPS repo.json adresi ekleyebilir veya kaldırılan varsayılan BigBull App deposunu geri yükleyebilirsiniz.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = KeyifTvColors.TextSecondary
                 )
@@ -263,13 +347,56 @@ private fun RepositoryCardItem(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = repo.name.ifBlank { repo.url },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = KeyifTvColors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = repo.name.ifBlank { repo.url },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = KeyifTvColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (repo.isBuiltIn) {
+                        Text(
+                            text = "VARSAYILAN",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = KeyifTvColors.PrimaryAmber,
+                            modifier = Modifier
+                                .background(
+                                    KeyifTvColors.PrimaryAmber.copy(alpha = 0.16f),
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .border(
+                                    1.dp,
+                                    KeyifTvColors.PrimaryAmber.copy(alpha = 0.45f),
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                .testTag("repo_builtin_badge_${repo.name}")
+                        )
+                    }
+                    if (!repo.shortCode.isNullOrBlank()) {
+                        Text(
+                            text = "#${repo.shortCode}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = KeyifTvColors.TextSecondary,
+                            modifier = Modifier
+                                .background(
+                                    KeyifTvColors.SurfaceFocused,
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .border(
+                                    1.dp,
+                                    KeyifTvColors.HairlineBorder,
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                .testTag("repo_shortcode_badge_${repo.shortCode}")
+                        )
+                    }
+                }
                 Text(
                     text = repo.url,
                     style = MaterialTheme.typography.labelMedium,
@@ -569,10 +696,18 @@ fun RepositorySecurityConsentDialog(
                 )
             }
 
+            val consentTargetSummary = buildString {
+                append("Depo: ${repo.name.ifBlank { repo.url }}")
+                if (!repo.shortCode.isNullOrBlank()) {
+                    append("\nKısa Kod: ${repo.shortCode}")
+                }
+                append("\nÇözümlenen Adres: ${repo.url}")
+            }
             Text(
-                text = "Depo: ${repo.name.ifBlank { repo.url }}\n${repo.url}",
+                text = consentTargetSummary,
                 style = MaterialTheme.typography.labelMedium,
-                color = KeyifTvColors.PrimaryAmber
+                color = KeyifTvColors.PrimaryAmber,
+                modifier = Modifier.testTag("consent_repo_resolved_summary")
             )
 
             Text(

@@ -275,6 +275,63 @@ class PlayerWebViewErrorMapperTest {
                 product = "h726"
             )
         )
+        assertTrue(
+            PlayerWebViewErrorMapper.isEmulatorEnvironment(
+                fingerprint = "google/sdk_atv/generic:14",
+                hardware = "qemu",
+                model = "cf_x86_64_tv",
+                product = "aosp_tv"
+            )
+        )
+        assertTrue(
+            PlayerWebViewErrorMapper.isEmulatorEnvironment(
+                device = "vsoc_x86_64",
+                board = "cuttlefish",
+                brand = "google",
+                manufacturer = "Google"
+            )
+        )
+    }
+
+    @Test
+    fun `resolveRenderProcessRecovery flips layer mode on first failure even on crash and limits retries`() {
+        val firstFromHardwareCrash = PlayerWebViewErrorMapper.resolveRenderProcessRecovery(
+            useSoftwareLayer = false,
+            attemptCount = 0,
+            didCrash = true
+        )
+        assertTrue(firstFromHardwareCrash.shouldRecover)
+        assertTrue(firstFromHardwareCrash.nextUseSoftwareLayer)
+
+        val firstFromSoftwareCrash = PlayerWebViewErrorMapper.resolveRenderProcessRecovery(
+            useSoftwareLayer = true,
+            attemptCount = 0,
+            didCrash = true
+        )
+        assertTrue(firstFromSoftwareCrash.shouldRecover)
+        assertFalse(firstFromSoftwareCrash.nextUseSoftwareLayer)
+
+        val secondOomKill = PlayerWebViewErrorMapper.resolveRenderProcessRecovery(
+            useSoftwareLayer = true,
+            attemptCount = 1,
+            didCrash = false
+        )
+        assertTrue(secondOomKill.shouldRecover)
+        assertTrue(secondOomKill.nextUseSoftwareLayer)
+
+        val secondCrashStops = PlayerWebViewErrorMapper.resolveRenderProcessRecovery(
+            useSoftwareLayer = true,
+            attemptCount = 1,
+            didCrash = true
+        )
+        assertFalse(secondCrashStops.shouldRecover)
+
+        val exhausted = PlayerWebViewErrorMapper.resolveRenderProcessRecovery(
+            useSoftwareLayer = true,
+            attemptCount = 2,
+            didCrash = false
+        )
+        assertFalse(exhausted.shouldRecover)
     }
 
     @Test
@@ -380,5 +437,40 @@ class PlayerWebViewErrorMapperTest {
             disableMediaKeys = false
         )
         assertTrue(tvScript.contains("if (false)"))
+    }
+
+    @Test
+    fun `pruneEmptyWebViewSeedFiles removes zero-byte seed files and keeps valid ones`() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("webview_seed_test").toFile()
+        try {
+            val webViewDir = java.io.File(tempRoot, "app_webview").apply { mkdirs() }
+            val emptySeed = java.io.File(webViewDir, "variations_seed").apply { writeBytes(ByteArray(0)) }
+            val emptyNewSeed = java.io.File(webViewDir, "variations_seed_new").apply { writeBytes(ByteArray(0)) }
+            val populatedStamp = java.io.File(webViewDir, "variations_stamp").apply { writeText("ok") }
+
+            pruneEmptyWebViewSeedFiles(tempRoot)
+
+            assertFalse(emptySeed.exists())
+            assertFalse(emptyNewSeed.exists())
+            assertTrue(populatedStamp.exists())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `buildStartupUnmuteScript unmutes only explicitly muted media without blind toggle clicks`() {
+        val js = buildStartupUnmuteScript()
+
+        // Must never blindly match aria-label*="Unmute" (e.g. "Mute / Unmute" toggles) or lock out retries
+        assertFalse(js.contains("aria-label*=\"Unmute\""))
+        assertFalse(js.contains("keyifTvUnmuted"))
+        assertFalse(js.contains("__keyifTvPlayerApiUnmuted"))
+
+        // Must check explicit muted state before acting
+        assertTrue(js.contains("el.muted === true"))
+        assertTrue(js.contains("jw.getMute() === true"))
+        assertTrue(js.contains("[data-plyr=\"mute\"][aria-pressed=\"true\"]"))
+        assertTrue(js.contains(".vjs-mute-control.vjs-vol-0"))
     }
 }
