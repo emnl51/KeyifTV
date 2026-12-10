@@ -57,6 +57,13 @@ import androidx.media3.ui.R as Media3UiR
 import com.keyif.tv.cloudstream.ResolvedCloudStreamLink
 import com.keyif.tv.cloudstream.ResolvedSubtitleTrack
 import com.keyif.tv.data.remote.NetworkClientProvider
+import com.keyif.tv.domain.player.AudioDiagnosticsTracker
+import com.keyif.tv.domain.player.AudioMetadataResolver
+import com.keyif.tv.domain.player.AudioSelectionCommandResult
+import com.keyif.tv.domain.player.AudioSelectionVerification
+import com.keyif.tv.domain.player.AudioTrackCatalog
+import com.keyif.tv.domain.player.AudioTrackDiscovery
+import com.keyif.tv.domain.player.AudioTrackSelector
 import com.keyif.tv.domain.player.ExternalSubtitleProcessor
 import com.keyif.tv.domain.player.InMemorySubtitleDataSource
 import com.keyif.tv.domain.player.InMemorySubtitleStore
@@ -91,9 +98,21 @@ class Media3PlayerController internal constructor(
     private val separateDubLinks: List<SeparateDubLinkInfo>,
     initialSubtitlesDisabled: Boolean = false,
     private val preferredSubtitleLanguage: String? = null,
+    private val preferredAudioLanguage: String? = null,
+    private val playbackSessionKey: String = link.id,
+    private val onAudioLanguagePreferenceSelected: (String) -> Unit = {},
+    private val audioDiagnostics: AudioDiagnosticsTracker = AudioDiagnosticsTracker(),
     private val onBeforeSubtitleReload: () -> Unit,
     private val onTrackStateChanged: (PlayerTrackState) -> Unit
 ) {
+    private data class PendingAudioSelection(
+        val groupIndex: Int,
+        val trackIndex: Int,
+        val languageCode: String,
+        val displayName: String,
+        val initialTracksRef: Tracks
+    )
+
     private var textRenderer: SyncAwareTextRenderer? = null
     private var playerViewRef: PlayerView? = null
     private var subtitlesDisabledByUser: Boolean = initialSubtitlesDisabled
@@ -105,7 +124,11 @@ class Media3PlayerController internal constructor(
     private var subtitleDecodeError: String? = null
     private var subtitleLoadingUrl: String? = null
     private var pendingSelectExternalIdx: Int? = null
-    private var hasAudioOverride: Boolean = false
+    private var hasManualAudioOverride: Boolean = false
+    private var autoAppliedPreferredAudio: Boolean = false
+    private var preferredAudioAutoSelected: Boolean = false
+    private var activeAudioError: String? = null
+    private var pendingAudioSelection: PendingAudioSelection? = null
     private var hasVideoOverride: Boolean = false
     private var subtitleOffsetMs: Long = 0L
     private var autoAppliedPreferredExternal: Boolean = false
@@ -217,6 +240,103 @@ class Media3PlayerController internal constructor(
     }
 
     internal fun handleTracksChanged(tracks: Tracks) {
+        val audioDiscovery = AudioTrackDiscovery.discover(tracks)
+        audioDiagnostics.recordDiscovery(playbackSessionKey, audioDiscovery.diagnosticsReport)
+        val catalogedAudioTracks = AudioTrackCatalog.catalog(audioDiscovery.tracks)
+
+        pendingAudioSelection?.let { pending ->
+            when (val verification = AudioTrackSelector.verifySelectedInTracks(tracks, pending.groupIndex, pending.trackIndex)) {
+                AudioSelectionVerification.Verified -> {
+                    pendingAudioSelection = null
+                    activeAudioError = null
+                    audioDiagnostics.recordSelectionOutcome(
+                        sessionKey = playbackSessionKey,
+                        groupIndex = pending.groupIndex,
+                        trackIndex = pending.trackIndex,
+                        languageCode = pending.languageCode,
+                        succeeded = true
+                    )
+                }
+                AudioSelectionVerification.TargetMissing,
+                AudioSelectionVerification.UnsupportedFormat -> {
+                    pendingAudioSelection = null
+                    hasManualAudioOverride = false
+                    preferredAudioAutoSelected = false
+                    activeAudioError = "Seçilen ses parçası (${pending.displayName}) oynatıcı tarafından seçilemedi."
+                    audioDiagnostics.recordSelectionOutcome(
+                        sessionKey = playbackSessionKey,
+                        groupIndex = pending.groupIndex,
+                        trackIndex = pending.trackIndex,
+                        languageCode = pending.languageCode,
+                        succeeded = false,
+                        reason = verification.toString()
+                    )
+                }
+                is AudioSelectionVerification.NotSelected -> {
+                    if (tracks !== pending.initialTracksRef) {
+                        pendingAudioSelection = null
+                        hasManualAudioOverride = false
+                        preferredAudioAutoSelected = false
+                        activeAudioError = "Seçilen ses parçası (${pending.displayName}) etkinleştirilemedi."
+                        audioDiagnostics.recordSelectionOutcome(
+                            sessionKey = playbackSessionKey,
+                            groupIndex = pending.groupIndex,
+                            trackIndex = pending.trackIndex,
+                            languageCode = pending.languageCode,
+                            succeeded = false,
+                            reason = verification.selectedDescription
+                        )
+                    }
+                }
+            }
+        }
+
+        if (
+            !autoAppliedPreferredAudio &&
+            !hasManualAudioOverride &&
+            pendingAudioSelection == null &&
+            catalogedAudioTracks.isNotEmpty()
+        ) {
+            autoAppliedPreferredAudio = true
+            val preferredTarget = AudioTrackSelector.findPreferredAudioTrack(
+                tracks = catalogedAudioTracks,
+                preferredLanguageCode = preferredAudioLanguage
+            )
+            if (preferredTarget != null) {
+                if (preferredTarget.isSelected) {
+                    preferredAudioAutoSelected = true
+                } else {
+                    when (val valid = AudioTrackSelector.validateSelectionTarget(tracks, preferredTarget)) {
+                        is AudioSelectionCommandResult.ValidTarget -> {
+                            preferredAudioAutoSelected = true
+                            pendingAudioSelection = PendingAudioSelection(
+                                groupIndex = preferredTarget.groupIndex,
+                                trackIndex = preferredTarget.trackIndex,
+                                languageCode = preferredTarget.languageCode,
+                                displayName = preferredTarget.displayName,
+                                initialTracksRef = tracks
+                            )
+                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                .setOverrideForType(TrackSelectionOverride(valid.group.mediaTrackGroup, preferredTarget.trackIndex))
+                                .build()
+                        }
+                        is AudioSelectionCommandResult.Rejected -> {
+                            audioDiagnostics.recordSelectionOutcome(
+                                sessionKey = playbackSessionKey,
+                                groupIndex = preferredTarget.groupIndex,
+                                trackIndex = preferredTarget.trackIndex,
+                                languageCode = preferredTarget.languageCode,
+                                succeeded = false,
+                                reason = valid.diagnosticReason
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         val pendingIdx = pendingSelectExternalIdx
         if (pendingIdx != null) {
             val expectedPrefix = "${Media3TrackInspector.EXTERNAL_SUBTITLE_ID_PREFIX}$pendingIdx"
@@ -264,11 +384,13 @@ class Media3PlayerController internal constructor(
                         subtitleDecodeError = subtitleDecodeError,
                         isPlaying = exoPlayer.isPlaying || exoPlayer.playWhenReady,
                         subtitleOffsetMs = subtitleOffsetMs,
-                        hasAudioOverride = hasAudioOverride,
+                        hasAudioOverride = hasManualAudioOverride,
                         hasVideoOverride = hasVideoOverride,
                         subtitleLoadingUrl = subtitleLoadingUrl,
                         retryableErrorUrls = retryableErrorUrls.toSet(),
-                        separateDubLinks = separateDubLinks
+                        separateDubLinks = separateDubLinks,
+                        activeAudioError = activeAudioError,
+                        preferredAudioAutoSelected = preferredAudioAutoSelected
                     )
                     builtState.subtitleTracks.firstOrNull { it.externalUrl == matchingExt.url }?.let { target ->
                         selectSubtitleTrack(target)
@@ -285,12 +407,12 @@ class Media3PlayerController internal constructor(
         playerViewRef = null
         subtitleLoadingUrl = null
         pendingSelectExternalIdx = null
+        pendingAudioSelection = null
+        audioDiagnostics.clear()
         subtitleStore.clear()
     }
 
     internal fun publishTrackState(tracks: Tracks = exoPlayer.currentTracks) {
-        val activeAudioOverride = hasAudioOverride ||
-            exoPlayer.trackSelectionParameters.overrides.values.any { it.type == C.TRACK_TYPE_AUDIO }
         val activeVideoOverride = hasVideoOverride ||
             exoPlayer.trackSelectionParameters.overrides.values.any { it.type == C.TRACK_TYPE_VIDEO }
         val state = Media3TrackInspector.buildTrackState(
@@ -302,11 +424,13 @@ class Media3PlayerController internal constructor(
             subtitleDecodeError = subtitleDecodeError,
             isPlaying = exoPlayer.isPlaying || exoPlayer.playWhenReady,
             subtitleOffsetMs = subtitleOffsetMs,
-            hasAudioOverride = activeAudioOverride,
+            hasAudioOverride = hasManualAudioOverride,
             hasVideoOverride = activeVideoOverride,
             subtitleLoadingUrl = subtitleLoadingUrl,
             retryableErrorUrls = retryableErrorUrls.toSet(),
-            separateDubLinks = separateDubLinks
+            separateDubLinks = separateDubLinks,
+            activeAudioError = activeAudioError,
+            preferredAudioAutoSelected = preferredAudioAutoSelected
         )
         onTrackStateChanged(state)
     }
@@ -341,19 +465,52 @@ class Media3PlayerController internal constructor(
     fun durationMs(): Long = exoPlayer.duration.takeIf { it > 0L } ?: 0L
 
     fun selectAudioTrack(track: PlayerAudioTrack) {
-        val group = exoPlayer.currentTracks.groups.getOrNull(track.groupIndex) ?: return
-        if (group.type != C.TRACK_TYPE_AUDIO || track.trackIndex !in 0 until group.length) return
-        hasAudioOverride = true
-        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-            .buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
-            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, track.trackIndex))
-            .build()
-        publishTrackState()
+        val currentTracks = exoPlayer.currentTracks
+        when (val check = AudioTrackSelector.validateSelectionTarget(currentTracks, track)) {
+            is AudioSelectionCommandResult.Rejected -> {
+                activeAudioError = check.userMessage
+                audioDiagnostics.recordSelectionOutcome(
+                    sessionKey = playbackSessionKey,
+                    groupIndex = track.groupIndex,
+                    trackIndex = track.trackIndex,
+                    languageCode = track.languageCode,
+                    succeeded = false,
+                    reason = check.diagnosticReason
+                )
+                publishTrackState(currentTracks)
+            }
+            is AudioSelectionCommandResult.ValidTarget -> {
+                activeAudioError = null
+                hasManualAudioOverride = true
+                autoAppliedPreferredAudio = true
+                preferredAudioAutoSelected = false
+                pendingAudioSelection = PendingAudioSelection(
+                    groupIndex = track.groupIndex,
+                    trackIndex = track.trackIndex,
+                    languageCode = track.languageCode,
+                    displayName = track.displayName,
+                    initialTracksRef = currentTracks
+                )
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                    .setOverrideForType(TrackSelectionOverride(check.group.mediaTrackGroup, track.trackIndex))
+                    .build()
+                val normLang = AudioMetadataResolver.normalizeLanguageCode(track.languageCode)
+                if (normLang.isNotEmpty()) {
+                    onAudioLanguagePreferenceSelected(normLang)
+                }
+                publishTrackState(currentTracks)
+            }
+        }
     }
 
     fun selectAutoAudio() {
-        hasAudioOverride = false
+        hasManualAudioOverride = false
+        autoAppliedPreferredAudio = true
+        preferredAudioAutoSelected = false
+        activeAudioError = null
+        pendingAudioSelection = null
         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
             .buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
@@ -615,6 +772,8 @@ fun Media3DirectPlayerHost(
     subtitleAppearance: SubtitleAppearanceSettings = SubtitleAppearanceSettings(),
     preferredSubtitleDisabled: Boolean = false,
     preferredSubtitleLanguage: String? = null,
+    preferredAudioLanguage: String? = null,
+    onAudioLanguagePreferred: (String) -> Unit = {},
     controlsVisible: Boolean = true,
     controlsFocusAllowed: Boolean = true,
     playerFocusRequester: FocusRequester = remember { FocusRequester() },
@@ -640,6 +799,7 @@ fun Media3DirectPlayerHost(
     val currentOnError by rememberUpdatedState(onPlaybackError)
     val currentOnFocusTopBar by rememberUpdatedState(onFocusTopBar)
     val currentOnUserInteraction by rememberUpdatedState(onUserInteraction)
+    val currentOnAudioLanguagePreferred by rememberUpdatedState(onAudioLanguagePreferred)
 
     val supportedExternalSubtitles = remember(link) {
         link.subtitles.filter { it.isSupported }
@@ -703,6 +863,9 @@ fun Media3DirectPlayerHost(
             separateDubLinks = separateDubLinks,
             initialSubtitlesDisabled = preferredSubtitleDisabled,
             preferredSubtitleLanguage = preferredSubtitleLanguage,
+            preferredAudioLanguage = preferredAudioLanguage,
+            playbackSessionKey = "${link.providerId}_${link.id}_$reloadNonce",
+            onAudioLanguagePreferenceSelected = { lang -> currentOnAudioLanguagePreferred(lang) },
             onBeforeSubtitleReload = { seekApplied = true },
             onTrackStateChanged = { state -> currentOnTrackState(state) }
         ).also {
@@ -830,6 +993,10 @@ fun Media3DirectPlayerHost(
         prefBuilder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, preferredSubtitleDisabled)
         if (!preferredSubtitleDisabled && !preferredSubtitleLanguage.isNullOrBlank()) {
             prefBuilder.setPreferredTextLanguage(preferredSubtitleLanguage)
+        }
+        val normAudioPref = AudioMetadataResolver.normalizeLanguageCode(preferredAudioLanguage)
+        if (normAudioPref.isNotEmpty()) {
+            prefBuilder.setPreferredAudioLanguage(normAudioPref)
         }
         exoPlayer.trackSelectionParameters = prefBuilder.build()
 

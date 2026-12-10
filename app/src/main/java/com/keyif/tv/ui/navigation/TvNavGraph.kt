@@ -132,7 +132,7 @@ object TvRoutes {
     const val MEDIA_DETAIL = "media/{type}/{id}"
     const val PERSON_DETAIL = "person/{id}"
     const val SOURCE_SELECTION = "sources/{type}/{id}?season={season}&episode={episode}"
-    const val PLAYER = "player/{type}/{id}?season={season}&episode={episode}&trailerKey={trailerKey}&sessionId={sessionId}&sourceIndex={sourceIndex}"
+    const val PLAYER = "player/{type}/{id}?season={season}&episode={episode}&trailerKey={trailerKey}&sessionId={sessionId}&sourceIndex={sourceIndex}&autoCloudStream={autoCloudStream}"
 
     fun discover(personId: Int? = null): String =
         if (personId != null && personId > 0) "discover?personId=$personId" else "discover"
@@ -158,11 +158,12 @@ object TvRoutes {
         episode: Int = 0,
         trailerKey: String = "",
         sessionId: String = "",
-        sourceIndex: Int = 0
+        sourceIndex: Int = 0,
+        autoCloudStream: Boolean = false
     ): String {
         val encodedKey = Uri.encode(trailerKey.trim())
         val encodedSession = Uri.encode(sessionId.trim())
-        return "player/${type.apiValue}/$id?season=$season&episode=$episode&trailerKey=$encodedKey&sessionId=$encodedSession&sourceIndex=$sourceIndex"
+        return "player/${type.apiValue}/$id?season=$season&episode=$episode&trailerKey=$encodedKey&sessionId=$encodedSession&sourceIndex=$sourceIndex&autoCloudStream=$autoCloudStream"
     }
 }
 
@@ -694,7 +695,13 @@ fun TvAppShell(
                                     )
                                 } else {
                                     navController.navigate(
-                                        TvRoutes.sourceSelection(id, type, season, episode)
+                                        TvRoutes.player(
+                                            id = id,
+                                            type = type,
+                                            season = season,
+                                            episode = episode,
+                                            autoCloudStream = true
+                                        )
                                     )
                                 }
                             },
@@ -765,6 +772,11 @@ fun TvAppShell(
                                         sourceIndex = sourceIdx
                                     )
                                 )
+                            },
+                            onOpenPlaybackSettings = {
+                                navController.navigate(TvRoutes.settings("PLAYBACK")) {
+                                    launchSingleTop = true
+                                }
                             }
                         )
                     }
@@ -819,6 +831,10 @@ fun TvAppShell(
                         navArgument("sourceIndex") {
                             type = NavType.IntType
                             defaultValue = 0
+                        },
+                        navArgument("autoCloudStream") {
+                            type = NavType.BoolType
+                            defaultValue = false
                         }
                     )
                 ) { entry ->
@@ -829,6 +845,7 @@ fun TvAppShell(
                     val trailerKey = entry.arguments?.getString("trailerKey").orEmpty()
                     val sessionId = entry.arguments?.getString("sessionId").orEmpty()
                     val sourceIndex = entry.arguments?.getInt("sourceIndex") ?: 0
+                    val autoCloudStream = entry.arguments?.getBoolean("autoCloudStream") ?: false
                     TvPlayerScreen(
                         mediaId = mediaId,
                         mediaType = mediaType,
@@ -837,10 +854,30 @@ fun TvAppShell(
                         initialTrailerKey = trailerKey,
                         initialSessionId = sessionId,
                         initialSourceIndex = sourceIndex,
+                        autoCloudStream = autoCloudStream,
                         playbackSessionStore = playbackSessionStore,
                         linkResolver = linkResolver,
+                        pluginManager = pluginManager,
+                        searchCoordinator = searchCoordinator,
                         snapshot = snapshot,
                         repository = repository,
+                        onOpenManualSources = { targetSeason, targetEpisode ->
+                            navController.navigate(
+                                TvRoutes.sourceSelection(
+                                    id = mediaId,
+                                    type = mediaType,
+                                    season = targetSeason,
+                                    episode = targetEpisode
+                                )
+                            ) {
+                                popUpTo(TvRoutes.PLAYER) { inclusive = true }
+                            }
+                        },
+                        onOpenPlaybackSettings = {
+                            navController.navigate(TvRoutes.settings("PLAYBACK")) {
+                                launchSingleTop = true
+                            }
+                        },
                         onBack = { navController.popBackStack() }
                     )
                 }

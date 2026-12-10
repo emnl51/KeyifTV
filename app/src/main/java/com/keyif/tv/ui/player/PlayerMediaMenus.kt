@@ -54,6 +54,8 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import com.keyif.tv.domain.player.AudioLanguageSource
+import com.keyif.tv.domain.player.AudioMetadataResolver
 import com.keyif.tv.domain.player.PlayerAudioTrack
 import com.keyif.tv.domain.player.PlayerAutoHidePolicy
 import com.keyif.tv.domain.player.PlayerSubtitleTrack
@@ -63,6 +65,7 @@ import com.keyif.tv.domain.player.SubtitleBackgroundOpacity
 import com.keyif.tv.domain.player.SubtitleSearchResult
 import com.keyif.tv.domain.player.SubtitleSearchUiState
 import com.keyif.tv.domain.player.SubtitleSourceType
+import java.util.Locale
 import com.keyif.tv.domain.player.SubtitleStylePreset
 import com.keyif.tv.domain.player.SubtitleTextSizePreset
 import com.keyif.tv.ui.components.KeyifTvButton
@@ -1086,6 +1089,33 @@ private fun AudioTrackSelectionSection(
             .fillMaxWidth()
             .testTag("player_audio_panel")
     ) {
+        if (!trackState.activeAudioError.isNullOrBlank()) {
+            item(key = "audio_selection_error") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(KeyifTvColors.CrimsonAlert.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
+                        .border(1.dp, KeyifTvColors.CrimsonAlert, RoundedCornerShape(10.dp))
+                        .padding(10.dp)
+                        .testTag("player_audio_error_banner"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Warning,
+                        contentDescription = null,
+                        tint = KeyifTvColors.CrimsonAlert,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = trackState.activeAudioError,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = KeyifTvColors.TextPrimary
+                    )
+                }
+            }
+        }
+
         when {
             trackState.audioTracks.isEmpty() -> {
                 item(key = "audio_empty") {
@@ -1112,6 +1142,72 @@ private fun AudioTrackSelectionSection(
                 }
             }
 
+            !trackState.hasSupportedAudioTracks -> {
+                item(key = "audio_all_unsupported") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(KeyifTvColors.CrimsonAlert.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                            .border(1.dp, KeyifTvColors.CrimsonAlert.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                            .padding(14.dp)
+                            .testTag("player_audio_unsupported_state"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Desteklenen ses parçası bulunamadı",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = KeyifTvColors.TextPrimary
+                        )
+                        Text(
+                            text = "Akışta ${trackState.audioTracks.size} ses parçası algılandı ancak cihaz kodekleri tarafından desteklenmiyor.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = KeyifTvColors.TextSecondary
+                        )
+                    }
+                }
+
+                itemsIndexed(trackState.audioTracks, key = { idx, item -> "aud_unsup_${idx}_${item.id}" }) { idx, track ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(KeyifTvColors.Surface.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                            .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("player_audio_unsupported_track_$idx"),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = track.displayName,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = KeyifTvColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Desteklenmiyor",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = KeyifTvColors.CrimsonAlert,
+                                modifier = Modifier.padding(start = 8.dp)
+                            )
+                        }
+                        val detail = buildAudioTrackDetailLine(track)
+                        Text(
+                            text = detail,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = KeyifTvColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
             trackState.audioTracks.size == 1 -> {
                 val singleTrack = trackState.audioTracks.first()
                 item(key = "audio_single_readonly") {
@@ -1128,7 +1224,7 @@ private fun AudioTrackSelectionSection(
                             text = if (singleTrack.hasLanguageMetadata) {
                                 singleTrack.displayName
                             } else {
-                                "Tek Ses Parçası"
+                                singleTrack.rawLabel.ifBlank { "Tek Ses Parçası" }
                             },
                             style = MaterialTheme.typography.titleMedium,
                             color = KeyifTvColors.TextPrimary
@@ -1137,6 +1233,11 @@ private fun AudioTrackSelectionSection(
                             add("Bu akışta yalnızca tek ses parçası mevcut")
                             if (!singleTrack.hasLanguageMetadata) {
                                 add("Parça dil bilgisi bulunmuyor")
+                            } else if (singleTrack.languageSource == AudioLanguageSource.LABEL_INFERRED) {
+                                add("Dil etiketten çıkarıldı")
+                            }
+                            if (singleTrack.isDefaultFlag) {
+                                add("Varsayılan")
                             }
                             if (singleTrack.detailSummary.isNotBlank()) {
                                 add(singleTrack.detailSummary)
@@ -1189,7 +1290,11 @@ private fun AudioTrackSelectionSection(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "Varsayılan ses parçası seçimine izin ver",
+                                    text = if (trackState.preferredAudioAutoSelected) {
+                                        "Tercih edilen ses diline göre otomatik seçildi"
+                                    } else {
+                                        "Varsayılan ses parçası seçimine izin ver"
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (isAuto) Color(0xFF0B0E14) else KeyifTvColors.TextSecondary,
                                     maxLines = 1,
@@ -1207,73 +1312,94 @@ private fun AudioTrackSelectionSection(
                     }
                 }
 
-                itemsIndexed(trackState.audioTracks, key = { idx, item -> "aud_${idx}_${item.id}" }) { idx, track ->
-                    val manualSelected = !trackState.isAutoAudioSelected && track.isSelected
-                    val activeViaAuto = trackState.isAutoAudioSelected && track.isSelected
-                    KeyifTvButton(
-                        onClick = { onSelectAudio(track) },
-                        enabled = track.isSupported,
-                        containerColor = if (manualSelected) KeyifTvColors.PrimaryAmber else KeyifTvColors.Surface,
-                        contentColor = if (manualSelected) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
-                        focusedContainerColor = Color(0xFFFBBF24),
-                        focusedContentColor = Color(0xFF0B0E14),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("player_audio_track_$idx")
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                val indexedTracks = trackState.audioTracks.mapIndexed { idx, track -> idx to track }
+                val groupedByLanguage = indexedTracks.groupBy { (_, track) ->
+                    if (track.hasLanguageMetadata) {
+                        AudioMetadataResolver.formatLanguageName(track.languageCode)
+                    } else {
+                        "Dil Bilgisi Eksik"
+                    }
+                }
+                val showGroupHeaders = groupedByLanguage.size < indexedTracks.size ||
+                    groupedByLanguage.containsKey("Dil Bilgisi Eksik")
+
+                groupedByLanguage.entries.forEachIndexed { groupOrderIdx, (groupTitle, entries) ->
+                    if (showGroupHeaders) {
+                        item(key = "aud_hdr_${groupOrderIdx}_$groupTitle") {
+                            Text(
+                                text = if (entries.size > 1) "$groupTitle (${entries.size})" else groupTitle,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = KeyifTvColors.TextSecondary,
+                                modifier = Modifier
+                                    .padding(top = 4.dp, start = 4.dp)
+                                    .testTag("player_audio_group_header_$groupOrderIdx")
+                            )
+                        }
+                    }
+
+                    items(entries, key = { (idx, item) -> "aud_${idx}_${item.id}" }) { (idx, track) ->
+                        val manualSelected = !trackState.isAutoAudioSelected && track.isSelected
+                        val activeViaAuto = trackState.isAutoAudioSelected && track.isSelected
+                        KeyifTvButton(
+                            onClick = { onSelectAudio(track) },
+                            enabled = track.isSupported,
+                            containerColor = if (manualSelected) KeyifTvColors.PrimaryAmber else KeyifTvColors.Surface,
+                            contentColor = if (manualSelected) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
+                            focusedContainerColor = Color(0xFFFBBF24),
+                            focusedContentColor = Color(0xFF0B0E14),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("player_audio_track_$idx")
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = track.displayName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val detail = buildList {
-                                    if (!track.hasLanguageMetadata) {
-                                        add("Parça dil bilgisi bulunmuyor")
-                                    } else if (track.languageCode.isNotBlank()) {
-                                        add(track.languageCode.uppercase())
-                                    }
-                                    if (track.detailSummary.isNotBlank()) {
-                                        add(track.detailSummary)
-                                    }
-                                }.joinToString(" · ").ifBlank { "Standart akış" }
-                                Text(
-                                    text = detail,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (manualSelected) Color(0xFF0B0E14) else KeyifTvColors.TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            when {
-                                manualSelected -> Text(
-                                    text = "Aktif",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    modifier = Modifier.padding(start = 8.dp)
-                                )
-                                activeViaAuto -> Text(
-                                    text = "Oto · Çalıyor",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = KeyifTvColors.PrimaryAmber,
-                                    modifier = Modifier.padding(start = 8.dp)
-                                )
-                                !track.isSupported -> Text(
-                                    text = "Desteklenmiyor",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = KeyifTvColors.CrimsonAlert,
-                                    modifier = Modifier.padding(start = 8.dp)
-                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = track.displayName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val detail = buildAudioTrackDetailLine(track)
+                                    Text(
+                                        text = detail,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (manualSelected) Color(0xFF0B0E14) else KeyifTvColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                when {
+                                    manualSelected -> Text(
+                                        text = "Aktif",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(start = 8.dp)
+                                    )
+                                    activeViaAuto -> Text(
+                                        text = if (trackState.preferredAudioAutoSelected) {
+                                            "Tercih · Çalıyor"
+                                        } else {
+                                            "Oto · Çalıyor"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = KeyifTvColors.PrimaryAmber,
+                                        modifier = Modifier.padding(start = 8.dp)
+                                    )
+                                    !track.isSupported -> Text(
+                                        text = "Desteklenmiyor",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = KeyifTvColors.CrimsonAlert,
+                                        modifier = Modifier.padding(start = 8.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1402,3 +1528,21 @@ private fun shortSubtitleMimeLabel(mimeType: String): String = when {
     mimeType.contains("cea-708", ignoreCase = true) -> "CEA-708"
     else -> "Altyazı"
 }
+
+private fun buildAudioTrackDetailLine(track: PlayerAudioTrack): String = buildList {
+    if (!track.hasLanguageMetadata) {
+        add("Parça dil bilgisi bulunmuyor")
+    } else if (track.languageCode.isNotBlank()) {
+        add(track.languageCode.uppercase(Locale.ROOT))
+        if (track.languageSource == AudioLanguageSource.LABEL_INFERRED) {
+            add("Etiketten çıkarıldı")
+        }
+    }
+    if (track.isDefaultFlag) {
+        add("Varsayılan")
+    }
+    if (track.detailSummary.isNotBlank()) {
+        add(track.detailSummary)
+    }
+}.joinToString(" · ").ifBlank { "Standart akış" }
+

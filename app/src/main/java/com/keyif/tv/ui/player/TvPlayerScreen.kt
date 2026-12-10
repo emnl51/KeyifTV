@@ -89,6 +89,8 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.SingletonImageLoader
 import com.keyif.tv.cloudstream.CloudStreamLinkResolver
+import com.keyif.tv.cloudstream.CloudStreamPluginManager
+import com.keyif.tv.cloudstream.CloudStreamSearchCoordinator
 import com.keyif.tv.cloudstream.ProviderSearchResult
 import com.keyif.tv.data.repository.KeyifTvEngineSnapshot
 import com.keyif.tv.data.repository.KeyifTvRepository
@@ -99,6 +101,7 @@ import com.keyif.tv.domain.model.TvSeasonSummary
 import com.keyif.tv.domain.model.UserPreferences
 import com.keyif.tv.domain.model.formatWatchMinuteLabel
 import com.keyif.tv.domain.player.EmbedPlayerCatalog
+import com.keyif.tv.domain.player.PlaybackQualityFilter
 import com.keyif.tv.domain.player.PlaybackSessionStore
 import com.keyif.tv.domain.player.PlayerAutoHidePolicy
 import com.keyif.tv.domain.player.PlayerTrackState
@@ -122,6 +125,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -169,10 +173,15 @@ fun TvPlayerScreen(
     initialTrailerKey: String = "",
     initialSessionId: String = "",
     initialSourceIndex: Int = 0,
+    autoCloudStream: Boolean = false,
     playbackSessionStore: PlaybackSessionStore? = null,
     linkResolver: CloudStreamLinkResolver? = null,
+    pluginManager: CloudStreamPluginManager? = null,
+    searchCoordinator: CloudStreamSearchCoordinator? = null,
     snapshot: KeyifTvEngineSnapshot,
     repository: KeyifTvRepository,
+    onOpenManualSources: ((season: Int, episode: Int) -> Unit)? = null,
+    onOpenPlaybackSettings: (() -> Unit)? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -257,13 +266,106 @@ fun TvPlayerScreen(
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var webViewGeneration by remember { mutableIntStateOf(0) }
 
-    val userPrefs by repository.preferencesFlow.collectAsStateWithLifecycle(initialValue = UserPreferences())
+    val userPrefs by repository.preferencesFlow.collectAsStateWithLifecycle(initialValue = snapshot.preferences)
     val subtitleAppearance = remember(userPrefs.subtitleTextSize, userPrefs.subtitleStyle, userPrefs.subtitleBgOpacity) {
         SubtitleAppearanceSettings(
             textSize = SubtitleTextSizePreset.fromName(userPrefs.subtitleTextSize),
             stylePreset = SubtitleStylePreset.fromName(userPrefs.subtitleStyle),
             backgroundOpacity = SubtitleBackgroundOpacity.fromName(userPrefs.subtitleBgOpacity)
         )
+    }
+
+    var hasManualSourceSelection by remember(initialSessionId, autoCloudStream) {
+        mutableStateOf(false)
+    }
+    var autoScanRetryNonce by remember { mutableIntStateOf(0) }
+    val isAutoCloudStreamEnabled = autoCloudStream && !isTrailerMode && initialSessionId.isBlank()
+
+    val autoSourceController = remember(
+        mediaId,
+        mediaType,
+        isAutoCloudStreamEnabled,
+        playbackSessionStore,
+        linkResolver,
+        searchCoordinator,
+        pluginManager,
+        repository
+    ) {
+        if (isAutoCloudStreamEnabled &&
+            playbackSessionStore != null &&
+            linkResolver != null &&
+            searchCoordinator != null
+        ) {
+            TvPlayerAutoSourceController(
+                mediaId = mediaId,
+                mediaType = mediaType,
+                searchCoordinator = searchCoordinator,
+                linkResolver = linkResolver,
+                playbackSessionStore = playbackSessionStore,
+                pluginManager = pluginManager,
+                repository = repository
+            )
+        } else {
+            null
+        }
+    }
+
+    val emptyScanPhaseFlow = remember { MutableStateFlow<AutoSourceScanPhase>(AutoSourceScanPhase.Idle) }
+    val autoScanPhase by (autoSourceController?.phase ?: emptyScanPhaseFlow).collectAsStateWithLifecycle()
+
+    DisposableEffect(autoSourceController) {
+        onDispose {
+            autoSourceController?.cleanupSession()
+        }
+    }
+
+    LaunchedEffect(
+        autoSourceController,
+        isAutoCloudStreamEnabled,
+        hasManualSourceSelection,
+        activeSeason,
+        activeEpisode,
+        autoScanRetryNonce
+    ) {
+        if (isAutoCloudStreamEnabled && !hasManualSourceSelection && autoSourceController != null) {
+            autoSourceController.startIfNeeded(
+                scope = scope,
+                season = activeSeason,
+                episode = activeEpisode,
+                retryNonce = autoScanRetryNonce
+            )
+        }
+    }
+
+    LaunchedEffect(autoScanPhase, hasManualSourceSelection) {
+        val ready = autoScanPhase as? AutoSourceScanPhase.Ready ?: return@LaunchedEffect
+        if (!hasManualSourceSelection) {
+            cloudSession = ready.session
+            selectedCloudLinkIndex = ready.activeLinkIndex
+            usingCloudStreamLink = true
+            forceWebViewFallback = false
+            playerErrorMessage = null
+            isPageLoading = true
+            if (!ready.fallbackNotice.isNullOrBlank()) {
+                transientOsdText = ready.fallbackNotice
+            }
+        }
+    }
+
+    val normalizedUserQualityRange = remember(userPrefs.minPlaybackQuality, userPrefs.maxPlaybackQuality) {
+        PlaybackQualityFilter.normalizeRange(
+            minQuality = userPrefs.minPlaybackQuality,
+            maxQuality = userPrefs.maxPlaybackQuality
+        )
+    }
+    LaunchedEffect(autoScanPhase, normalizedUserQualityRange, hasManualSourceSelection) {
+        val failed = autoScanPhase as? AutoSourceScanPhase.Failed ?: return@LaunchedEffect
+        if (!hasManualSourceSelection &&
+            failed.usedRange != null &&
+            failed.usedRange != normalizedUserQualityRange
+        ) {
+            autoScanRetryNonce += 1
+        }
     }
 
     // Top-right Floating Menus State
@@ -426,6 +528,12 @@ fun TvPlayerScreen(
     val safeCloudLinkIndex = if (cloudLinks.isEmpty()) 0 else selectedCloudLinkIndex.coerceIn(0, cloudLinks.lastIndex)
     val activeCloudLink = if (!isTrailerMode && usingCloudStreamLink) cloudLinks.getOrNull(safeCloudLinkIndex) else null
     val isMedia3Active = !isTrailerMode && activeCloudLink != null && activeCloudLink.isDirectStream && !forceWebViewFallback
+    val isAutoScanOverlayActive = isAutoCloudStreamEnabled &&
+        autoSourceController != null &&
+        !hasManualSourceSelection &&
+        (autoScanPhase is AutoSourceScanPhase.Scanning ||
+            autoScanPhase is AutoSourceScanPhase.Failed ||
+            (autoScanPhase is AutoSourceScanPhase.Idle && !usingCloudStreamLink))
     val separateDubLinks = remember(cloudLinks) {
         if (cloudLinks.size <= 1) {
             emptyList()
@@ -490,8 +598,8 @@ fun TvPlayerScreen(
     }
     var isPlayerPlaybackReady by remember(activeUrl, reloadNonce, isMedia3Active) { mutableStateOf(false) }
 
-    val webViewInitResult = remember(context, webViewGeneration, useSoftwareLayer, isMedia3Active) {
-        if (isMedia3Active) {
+    val webViewInitResult = remember(context, webViewGeneration, useSoftwareLayer, isMedia3Active, isAutoScanOverlayActive) {
+        if (isMedia3Active || isAutoScanOverlayActive) {
             Result.success<WebView?>(null)
         } else {
             runCatching { SingletonImageLoader.get(context).memoryCache?.clear() }
@@ -532,8 +640,8 @@ fun TvPlayerScreen(
         }
     }
     val webView = webViewInitResult.getOrNull()
-    val webViewInitError = remember(webViewInitResult, isMedia3Active) {
-        if (isMedia3Active) {
+    val webViewInitError = remember(webViewInitResult, isMedia3Active, isAutoScanOverlayActive) {
+        if (isMedia3Active || isAutoScanOverlayActive) {
             null
         } else {
             webViewInitResult.exceptionOrNull()?.let { err ->
@@ -545,8 +653,8 @@ fun TvPlayerScreen(
     val webViewDestroyed = remember(webView) { AtomicBoolean(webView == null) }
     var isWebViewAlive by remember(webView) { mutableStateOf(webView != null) }
 
-    LaunchedEffect(isMedia3Active) {
-        if (!isMedia3Active) {
+    LaunchedEffect(isMedia3Active, isAutoScanOverlayActive) {
+        if (!isMedia3Active && !isAutoScanOverlayActive) {
             runCatching { SingletonImageLoader.get(context).memoryCache?.clear() }
             repository.trimMemoryCaches(aggressive = true)
         }
@@ -759,7 +867,10 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(activeUrl, reloadNonce, webView, webViewInitError, isMedia3Active) {
+    LaunchedEffect(activeUrl, reloadNonce, webView, webViewInitError, isMedia3Active, isAutoScanOverlayActive) {
+        if (isAutoScanOverlayActive) {
+            return@LaunchedEffect
+        }
         if (isMedia3Active) {
             playerErrorMessage = null
             isPlayerPlaybackReady = false
@@ -810,6 +921,7 @@ fun TvPlayerScreen(
 
     LaunchedEffect(
         isMedia3Active,
+        isAutoScanOverlayActive,
         isPageLoading,
         isPlayerPlaybackReady,
         activeUrl,
@@ -819,6 +931,7 @@ fun TvPlayerScreen(
         playerErrorMessage
     ) {
         if (isMedia3Active ||
+            isAutoScanOverlayActive ||
             !isPageLoading ||
             isPlayerPlaybackReady ||
             webView == null ||
@@ -845,6 +958,7 @@ fun TvPlayerScreen(
 
     LaunchedEffect(
         isMedia3Active,
+        isAutoScanOverlayActive,
         isPageLoading,
         isPlayerPlaybackReady,
         activeUrl,
@@ -853,6 +967,7 @@ fun TvPlayerScreen(
         playerErrorMessage
     ) {
         if (isMedia3Active ||
+            isAutoScanOverlayActive ||
             !PlayerWebViewErrorMapper.shouldTriggerLoadTimeout(
                 isPageLoading = isPageLoading,
                 isPlaybackReady = isPlayerPlaybackReady,
@@ -862,7 +977,7 @@ fun TvPlayerScreen(
             return@LaunchedEffect
         }
         delay(PlayerWebViewErrorMapper.PLAYER_LOAD_TIMEOUT_MS)
-        if (!isMedia3Active && PlayerWebViewErrorMapper.shouldTriggerLoadTimeout(
+        if (!isMedia3Active && !isAutoScanOverlayActive && PlayerWebViewErrorMapper.shouldTriggerLoadTimeout(
                 isPageLoading = isPageLoading,
                 isPlaybackReady = isPlayerPlaybackReady,
                 hasError = playerErrorMessage != null
@@ -895,12 +1010,14 @@ fun TvPlayerScreen(
         activeSeason,
         activeEpisode,
         isTrailerMode,
+        isAutoScanOverlayActive,
         isPageLoading,
         isPlayerPlaybackReady,
         webViewInitError,
         playerErrorMessage
     ) {
-        if (!PlayerWebViewErrorMapper.shouldAdvanceWatchTimer(
+        if (isAutoScanOverlayActive ||
+            !PlayerWebViewErrorMapper.shouldAdvanceWatchTimer(
                 isPageLoading = isPageLoading,
                 isPlaybackReady = isPlayerPlaybackReady,
                 isTrailerMode = isTrailerMode,
@@ -1092,6 +1209,8 @@ fun TvPlayerScreen(
 
     val switchToBuiltinSource: (Int) -> Unit = { idx ->
         lastInteractionTick = System.currentTimeMillis()
+        hasManualSourceSelection = true
+        autoSourceController?.disableForManualOverride()
         val livePos = captureLivePositionMs()
         pendingSwitchBackup = prepareBackupAndResetSync(livePos)
         usingCloudStreamLink = false
@@ -1102,12 +1221,17 @@ fun TvPlayerScreen(
 
     val switchToCloudStreamLink: (Int) -> Unit = { idx ->
         lastInteractionTick = System.currentTimeMillis()
+        hasManualSourceSelection = true
+        autoSourceController?.disableForManualOverride()
         val livePos = captureLivePositionMs()
         pendingSwitchBackup = prepareBackupAndResetSync(livePos)
         selectedCloudLinkIndex = idx
         usingCloudStreamLink = true
         forceWebViewFallback = false
-        playbackSessionStore?.updateActiveLinkIndex(initialSessionId, idx)
+        val sessionIdToUpdate = cloudSession?.sessionId?.takeIf { it.isNotBlank() } ?: initialSessionId
+        if (sessionIdToUpdate.isNotBlank()) {
+            playbackSessionStore?.updateActiveLinkIndex(sessionIdToUpdate, idx)
+        }
         activeTopRightMenu = PlayerTopRightMenu.NONE
     }
 
@@ -1117,6 +1241,8 @@ fun TvPlayerScreen(
         if (resolver == null) {
             candidateResolutionError = "Sağlayıcı çözümleyici bu oturumda kullanılabilir değil."
         } else if (resolvingCandidateKey == null) {
+            hasManualSourceSelection = true
+            autoSourceController?.disableForManualOverride()
             resolvingCandidateKey = candidate.stableKey
             candidateResolutionError = null
             scope.launch {
@@ -1128,18 +1254,28 @@ fun TvPlayerScreen(
                 val result = resolver.resolveLinks(targetCandidate)
                 resolvingCandidateKey = null
                 result.onSuccess { resolved ->
-                    if (resolved.links.isEmpty()) {
-                        candidateResolutionError = "${candidate.providerName} için oynatılabilir akış bulunamadı."
+                    val qualityFiltered = PlaybackQualityFilter.filterManualLinks(
+                        links = resolved.links,
+                        minQuality = normalizedUserQualityRange.minQuality,
+                        maxQuality = normalizedUserQualityRange.maxQuality
+                    )
+                    if (qualityFiltered.isEmpty()) {
+                        candidateResolutionError = if (resolved.links.isNotEmpty()) {
+                            "${candidate.providerName}: ${normalizedUserQualityRange.formattedRange} aralığında oynatılabilir akış bulunamadı."
+                        } else {
+                            "${candidate.providerName} için oynatılabilir akış bulunamadı."
+                        }
                         return@onSuccess
                     }
                     val livePos = captureLivePositionMs()
                     val backup = prepareBackupAndResetSync(livePos)
-                    val updatedSession = if (initialSessionId.isNotBlank()) {
+                    val targetSessionId = cloudSession?.sessionId?.takeIf { it.isNotBlank() } ?: initialSessionId
+                    val updatedSession = if (targetSessionId.isNotBlank()) {
                         playbackSessionStore?.updateSessionLinks(
-                            sessionId = initialSessionId,
+                            sessionId = targetSessionId,
                             providerName = resolved.providerName,
                             loadedTitle = resolved.loadedTitle,
-                            links = resolved.links,
+                            links = qualityFiltered,
                             selectedIndex = 0
                         )
                     } else {
@@ -1148,17 +1284,17 @@ fun TvPlayerScreen(
                     cloudSession = updatedSession ?: (cloudSession?.copy(
                         providerName = resolved.providerName,
                         loadedTitle = resolved.loadedTitle,
-                        links = resolved.links,
+                        links = qualityFiltered,
                         activeLinkIndex = 0
                     ) ?: ResolvedPlaybackSession(
-                        sessionId = initialSessionId.ifBlank { "inline" },
+                        sessionId = targetSessionId.ifBlank { "inline" },
                         mediaId = mediaId,
                         mediaType = mediaType,
                         season = activeSeason,
                         episode = activeEpisode,
                         providerName = resolved.providerName,
                         loadedTitle = resolved.loadedTitle,
-                        links = resolved.links,
+                        links = qualityFiltered,
                         activeLinkIndex = 0,
                         providerCandidates = listOf(candidate)
                     ))
@@ -1197,6 +1333,7 @@ fun TvPlayerScreen(
     val goToPreviousEpisode: () -> Unit = {
         if (mediaType == MediaType.TV && !isTrailerMode && activeEpisode > 1) {
             saveCurrentEpisodeIfStarted()
+            hasManualSourceSelection = false
             usingCloudStreamLink = false
             cloudSession = null
             activeEpisode -= 1
@@ -1218,6 +1355,7 @@ fun TvPlayerScreen(
                     completed = true
                 )
             }
+            hasManualSourceSelection = false
             usingCloudStreamLink = false
             cloudSession = null
             activeEpisode += 1
@@ -1228,6 +1366,7 @@ fun TvPlayerScreen(
     }
 
     val exitAndSave: () -> Unit = {
+        autoSourceController?.cleanupSession()
         scope.launch {
             if (!isTrailerMode && elapsedWatchSec >= 5L) {
                 val (finalPos, finalDur) = currentPlaybackPosAndDurMs()
@@ -1247,7 +1386,10 @@ fun TvPlayerScreen(
     }
 
     BackHandler {
-        if (activeTopRightMenu != PlayerTopRightMenu.NONE) {
+        if (isAutoScanOverlayActive) {
+            autoSourceController?.cleanupSession()
+            onBack()
+        } else if (activeTopRightMenu != PlayerTopRightMenu.NONE) {
             activeTopRightMenu = PlayerTopRightMenu.NONE
             lastInteractionTick = System.currentTimeMillis()
         } else if (customFullscreenView != null) {
@@ -1286,8 +1428,9 @@ fun TvPlayerScreen(
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 lastInteractionTick = System.currentTimeMillis()
 
-                // Never steal D-pad / Enter / Back events from open drawer menus, document picker, or error card
-                if (activeTopRightMenu != PlayerTopRightMenu.NONE ||
+                // Never steal D-pad / Enter / Back events from open drawer menus, document picker, auto-scan overlay, or error card
+                if (isAutoScanOverlayActive ||
+                    activeTopRightMenu != PlayerTopRightMenu.NONE ||
                     isDocumentPickerOpen ||
                     activeErrorMessage != null
                 ) {
@@ -1392,7 +1535,7 @@ fun TvPlayerScreen(
                 }
             }
     ) {
-        val directCloudLink = activeCloudLink?.takeIf { isMedia3Active }
+        val directCloudLink = activeCloudLink?.takeIf { isMedia3Active && !isAutoScanOverlayActive }
         if (directCloudLink != null) {
             Media3DirectPlayerHost(
                 link = directCloudLink,
@@ -1403,6 +1546,14 @@ fun TvPlayerScreen(
                 subtitleAppearance = subtitleAppearance,
                 preferredSubtitleDisabled = preferredSubtitleDisabled,
                 preferredSubtitleLanguage = preferredSubtitleLanguage,
+                preferredAudioLanguage = snapshot.preferences.preferredAudioLanguage,
+                onAudioLanguagePreferred = { chosenLangCode ->
+                    scope.launch {
+                        repository.updatePreferences { prefs ->
+                            prefs.copy(preferredAudioLanguage = chosenLangCode)
+                        }
+                    }
+                },
                 controlsVisible = controlsVisible,
                 controlsFocusAllowed = activeTopRightMenu == PlayerTopRightMenu.NONE && activeErrorMessage == null,
                 playerFocusRequester = media3PlayerFocusRequester,
@@ -1460,13 +1611,25 @@ fun TvPlayerScreen(
                     isMedia3Buffering = false
                     isPageLoading = false
                     if (!triggerRollbackIfPending(errorMsg)) {
-                        playerErrorMessage = errorMsg
-                        controlsVisible = true
+                        val handledByAutoFallback = if (
+                            isAutoCloudStreamEnabled &&
+                            !hasManualSourceSelection &&
+                            !forceWebViewFallback &&
+                            autoSourceController != null
+                        ) {
+                            autoSourceController.handlePlaybackFailure(scope, errorMsg)
+                        } else {
+                            false
+                        }
+                        if (!handledByAutoFallback) {
+                            playerErrorMessage = errorMsg
+                            controlsVisible = true
+                        }
                     }
                 },
                 modifier = Modifier.fillMaxSize()
             )
-        } else if (webView != null && isWebViewAlive && !webViewDestroyed.get()) {
+        } else if (!isAutoScanOverlayActive && webView != null && isWebViewAlive && !webViewDestroyed.get()) {
             key(webViewGeneration, webView) {
                 AndroidView(
                     factory = {
@@ -1498,7 +1661,69 @@ fun TvPlayerScreen(
             )
         }
 
-        if (activeErrorMessage != null) {
+        val autoEpisodeBadge = if (mediaType == MediaType.TV && activeSeason > 0) {
+            "S${activeSeason.toString().padStart(2, '0')} B${activeEpisode.toString().padStart(2, '0')}"
+        } else {
+            ""
+        }
+
+        if (isAutoScanOverlayActive) {
+            when (val phase = autoScanPhase) {
+                is AutoSourceScanPhase.Failed -> {
+                    TvPlayerAutoScanFailedOverlay(
+                        mediaTitle = mediaTitle,
+                        episodeLabel = autoEpisodeBadge,
+                        failedState = phase,
+                        onRetry = {
+                            autoScanRetryNonce += 1
+                            autoSourceController?.retry(
+                                scope = scope,
+                                season = activeSeason,
+                                episode = activeEpisode,
+                                retryNonce = autoScanRetryNonce
+                            )
+                        },
+                        onOpenManualSources = onOpenManualSources?.let { openManual ->
+                            {
+                                autoSourceController?.cleanupSession()
+                                openManual(activeSeason, activeEpisode)
+                            }
+                        },
+                        onOpenPlaybackSettings = onOpenPlaybackSettings,
+                        onBack = {
+                            autoSourceController?.cleanupSession()
+                            onBack()
+                        }
+                    )
+                }
+                is AutoSourceScanPhase.Scanning -> {
+                    TvPlayerAutoScanOverlay(
+                        mediaTitle = mediaTitle,
+                        episodeLabel = autoEpisodeBadge,
+                        scanningState = phase,
+                        onCancelAndBack = {
+                            autoSourceController?.cleanupSession()
+                            onBack()
+                        }
+                    )
+                }
+                else -> {
+                    TvPlayerAutoScanOverlay(
+                        mediaTitle = mediaTitle,
+                        episodeLabel = autoEpisodeBadge,
+                        scanningState = AutoSourceScanPhase.Scanning(
+                            totalProviders = 0,
+                            matchedCount = 0,
+                            resolvingLinks = false
+                        ),
+                        onCancelAndBack = {
+                            autoSourceController?.cleanupSession()
+                            onBack()
+                        }
+                    )
+                }
+            }
+        } else if (activeErrorMessage != null) {
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -1553,6 +1778,8 @@ fun TvPlayerScreen(
                         KeyifTvOutlinedButton(
                             onClick = {
                                 lastInteractionTick = System.currentTimeMillis()
+                                hasManualSourceSelection = true
+                                autoSourceController?.disableForManualOverride()
                                 playerErrorMessage = null
                                 forceWebViewFallback = true
                             },
@@ -1619,7 +1846,8 @@ fun TvPlayerScreen(
         }
 
         AnimatedVisibility(
-            visible = transientOsdText != null &&
+            visible = !isAutoScanOverlayActive &&
+                transientOsdText != null &&
                 !controlsVisible &&
                 activeTopRightMenu == PlayerTopRightMenu.NONE &&
                 activeErrorMessage == null,
@@ -1642,7 +1870,7 @@ fun TvPlayerScreen(
         }
 
         AnimatedVisibility(
-            visible = controlsVisible,
+            visible = !isAutoScanOverlayActive && controlsVisible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -1877,7 +2105,7 @@ fun TvPlayerScreen(
 
         // Cloudstream-style Compact Right-Edge Slide-In Drawer
         AnimatedVisibility(
-            visible = !isTrailerMode && activeTopRightMenu != PlayerTopRightMenu.NONE,
+            visible = !isAutoScanOverlayActive && !isTrailerMode && activeTopRightMenu != PlayerTopRightMenu.NONE,
             enter = slideInHorizontally(initialOffsetX = { it / 2 }) + fadeIn(),
             exit = slideOutHorizontally(targetOffsetX = { it / 2 }) + fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -2032,6 +2260,7 @@ fun TvPlayerScreen(
                 episodeHistoryMap = episodeHistoryMap,
                 onSelectEpisode = { seasonNum, episodeNum ->
                     saveCurrentEpisodeIfStarted()
+                    hasManualSourceSelection = false
                     usingCloudStreamLink = false
                     cloudSession = null
                     activeSeason = seasonNum

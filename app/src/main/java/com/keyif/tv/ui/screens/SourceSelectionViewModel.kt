@@ -1,5 +1,6 @@
 package com.keyif.tv.ui.screens
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -16,6 +17,7 @@ import com.keyif.tv.data.repository.KeyifTvRepository
 import com.keyif.tv.domain.model.EmbedPlayerSource
 import com.keyif.tv.domain.model.MediaType
 import com.keyif.tv.domain.player.EmbedPlayerCatalog
+import com.keyif.tv.domain.player.PlaybackQualityFilter
 import com.keyif.tv.domain.player.PlaybackSessionStore
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +25,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -42,7 +45,8 @@ sealed interface LinkResolutionUiState {
     data class Resolving(val candidate: ProviderSearchResult) : LinkResolutionUiState
     data class Loaded(
         val candidate: ProviderSearchResult,
-        val result: LinkResolutionResult
+        val result: LinkResolutionResult,
+        val totalLinksBeforeQualityFilter: Int = result.links.size
     ) : LinkResolutionUiState
 
     data class Error(
@@ -62,8 +66,26 @@ data class SourceSelectionUiState(
     val hasActiveProviders: Boolean = false,
     val providerRows: List<ProviderRowUiState> = emptyList(),
     val linkResolution: LinkResolutionUiState = LinkResolutionUiState.Idle,
-    val builtInSources: List<EmbedPlayerSource> = emptyList()
-)
+    val builtInSources: List<EmbedPlayerSource> = emptyList(),
+    val minPlaybackQuality: Int = PlaybackQualityFilter.DEFAULT_MIN_QUALITY,
+    val maxPlaybackQuality: Int = PlaybackQualityFilter.DEFAULT_MAX_QUALITY
+) {
+    /**
+     * Only providers that produced at least one valid search match are shown in UI.
+     * PENDING, SEARCHING, EMPTY, and ERROR rows are kept internal for progress & logging.
+     */
+    val matchedProviderRows: List<ProviderRowUiState>
+        get() = providerRows.filter { row ->
+            row.results.isNotEmpty() &&
+                (row.status == ProviderSearchStatus.MATCHED || row.status == ProviderSearchStatus.MULTIPLE_RESULTS)
+        }
+
+    val totalScannedProvidersCount: Int
+        get() = providerRows.size
+
+    val matchedProvidersCount: Int
+        get() = matchedProviderRows.size
+}
 
 class SourceSelectionViewModel(
     private val mediaId: Int,
@@ -91,9 +113,45 @@ class SourceSelectionViewModel(
     private var activeSearchId: String = ""
     private var searchJob: Job? = null
     private var resolveJob: Job? = null
+    private var lastUnfilteredLoadedResult: Pair<ProviderSearchResult, LinkResolutionResult>? = null
 
     init {
+        observeQualityPreferences()
         startProviderSearch()
+    }
+
+    private fun observeQualityPreferences() {
+        viewModelScope.launch {
+            repository.preferencesFlow.collect { prefs ->
+                val range = PlaybackQualityFilter.normalizeRange(
+                    minQuality = prefs.minPlaybackQuality,
+                    maxQuality = prefs.maxPlaybackQuality
+                )
+                val current = _uiState.value
+                val updatedResolution = lastUnfilteredLoadedResult?.let { (candidate, rawRes) ->
+                    if (current.linkResolution is LinkResolutionUiState.Loaded) {
+                        val filtered = PlaybackQualityFilter.filterManualLinks(
+                            links = rawRes.links,
+                            minQuality = range.minQuality,
+                            maxQuality = range.maxQuality
+                        )
+                        LinkResolutionUiState.Loaded(
+                            candidate = candidate,
+                            result = rawRes.copy(links = filtered),
+                            totalLinksBeforeQualityFilter = rawRes.links.size
+                        )
+                    } else {
+                        current.linkResolution
+                    }
+                } ?: current.linkResolution
+
+                _uiState.value = current.copy(
+                    minPlaybackQuality = range.minQuality,
+                    maxPlaybackQuality = range.maxQuality,
+                    linkResolution = updatedResolution
+                )
+            }
+        }
     }
 
     private fun loadBuiltInEmbeds(): List<EmbedPlayerSource> {
@@ -111,6 +169,7 @@ class SourceSelectionViewModel(
     fun startProviderSearch() {
         searchJob?.cancel()
         resolveJob?.cancel()
+        lastUnfilteredLoadedResult = null
         val searchId = UUID.randomUUID().toString()
         activeSearchId = searchId
 
@@ -192,13 +251,37 @@ class SourceSelectionViewModel(
 
     fun selectCandidate(candidate: ProviderSearchResult) {
         resolveJob?.cancel()
+        lastUnfilteredLoadedResult = null
         _uiState.value = _uiState.value.copy(linkResolution = LinkResolutionUiState.Resolving(candidate))
         resolveJob = viewModelScope.launch {
+            val prefs = runCatching { repository.preferencesFlow.first() }.getOrNull()
+            val range = PlaybackQualityFilter.normalizeRange(
+                minQuality = prefs?.minPlaybackQuality ?: _uiState.value.minPlaybackQuality,
+                maxQuality = prefs?.maxPlaybackQuality ?: _uiState.value.maxPlaybackQuality
+            )
             val outcome = linkResolver.resolveLinks(candidate)
             _uiState.value = _uiState.value.copy(
+                minPlaybackQuality = range.minQuality,
+                maxPlaybackQuality = range.maxQuality,
                 linkResolution = outcome.fold(
-                    onSuccess = { res -> LinkResolutionUiState.Loaded(candidate, res) },
+                    onSuccess = { res ->
+                        lastUnfilteredLoadedResult = candidate to res
+                        val filteredLinks = PlaybackQualityFilter.filterManualLinks(
+                            links = res.links,
+                            minQuality = range.minQuality,
+                            maxQuality = range.maxQuality
+                        )
+                        LinkResolutionUiState.Loaded(
+                            candidate = candidate,
+                            result = res.copy(links = filteredLinks),
+                            totalLinksBeforeQualityFilter = res.links.size
+                        )
+                    },
                     onFailure = { err ->
+                        Log.w(
+                            "SourceSelectionVM",
+                            "selectCandidate failed for provider=${candidate.providerName}: ${err.message}"
+                        )
                         LinkResolutionUiState.Error(
                             candidate = candidate,
                             message = err.message ?: "Bağlantı çözümlenemedi"
@@ -211,13 +294,14 @@ class SourceSelectionViewModel(
 
     fun dismissResolvedLinks() {
         resolveJob?.cancel()
+        lastUnfilteredLoadedResult = null
         _uiState.value = _uiState.value.copy(linkResolution = LinkResolutionUiState.Idle)
     }
 
     fun createPlaybackSessionForLink(linkIndex: Int): String? {
         val loaded = _uiState.value.linkResolution as? LinkResolutionUiState.Loaded ?: return null
         if (loaded.result.links.isEmpty()) return null
-        val candidates = _uiState.value.providerRows
+        val candidates = _uiState.value.matchedProviderRows
             .flatMap { it.results }
             .distinctBy { it.stableKey }
         val session = playbackSessionStore.createSession(
@@ -273,13 +357,19 @@ class SourceSelectionViewModel(
                 latencyMs = event.latencyMs,
                 errorMessage = null
             )
-            is ProviderSearchEvent.Error -> baseRow.copy(
-                status = ProviderSearchStatus.ERROR,
-                results = emptyList(),
-                isAmbiguous = false,
-                latencyMs = event.latencyMs,
-                errorMessage = event.errorMessage
-            )
+            is ProviderSearchEvent.Error -> {
+                Log.w(
+                    "SourceSelectionVM",
+                    "Provider search failed (${event.providerName}, ${event.latencyMs}ms): ${event.errorMessage}"
+                )
+                baseRow.copy(
+                    status = ProviderSearchStatus.ERROR,
+                    results = emptyList(),
+                    isAmbiguous = false,
+                    latencyMs = event.latencyMs,
+                    errorMessage = event.errorMessage
+                )
+            }
             is ProviderSearchEvent.Completed -> baseRow
         }
 

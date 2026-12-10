@@ -51,6 +51,7 @@ import com.keyif.tv.cloudstream.ResolvedCloudStreamLink
 import com.keyif.tv.data.repository.KeyifTvRepository
 import com.keyif.tv.domain.model.EmbedPlayerSource
 import com.keyif.tv.domain.model.MediaType
+import com.keyif.tv.domain.player.PlaybackQualityFilter
 import com.keyif.tv.domain.player.PlaybackSessionStore
 import com.keyif.tv.ui.components.KeyifTvButton
 import com.keyif.tv.ui.components.KeyifTvCard
@@ -72,7 +73,8 @@ fun SourceSelectionScreen(
     onManagePlugins: () -> Unit,
     onPlayCloudStreamSession: (sessionId: String) -> Unit,
     onPlayBuiltInSource: (sourceIndex: Int) -> Unit,
-    pluginManager: CloudStreamPluginManager? = null
+    pluginManager: CloudStreamPluginManager? = null,
+    onOpenPlaybackSettings: () -> Unit = {}
 ) {
     val vm: SourceSelectionViewModel = viewModel(
         key = "source_select_${mediaType.apiValue}_${mediaId}_${season}_${episode}",
@@ -104,7 +106,8 @@ fun SourceSelectionScreen(
                 onPlayCloudStreamSession(sessionId)
             }
         },
-        onSelectBuiltInSource = onPlayBuiltInSource
+        onSelectBuiltInSource = onPlayBuiltInSource,
+        onOpenPlaybackSettings = onOpenPlaybackSettings
     )
 }
 
@@ -118,8 +121,17 @@ fun SourceSelectionScreenContent(
     onSelectCandidate: (ProviderSearchResult) -> Unit,
     onDismissResolvedLinks: () -> Unit,
     onSelectResolvedLink: (Int) -> Unit,
-    onSelectBuiltInSource: (Int) -> Unit
+    onSelectBuiltInSource: (Int) -> Unit,
+    onOpenPlaybackSettings: () -> Unit = {}
 ) {
+    val matchedRows = state.matchedProviderRows
+    val totalCount = state.totalScannedProvidersCount
+    val matchedCount = state.matchedProvidersCount
+    val activeQualityRange = PlaybackQualityFilter.normalizeRange(
+        minQuality = state.minPlaybackQuality,
+        maxQuality = state.maxPlaybackQuality
+    )
+
     BackHandler {
         if (state.linkResolution !is LinkResolutionUiState.Idle) {
             onDismissResolvedLinks()
@@ -173,12 +185,15 @@ fun SourceSelectionScreenContent(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val activeCount = state.providerRows.size
-                        val matchedCount = state.providerRows.count { it.results.isNotEmpty() }
                         val statusText = when {
-                            !state.hasActiveProviders -> "Etkin CloudStream eklentisi yok · KeyifTV yerleşik kaynakları hazır"
-                            state.isSearchingProviders -> "$activeCount eklenti taranıyor ($matchedCount eşleşme)..."
-                            else -> "$activeCount eklenti tarandı ($matchedCount sağlayıcı eşleşti)"
+                            !state.hasActiveProviders ->
+                                "Etkin CloudStream eklentisi yok · KeyifTV yerleşik kaynakları hazır"
+                            state.isSearchingProviders ->
+                                "$totalCount eklenti taranıyor · $matchedCount eşleşme bulundu"
+                            matchedCount > 0 ->
+                                "$matchedCount başarılı eşleşme bulundu"
+                            else ->
+                                "Bu içerik için uygun CloudStream kaynağı bulunamadı."
                         }
                         Text(
                             text = statusText,
@@ -316,11 +331,29 @@ fun SourceSelectionScreenContent(
                         }
 
                         if (resolution.result.links.isEmpty()) {
-                            Text(
-                                text = "Bu sağlayıcı sonuç döndürmedi. Başka bir sağlayıcı veya KeyifTV yerleşik kaynaklarını seçebilirsiniz.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = KeyifTvColors.CrimsonAlert
-                            )
+                            val qualityFilteredOut = resolution.totalLinksBeforeQualityFilter > 0
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = if (qualityFilteredOut) {
+                                        "Tercih ettiğiniz ${activeQualityRange.formattedRange} aralığında oynatılabilir kaynak bulunamadı."
+                                    } else {
+                                        "Bu sağlayıcı sonuç döndürmedi. Başka bir sağlayıcı veya KeyifTV yerleşik kaynaklarını seçebilirsiniz."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = KeyifTvColors.CrimsonAlert,
+                                    modifier = Modifier.testTag("resolved_links_empty_message")
+                                )
+                                if (qualityFilteredOut) {
+                                    KeyifTvOutlinedButton(
+                                        onClick = onOpenPlaybackSettings,
+                                        borderColor = KeyifTvColors.PrimaryAmber,
+                                        focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                                        modifier = Modifier.testTag("resolved_links_quality_settings_button")
+                                    ) {
+                                        Text("Kalite Ayarlarını Aç (${activeQualityRange.formattedRange})")
+                                    }
+                                }
+                            }
                         } else {
                             resolution.result.links.forEachIndexed { idx, link ->
                                 ResolvedLinkRowCard(
@@ -379,11 +412,64 @@ fun SourceSelectionScreenContent(
                 }
             }
         } else {
-            items(state.providerRows, key = { "cs_row_${it.providerId}" }) { row ->
+            if (state.isSearchingProviders) {
+                item(key = "cloudstream_scan_progress_banner") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(KeyifTvColors.Surface, RoundedCornerShape(14.dp))
+                            .border(1.dp, KeyifTvColors.PrimaryAmber.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 18.dp, vertical = 14.dp)
+                            .testTag("cloudstream_scan_progress_banner"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "$totalCount eklenti taranıyor · $matchedCount eşleşme bulundu",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = KeyifTvColors.PrimaryAmber
+                        )
+                        Text(
+                            text = "Yalnızca eşleşen kaynaklar listelenir",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = KeyifTvColors.TextSecondary
+                        )
+                    }
+                }
+            } else if (matchedRows.isEmpty()) {
+                item(key = "cloudstream_no_matches_card") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(KeyifTvColors.Surface, RoundedCornerShape(14.dp))
+                            .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(14.dp))
+                            .padding(18.dp)
+                            .testTag("cloudstream_no_matches_card"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Bu içerik için uygun CloudStream kaynağı bulunamadı.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = KeyifTvColors.TextSecondary,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 16.dp)
+                        )
+                        KeyifTvOutlinedButton(
+                            onClick = onRefreshAll,
+                            modifier = Modifier.testTag("cloudstream_empty_retry_button")
+                        ) {
+                            Text("Yeniden Dene")
+                        }
+                    }
+                }
+            }
+
+            items(matchedRows, key = { "cs_row_${it.providerId}" }) { row ->
                 ProviderSearchRowCard(
                     row = row,
-                    onSelectCandidate = onSelectCandidate,
-                    onRetryProvider = { onRetryProvider(row.providerName) }
+                    onSelectCandidate = onSelectCandidate
                 )
             }
         }
@@ -421,23 +507,17 @@ fun SourceSelectionScreenContent(
 @Composable
 private fun ProviderSearchRowCard(
     row: ProviderRowUiState,
-    onSelectCandidate: (ProviderSearchResult) -> Unit,
-    onRetryProvider: () -> Unit
+    onSelectCandidate: (ProviderSearchResult) -> Unit
 ) {
     val badgeText = when (row.status) {
-        ProviderSearchStatus.PENDING -> "Sırada"
-        ProviderSearchStatus.SEARCHING -> "Aranıyor..."
         ProviderSearchStatus.MATCHED -> "Eşleşti (${row.latencyMs} ms)"
-        ProviderSearchStatus.MULTIPLE_RESULTS -> if (row.isAmbiguous) "Seçim Gerekli (${row.results.size})" else "${row.results.size} Sonuç (${row.latencyMs} ms)"
-        ProviderSearchStatus.EMPTY -> "Bulunamadı (${row.latencyMs} ms)"
-        ProviderSearchStatus.ERROR -> "Hata"
+        ProviderSearchStatus.MULTIPLE_RESULTS ->
+            if (row.isAmbiguous) "Seçim Gerekli (${row.results.size})" else "${row.results.size} Sonuç (${row.latencyMs} ms)"
+        else -> "${row.results.size} Eşleşme"
     }
     val badgeColor = when (row.status) {
         ProviderSearchStatus.MATCHED -> KeyifTvColors.EmeraldWatched
-        ProviderSearchStatus.MULTIPLE_RESULTS -> KeyifTvColors.PrimaryAmber
-        ProviderSearchStatus.ERROR -> KeyifTvColors.CrimsonAlert
-        ProviderSearchStatus.SEARCHING -> KeyifTvColors.PrimaryAmber
-        else -> KeyifTvColors.TextSecondary
+        else -> KeyifTvColors.PrimaryAmber
     }
 
     Column(
@@ -476,29 +556,6 @@ private fun ProviderSearchRowCard(
                 style = MaterialTheme.typography.labelMedium,
                 color = badgeColor
             )
-        }
-
-        if (row.status == ProviderSearchStatus.ERROR) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = row.errorMessage ?: "Sağlayıcı araması başarısız",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = KeyifTvColors.CrimsonAlert,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp)
-                )
-                KeyifTvOutlinedButton(
-                    onClick = onRetryProvider,
-                    modifier = Modifier.testTag("retry_provider_${row.providerId}")
-                ) {
-                    Text("Tekrar Dene")
-                }
-            }
         }
 
         if (row.results.isNotEmpty()) {

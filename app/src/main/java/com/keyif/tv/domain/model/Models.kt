@@ -128,7 +128,10 @@ data class UserPreferences(
     val tmdbAvatarPath: String? = null,
     val subtitleTextSize: String = "NORMAL",
     val subtitleStyle: String = "WHITE_OUTLINE",
-    val subtitleBgOpacity: String = "SOFT"
+    val subtitleBgOpacity: String = "SOFT",
+    val minPlaybackQuality: Int = 360,
+    val maxPlaybackQuality: Int = 2160,
+    val preferredAudioLanguage: String = ""
 )
 
 data class AffinityPersonScore(

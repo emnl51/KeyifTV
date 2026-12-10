@@ -76,6 +76,7 @@ enum class SettingsTab(
     ACCOUNT("Hesap", "settings_tab_account"),
     API("API", "settings_tab_api"),
     PLUGINS("Eklentiler", "settings_tab_plugins"),
+    PLAYBACK("Oynatma", "settings_tab_playback"),
     RECOMMENDATION("Öneri", "settings_tab_recommendation"),
     FILTERS("Filtre", "settings_tab_filters"),
     CACHE("Önbellek", "settings_tab_cache")
@@ -108,6 +109,7 @@ fun SettingsScreen(
     var apiKeyDraft by remember(prefs.tmdbApiKey) { mutableStateOf(prefs.tmdbApiKey) }
     var apiStatusMessage by remember { mutableStateOf<String?>(null) }
     var presetStatusMessage by remember { mutableStateOf<String?>(null) }
+    var playbackStatusMessage by remember { mutableStateOf<String?>(null) }
     var isSyncing by remember { mutableStateOf(false) }
 
     var repoUrlDraft by rememberSaveable { mutableStateOf("") }
@@ -306,6 +308,16 @@ fun SettingsScreen(
                                 onUninstallPlugin = { pluginId ->
                                     scope.launch { pluginManager?.uninstallPlugin(pluginId) }
                                 }
+                            )
+                        }
+
+                        SettingsTab.PLAYBACK -> {
+                            playbackQualitySettingsItems(
+                                prefs = prefs,
+                                repository = repository,
+                                scope = scope,
+                                statusMessage = playbackStatusMessage,
+                                onSetStatusMessage = { playbackStatusMessage = it }
                             )
                         }
 

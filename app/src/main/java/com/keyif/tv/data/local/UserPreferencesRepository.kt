@@ -16,6 +16,8 @@ import com.keyif.tv.domain.model.DiscoveryMode
 import com.keyif.tv.domain.model.PreferredEra
 import com.keyif.tv.domain.model.TmdbAccountSession
 import com.keyif.tv.domain.model.UserPreferences
+import com.keyif.tv.domain.player.AudioMetadataResolver
+import com.keyif.tv.domain.player.PlaybackQualityFilter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -57,6 +59,9 @@ class UserPreferencesRepository(private val context: Context) : CloudStreamPrefe
         val SUBTITLE_TEXT_SIZE = stringPreferencesKey("subtitle_text_size")
         val SUBTITLE_STYLE = stringPreferencesKey("subtitle_style")
         val SUBTITLE_BG_OPACITY = stringPreferencesKey("subtitle_bg_opacity")
+        val MIN_PLAYBACK_QUALITY = intPreferencesKey("min_playback_quality")
+        val MAX_PLAYBACK_QUALITY = intPreferencesKey("max_playback_quality")
+        val PREFERRED_AUDIO_LANGUAGE = stringPreferencesKey("preferred_audio_language")
     }
 
     private fun decodePreferences(prefs: Preferences): UserPreferences {
@@ -72,6 +77,11 @@ class UserPreferencesRepository(private val context: Context) : CloudStreamPrefe
         val customApiKey = ProjectApiConfig.sanitizeSecret(prefs[Keys.TMDB_API_KEY].orEmpty())
         val activeApiKey = ProjectApiConfig.resolveActiveTmdbApiKey(customApiKey)
         val isCustomOverride = customApiKey.isNotBlank() && customApiKey != ProjectApiConfig.defaultTmdbApiKey
+
+        val qualityRange = PlaybackQualityFilter.normalizeRange(
+            minQuality = prefs[Keys.MIN_PLAYBACK_QUALITY] ?: PlaybackQualityFilter.DEFAULT_MIN_QUALITY,
+            maxQuality = prefs[Keys.MAX_PLAYBACK_QUALITY] ?: PlaybackQualityFilter.DEFAULT_MAX_QUALITY
+        )
 
         return UserPreferences(
             directorWeight = (prefs[Keys.DIRECTOR_WEIGHT] ?: 85).coerceIn(20, 100),
@@ -94,7 +104,10 @@ class UserPreferencesRepository(private val context: Context) : CloudStreamPrefe
             tmdbAvatarPath = prefs[Keys.TMDB_AVATAR_PATH]?.takeIf { it.isNotBlank() },
             subtitleTextSize = prefs[Keys.SUBTITLE_TEXT_SIZE] ?: "NORMAL",
             subtitleStyle = prefs[Keys.SUBTITLE_STYLE] ?: "WHITE_OUTLINE",
-            subtitleBgOpacity = prefs[Keys.SUBTITLE_BG_OPACITY] ?: "SOFT"
+            subtitleBgOpacity = prefs[Keys.SUBTITLE_BG_OPACITY] ?: "SOFT",
+            minPlaybackQuality = qualityRange.minQuality,
+            maxPlaybackQuality = qualityRange.maxQuality,
+            preferredAudioLanguage = AudioMetadataResolver.normalizeLanguageCode(prefs[Keys.PREFERRED_AUDIO_LANGUAGE])
         )
     }
 
@@ -160,6 +173,18 @@ class UserPreferencesRepository(private val context: Context) : CloudStreamPrefe
             prefs[Keys.SUBTITLE_TEXT_SIZE] = updated.subtitleTextSize
             prefs[Keys.SUBTITLE_STYLE] = updated.subtitleStyle
             prefs[Keys.SUBTITLE_BG_OPACITY] = updated.subtitleBgOpacity
+            val normalizedQuality = PlaybackQualityFilter.normalizeRange(
+                minQuality = updated.minPlaybackQuality,
+                maxQuality = updated.maxPlaybackQuality
+            )
+            prefs[Keys.MIN_PLAYBACK_QUALITY] = normalizedQuality.minQuality
+            prefs[Keys.MAX_PLAYBACK_QUALITY] = normalizedQuality.maxQuality
+            val normalizedAudioLang = AudioMetadataResolver.normalizeLanguageCode(updated.preferredAudioLanguage)
+            if (normalizedAudioLang.isBlank()) {
+                prefs.remove(Keys.PREFERRED_AUDIO_LANGUAGE)
+            } else {
+                prefs[Keys.PREFERRED_AUDIO_LANGUAGE] = normalizedAudioLang
+            }
         }
     }
 }

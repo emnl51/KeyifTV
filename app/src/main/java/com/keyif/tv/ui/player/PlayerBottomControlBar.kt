@@ -44,6 +44,8 @@ fun PlayerMedia3TrackSummaryLine(
         }
         when {
             selectedAudio != null -> add("Ses: ${selectedAudio.displayName}")
+            trackState.activeAudioError != null -> add("Ses: Hata")
+            trackState.hasAudioTracks && !trackState.hasSupportedAudioTracks -> add("Ses: Desteklenmiyor")
             !trackState.hasAudioTracks -> add("Ses: Varsayılan")
         }
         when {

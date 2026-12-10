@@ -92,7 +92,14 @@ data class PlayerAudioTrack(
     val isSelected: Boolean,
     val roleLabel: String = "",
     val hasLanguageMetadata: Boolean = languageCode.isNotBlank(),
-    val isDefaultFlag: Boolean = false
+    val isDefaultFlag: Boolean = false,
+    val rawLanguage: String = "",
+    val rawLabel: String = "",
+    val trackId: String = "",
+    val mimeType: String = "",
+    val channelCount: Int = Format.NO_VALUE,
+    val bitrate: Int = Format.NO_VALUE,
+    val languageSource: AudioLanguageSource = if (languageCode.isNotBlank()) AudioLanguageSource.STREAM_LANGUAGE else AudioLanguageSource.UNKNOWN
 ) {
     val detailSummary: String
         get() = listOf(roleLabel, channelLayoutLabel, codecLabel)
@@ -149,7 +156,10 @@ data class PlayerTrackState(
     val isAutoAudioSelected: Boolean = true,
     val separateDubLinks: List<SeparateDubLinkInfo> = emptyList(),
     val subtitleLoadingUrl: String? = null,
-    val videoQualityLabel: String = ""
+    val videoQualityLabel: String = "",
+    val activeAudioError: String? = null,
+    val preferredAudioAutoSelected: Boolean = false,
+    val audioDiagnosticsSummary: String = ""
 ) {
     val hasMultipleAudioTracks: Boolean
         get() = audioTracks.size > 1
@@ -159,6 +169,9 @@ data class PlayerTrackState(
 
     val hasAudioTracks: Boolean
         get() = audioTracks.isNotEmpty()
+
+    val hasSupportedAudioTracks: Boolean
+        get() = audioTracks.any { it.isSupported }
 
     val hasSupportedSubtitles: Boolean
         get() = subtitleTracks.any { it.isSupported }
@@ -344,78 +357,23 @@ object Media3TrackInspector {
         "aze" to "Azerbaycanca"
     )
 
-    fun normalizeLanguageCode(raw: String?): String {
-        val cleaned = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        if (cleaned in UNKNOWN_LANG_TOKENS) return ""
-        val primary = cleaned.substringBefore('-').substringBefore('_')
-        return if (primary in UNKNOWN_LANG_TOKENS) "" else cleaned
-    }
+    fun normalizeLanguageCode(raw: String?): String =
+        AudioMetadataResolver.normalizeLanguageCode(raw)
 
-    fun formatLanguageName(languageCode: String, fallbackUnknown: String = "Bilinmeyen Dil"): String {
-        val norm = normalizeLanguageCode(languageCode)
-        if (norm.isEmpty()) return fallbackUnknown
-        val primary = norm.substringBefore('-').substringBefore('_')
-        TURKISH_LANGUAGE_NAMES[norm]?.let { return it }
-        TURKISH_LANGUAGE_NAMES[primary]?.let { baseName ->
-            val region = norm.substringAfter('-', "").uppercase(Locale.ROOT)
-            return if (region.isNotEmpty()) "$baseName ($region)" else baseName
-        }
-        val localeName = Locale.forLanguageTag(norm).getDisplayLanguage(Locale("tr")).trim()
-        return if (localeName.isNotBlank() && !localeName.equals(norm, ignoreCase = true)) {
-            localeName.replaceFirstChar { it.titlecase(Locale("tr")) }
-        } else {
-            norm.uppercase(Locale.ROOT)
-        }
-    }
+    fun formatLanguageName(languageCode: String, fallbackUnknown: String = "Bilinmeyen Dil"): String =
+        AudioMetadataResolver.formatLanguageName(languageCode, fallbackUnknown)
 
-    fun formatChannelLayout(channelCount: Int): String = when {
-        channelCount == 1 -> "Mono"
-        channelCount == 2 -> "Stereo"
-        channelCount == 6 -> "5.1"
-        channelCount == 8 -> "7.1"
-        channelCount > 0 -> "${channelCount}ch"
-        else -> ""
-    }
+    fun formatChannelLayout(channelCount: Int): String =
+        AudioMetadataResolver.formatChannelLayout(channelCount)
 
-    fun formatAudioCodec(format: Format): String {
-        val mime = format.sampleMimeType.orEmpty().lowercase(Locale.ROOT)
-        val codecs = format.codecs.orEmpty().lowercase(Locale.ROOT)
-        return when {
-            mime == MimeTypes.AUDIO_E_AC3_JOC || (codecs.contains("ec-3") && codecs.contains("joc")) -> "E-AC-3 Atmos"
-            mime == MimeTypes.AUDIO_E_AC3 || codecs.startsWith("ec-3") -> "E-AC-3"
-            mime == MimeTypes.AUDIO_AC3 || codecs.startsWith("ac-3") -> "AC-3"
-            mime == MimeTypes.AUDIO_AC4 || codecs.startsWith("ac-4") -> "AC-4"
-            mime == MimeTypes.AUDIO_AAC || codecs.startsWith("mp4a") -> "AAC"
-            mime == MimeTypes.AUDIO_OPUS || codecs.contains("opus") -> "Opus"
-            mime == MimeTypes.AUDIO_VORBIS || codecs.contains("vorbis") -> "Vorbis"
-            mime == MimeTypes.AUDIO_DTS || mime == MimeTypes.AUDIO_DTS_HD || mime == MimeTypes.AUDIO_DTS_X -> "DTS"
-            mime == MimeTypes.AUDIO_TRUEHD -> "TrueHD"
-            mime == MimeTypes.AUDIO_FLAC -> "FLAC"
-            mime == MimeTypes.AUDIO_MPEG -> "MP3"
-            else -> ""
-        }
-    }
+    fun formatAudioCodec(format: Format): String =
+        AudioMetadataResolver.formatAudioCodec(format)
 
-    fun formatRoleFlags(roleFlags: Int): String = when {
-        roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0 -> "Sesli Betimleme"
-        roleFlags and C.ROLE_FLAG_COMMENTARY != 0 -> "Yorum"
-        roleFlags and C.ROLE_FLAG_DUB != 0 -> "Dublaj"
-        roleFlags and C.ROLE_FLAG_ALTERNATE != 0 -> "Alternatif"
-        else -> ""
-    }
+    fun formatRoleFlags(roleFlags: Int): String =
+        AudioMetadataResolver.formatRoleFlags(roleFlags)
 
-    private fun resolveFormatLabel(format: Format): String {
-        val direct = format.label?.trim().orEmpty()
-        if (direct.isNotBlank() && direct.lowercase(Locale.ROOT) !in UNKNOWN_LANG_TOKENS) {
-            return direct
-        }
-        val fromLabels = format.labels
-            .firstOrNull { it.value.isNotBlank() && it.value.trim().lowercase(Locale.ROOT) !in UNKNOWN_LANG_TOKENS }
-            ?.value
-            ?.trim()
-            .orEmpty()
-        return fromLabels
-    }
+    private fun resolveFormatLabel(format: Format): String =
+        AudioMetadataResolver.resolveFormatLabel(format)
 
     fun formatSubtitleDisplayName(rawLabel: String?, rawLanguage: String?): String {
         val normCode = normalizeLanguageCode(rawLanguage)
@@ -455,9 +413,12 @@ object Media3TrackInspector {
         hasVideoOverride: Boolean = false,
         subtitleLoadingUrl: String? = null,
         retryableErrorUrls: Set<String> = emptySet(),
-        separateDubLinks: List<SeparateDubLinkInfo> = emptyList()
+        separateDubLinks: List<SeparateDubLinkInfo> = emptyList(),
+        activeAudioError: String? = null,
+        preferredAudioAutoSelected: Boolean = false
     ): PlayerTrackState {
-        val rawAudioTracks = mutableListOf<PlayerAudioTrack>()
+        val audioDiscovery = AudioTrackDiscovery.discover(tracks)
+        val audioTracks = AudioTrackCatalog.catalog(audioDiscovery.tracks)
         val rawVideoTracks = mutableListOf<PlayerVideoQualityTrack>()
         val subtitleTracks = mutableListOf<PlayerSubtitleTrack>()
         val matchedExternalUrls = mutableSetOf<String>()
@@ -487,40 +448,6 @@ object Media3TrackInspector {
                                 isSelected = isSelected
                             )
                         }
-                    }
-                }
-                C.TRACK_TYPE_AUDIO -> {
-                    for (trackIdx in 0 until group.length) {
-                        val format = group.getTrackFormat(trackIdx)
-                        val langCode = normalizeLanguageCode(format.language)
-                        val rawLabel = resolveFormatLabel(format)
-                        val baseLang = formatLanguageName(langCode, fallbackUnknown = "Bilinmeyen Dil")
-                        val displayName = if (
-                            rawLabel.isNotBlank() &&
-                            !rawLabel.equals(baseLang, ignoreCase = true) &&
-                            !rawLabel.equals(langCode, ignoreCase = true) &&
-                            rawLabel.lowercase(Locale.ROOT) !in UNKNOWN_LANG_TOKENS
-                        ) {
-                            if (baseLang == "Bilinmeyen Dil") rawLabel else "$baseLang · $rawLabel"
-                        } else {
-                            baseLang
-                        }
-                        val stableId = format.id?.takeIf { it.isNotBlank() }?.let { "aud_${groupIdx}_${trackIdx}_$it" }
-                            ?: "aud_${groupIdx}_${trackIdx}"
-                        rawAudioTracks += PlayerAudioTrack(
-                            id = stableId,
-                            groupIndex = groupIdx,
-                            trackIndex = trackIdx,
-                            languageCode = langCode,
-                            displayName = displayName,
-                            channelLayoutLabel = formatChannelLayout(format.channelCount),
-                            codecLabel = formatAudioCodec(format),
-                            isSupported = group.isTrackSupported(trackIdx),
-                            isSelected = group.isTrackSelected(trackIdx),
-                            roleLabel = formatRoleFlags(format.roleFlags),
-                            hasLanguageMetadata = langCode.isNotBlank() || rawLabel.isNotBlank(),
-                            isDefaultFlag = (format.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0
-                        )
                     }
                 }
 
@@ -586,20 +513,6 @@ object Media3TrackInspector {
             }
         }
 
-        // Disambiguate identical audio track names
-        val nameCounts = rawAudioTracks.groupingBy { "${it.displayName}|${it.detailSummary}" }.eachCount()
-        val seenCounts = mutableMapOf<String, Int>()
-        val audioTracks = rawAudioTracks.map { track ->
-            val key = "${track.displayName}|${track.detailSummary}"
-            if ((nameCounts[key] ?: 0) > 1) {
-                val n = (seenCounts[key] ?: 0) + 1
-                seenCounts[key] = n
-                track.copy(displayName = "${track.displayName} #$n")
-            } else {
-                track
-            }
-        }
-
         // Include external CloudStream subtitles that are pending on-demand load, unsupported, or errored
         allExternalSubtitles.forEachIndexed { idx, sub ->
             if (sub.url in matchedExternalUrls) return@forEachIndexed
@@ -659,7 +572,10 @@ object Media3TrackInspector {
             isAutoAudioSelected = !hasAudioOverride,
             separateDubLinks = separateDubLinks,
             subtitleLoadingUrl = subtitleLoadingUrl,
-            videoQualityLabel = videoQualityLabel
+            videoQualityLabel = videoQualityLabel,
+            activeAudioError = activeAudioError,
+            preferredAudioAutoSelected = preferredAudioAutoSelected,
+            audioDiagnosticsSummary = audioDiscovery.diagnosticsReport.toCompactSummary()
         )
     }
 }

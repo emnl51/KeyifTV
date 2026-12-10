@@ -652,4 +652,124 @@ class PlayerControlsAndMenusRobolectricTest {
         composeRule.onNodeWithTag("player_episodes_menu_button").assertIsDisplayed()
         composeRule.onNodeWithTag("player_bottom_control_bar").assertDoesNotExist()
     }
+
+    @Test
+    fun `Audio menu distinguishes empty, single-unsupported, single-supported, missing-language, error-banner, and multi-track states`() {
+        var trackState by mutableStateOf(PlayerTrackState())
+
+        composeRule.setContent {
+            KeyifTvTheme {
+                PlayerTopRightMenuHost(
+                    activeMenu = PlayerTopRightMenu.AUDIO,
+                    sources = emptyList(),
+                    selectedSourceIndex = 0,
+                    onSelectSource = {},
+                    trackState = trackState,
+                    onSelectAudioTrack = {},
+                    onSelectAutoAudioTrack = {},
+                    onOpenSourcesFromAudio = {},
+                    seasons = emptyList(),
+                    drawerSeasonNumber = 1,
+                    onSelectSeason = {},
+                    episodes = emptyList(),
+                    episodesLoading = false,
+                    activeSeason = 0,
+                    activeEpisode = 0,
+                    episodeHistoryMap = emptyMap(),
+                    onSelectEpisode = { _, _ -> },
+                    onPreviousEpisode = {},
+                    onNextEpisode = {},
+                    onDismiss = {}
+                )
+            }
+        }
+
+        // State 1: Empty audio tracks
+        composeRule.onNodeWithTag("player_audio_empty_state").assertIsDisplayed()
+
+        // State 2: Single UNSUPPORTED track must NOT render as a normal playable single-track card
+        composeRule.runOnIdle {
+            trackState = PlayerTrackState(
+                audioTracks = listOf(
+                    PlayerAudioTrack(
+                        id = "bad_single",
+                        groupIndex = 0,
+                        trackIndex = 0,
+                        languageCode = "en",
+                        displayName = "İngilizce",
+                        channelLayoutLabel = "7.1",
+                        codecLabel = "TrueHD",
+                        isSupported = false,
+                        isSelected = false
+                    )
+                )
+            )
+        }
+        composeRule.onNodeWithTag("player_audio_unsupported_state").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_audio_single_track_info").assertDoesNotExist()
+        composeRule.onNodeWithTag("player_audio_unsupported_track_0").assertIsDisplayed()
+
+        // State 3: Single supported track with missing language metadata
+        composeRule.runOnIdle {
+            trackState = PlayerTrackState(
+                audioTracks = listOf(
+                    PlayerAudioTrack(
+                        id = "ok_single_nolang",
+                        groupIndex = 0,
+                        trackIndex = 0,
+                        languageCode = "",
+                        displayName = "Bilinmeyen Dil",
+                        channelLayoutLabel = "Stereo",
+                        codecLabel = "AAC",
+                        isSupported = true,
+                        isSelected = true,
+                        hasLanguageMetadata = false
+                    )
+                )
+            )
+        }
+        composeRule.onNodeWithTag("player_audio_single_track_info").assertIsDisplayed()
+        composeRule.onNodeWithText("Parça dil bilgisi bulunmuyor", substring = true).assertIsDisplayed()
+
+        // State 4 & 5 & 6: Multiple tracks (same language variants + unsupported + error banner + preferred auto badge)
+        composeRule.runOnIdle {
+            trackState = PlayerTrackState(
+                audioTracks = listOf(
+                    PlayerAudioTrack("a0", 0, 0, "tr", "Türkçe", "5.1", "E-AC-3", isSupported = true, isSelected = true),
+                    PlayerAudioTrack("a1", 0, 1, "tr", "Türkçe", "Stereo", "AAC", isSupported = true, isSelected = false),
+                    PlayerAudioTrack("a2", 1, 0, "en", "İngilizce", "7.1", "DTS-HD", isSupported = false, isSelected = false)
+                ),
+                isAutoAudioSelected = true,
+                preferredAudioAutoSelected = true,
+                activeAudioError = "Seçilen ses parçası etkinleştirilemedi."
+            )
+        }
+        composeRule.onNodeWithTag("player_audio_error_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_audio_auto_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_audio_group_header_0").assertIsDisplayed()
+        composeRule.onNodeWithText("Tercih · Çalıyor").assertIsDisplayed()
+        composeRule.onNodeWithText("Desteklenmiyor").assertIsDisplayed()
+    }
+
+    @Test
+    fun `PreferredAudioLanguageSettingsCard displays presets and updates chosen audio language`() {
+        var selectedLang by mutableStateOf("")
+
+        composeRule.setContent {
+            KeyifTvTheme {
+                com.keyif.tv.ui.screens.PreferredAudioLanguageSettingsCard(
+                    preferredAudioLanguage = selectedLang,
+                    onSelectAudioLanguage = { selectedLang = it }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("preferred_audio_language_settings_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("preferred_audio_lang_chip_auto").assertIsDisplayed()
+        composeRule.onNodeWithTag("preferred_audio_lang_chip_tr").assertIsDisplayed().performClick()
+        assertEquals("tr", selectedLang)
+
+        composeRule.onNodeWithTag("preferred_audio_lang_chip_en").assertIsDisplayed().performClick()
+        assertEquals("en", selectedLang)
+    }
 }
