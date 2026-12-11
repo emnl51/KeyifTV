@@ -354,4 +354,133 @@ class TvPlayerAutoSourceControllerTest {
         assertEquals(0, sessionStore.size())
         assertNull(sessionStore.getSession("missing"))
     }
+
+    @Test
+    fun `starts playback immediately at 10 confident matches while slow providers keep scanning silently into pool`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val slowProviderCompleted = AtomicInteger(0)
+
+        fun fastProvider(index: Int): MainAPI = object : MainAPI() {
+            override var name = "FastProvider_$index"
+            override var lang = "tr"
+            override val supportedTypes = setOf(TvType.Movie)
+            override suspend fun search(query: String): List<SearchResponse> = listOf(
+                MovieSearchResponse(
+                    name = "Interstellar",
+                    url = "https://fast$index.example.com/1",
+                    apiName = name,
+                    type = TvType.Movie,
+                    year = 2014
+                )
+            )
+            override suspend fun load(url: String): LoadResponse = MovieLoadResponse(
+                name = "Interstellar",
+                url = url,
+                apiName = name,
+                type = TvType.Movie,
+                dataUrl = "movie_fast_$index"
+            )
+            override suspend fun loadLinks(
+                data: String,
+                isCasting: Boolean,
+                subtitleCallback: (SubtitleFile) -> Unit,
+                callback: (ExtractorLink) -> Unit
+            ): Boolean {
+                // Only FastProvider_10 works immediately; 1..9 fail quickly to test first-10 threshold.
+                if (index == 10) {
+                    callback(directLink("https://cdn.example.com/fast10.m3u8", Qualities.P1080.value, "Fast10"))
+                    return true
+                }
+                return false
+            }
+        }
+
+        val slowProvider11 = object : MainAPI() {
+            override var name = "SlowProvider_11"
+            override var lang = "tr"
+            override val supportedTypes = setOf(TvType.Movie)
+            override suspend fun search(query: String): List<SearchResponse> {
+                delay(5_000L)
+                slowProviderCompleted.incrementAndGet()
+                return listOf(
+                    MovieSearchResponse("Interstellar", "https://slow11.example.com/1", name, TvType.Movie, year = 2014)
+                )
+            }
+            override suspend fun load(url: String): LoadResponse = MovieLoadResponse(
+                name = "Interstellar",
+                url = url,
+                apiName = name,
+                type = TvType.Movie,
+                dataUrl = "movie_slow_11"
+            )
+            override suspend fun loadLinks(
+                data: String,
+                isCasting: Boolean,
+                subtitleCallback: (SubtitleFile) -> Unit,
+                callback: (ExtractorLink) -> Unit
+            ): Boolean {
+                callback(directLink("https://cdn.example.com/slow11.m3u8", Qualities.P1080.value, "Slow11"))
+                return true
+            }
+        }
+
+        val slowProvider12 = object : MainAPI() {
+            override var name = "SlowProvider_12"
+            override var lang = "tr"
+            override val supportedTypes = setOf(TvType.Movie)
+            override suspend fun search(query: String): List<SearchResponse> {
+                delay(8_000L)
+                slowProviderCompleted.incrementAndGet()
+                return listOf(
+                    MovieSearchResponse("Interstellar", "https://slow12.example.com/1", name, TvType.Movie, year = 2014)
+                )
+            }
+        }
+
+        val providers = (1..10).map { fastProvider(it) } + listOf(slowProvider11, slowProvider12)
+        val sessionStore = PlaybackSessionStore()
+        val controller = TvPlayerAutoSourceController(
+            mediaId = 157336,
+            mediaType = MediaType.MOVIE,
+            searchCoordinator = CloudStreamSearchCoordinator(providersSupplier = { providers }),
+            linkResolver = CloudStreamLinkResolver(apiLookup = { id -> providers.firstOrNull { it.name == id } }),
+            playbackSessionStore = sessionStore,
+            compatibleProvidersSupplier = { providers },
+            qualityRangeSupplier = { PlaybackQualityRange(720, 1080) },
+            searchContextBuilder = { _, _ -> testContext() },
+            ioDispatcher = dispatcher
+        )
+
+        controller.startIfNeeded(scope = this, season = 0, episode = 0, retryNonce = 0)
+        // Advance only 100ms — long before the 5000ms and 8000ms slow providers complete
+        testScheduler.advanceTimeBy(100L)
+        testScheduler.runCurrent()
+
+        assertEquals(0, slowProviderCompleted.get())
+        val earlyReady = controller.phase.value as AutoSourceScanPhase.Ready
+        assertEquals("https://cdn.example.com/fast10.m3u8", earlyReady.activeLink.url)
+        assertTrue(earlyReady.isBackgroundScanActive)
+        assertEquals(10, earlyReady.session.providerCandidates.size)
+
+        // Now let the background slow providers finish
+        advanceUntilIdle()
+        assertEquals(2, slowProviderCompleted.get())
+
+        val updatedReady = controller.phase.value as AutoSourceScanPhase.Ready
+        // Active stream stays untouched while background candidates silently populate Kaynaklar pool
+        assertEquals("https://cdn.example.com/fast10.m3u8", updatedReady.activeLink.url)
+        assertNull(updatedReady.fallbackNotice)
+        assertFalse(updatedReady.isBackgroundScanActive)
+        assertEquals(12, updatedReady.session.providerCandidates.size)
+        assertTrue(updatedReady.session.providerCandidates.any { it.providerName == "SlowProvider_11" })
+        assertTrue(updatedReady.session.providerCandidates.any { it.providerName == "SlowProvider_12" })
+
+        // Playback failure on fast10 smoothly falls back to background-discovered SlowProvider_11
+        assertTrue(controller.handlePlaybackFailure(scope = this, errorMessage = "502 Bad Gateway"))
+        advanceUntilIdle()
+        val fallbackReady = controller.phase.value as AutoSourceScanPhase.Ready
+        assertEquals("https://cdn.example.com/slow11.m3u8", fallbackReady.activeLink.url)
+
+        controller.cleanupSession()
+    }
 }

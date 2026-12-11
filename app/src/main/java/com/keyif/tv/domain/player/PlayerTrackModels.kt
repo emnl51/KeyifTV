@@ -159,7 +159,12 @@ data class PlayerTrackState(
     val videoQualityLabel: String = "",
     val activeAudioError: String? = null,
     val preferredAudioAutoSelected: Boolean = false,
-    val audioDiagnosticsSummary: String = ""
+    val audioDiagnosticsSummary: String = "",
+    val playbackSpeed: Float = 1.0f,
+    val resizeMode: PlayerResizeMode = PlayerResizeMode.FIT,
+    val bufferedPositionMs: Long = 0L,
+    val isSeekable: Boolean = true,
+    val canPreviewSeekFrames: Boolean = false
 ) {
     val hasMultipleAudioTracks: Boolean
         get() = audioTracks.size > 1
@@ -185,14 +190,17 @@ data class PlayerTrackState(
 
 object PlayerAutoHidePolicy {
     const val AUTO_HIDE_DELAY_MS = 4_000L
+    const val LOCK_BADGE_HIDE_DELAY_MS = 2_500L
     const val SUBTITLE_SYNC_STEP_MS = 250L
 
     fun shouldScheduleAutoHide(
         controlsVisible: Boolean,
         activeMenuOpen: Boolean,
         hasError: Boolean,
-        isPlaying: Boolean
-    ): Boolean = controlsVisible && !activeMenuOpen && !hasError && isPlaying
+        isPlaying: Boolean,
+        isSeeking: Boolean = false,
+        isLocked: Boolean = false
+    ): Boolean = controlsVisible && !activeMenuOpen && !hasError && isPlaying && !isSeeking && !isLocked
 
     fun formatOffsetMs(offsetMs: Long): String = when {
         offsetMs > 0L -> "+$offsetMs ms"

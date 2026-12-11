@@ -100,7 +100,7 @@ fun LazyListScope.pluginManagementSettingsItems(
             }
 
             Text(
-                text = "Varsayılan BigBull App deposu ilk açılışta arka planda eşitlenir ve uyumlu eklentiler otomatik etkinleştirilir. Aşağıya HTTPS repo.json adresi veya CloudStream kısa kodu (ör. bigbull ya da cutt.ly kodu) girerek yeni depo ekleyebilirsiniz; manuel eklenen depolar açık güvenlik onayı verilmeden indirilmez veya çalıştırılmaz.",
+                text = "Varsayılan BigBull App deposu ilk açılışta onaylı olarak arka planda eşitlenir ve eklenti listesi hazırlanır; istediğiniz eklentileri listeden tek tıkla kurup etkinleştirebilirsiniz. Aşağıya HTTPS repo.json adresi veya CloudStream kısa kodu (ör. bigbull ya da cutt.ly kodu) girerek yeni depo ekleyebilirsiniz; manuel eklenen depolar açık güvenlik onayı verilmeden indirilmez veya çalıştırılmaz.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = KeyifTvColors.TextSecondary
             )

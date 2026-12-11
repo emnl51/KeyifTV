@@ -46,7 +46,8 @@ sealed interface AutoSourceScanPhase {
         val activeLink: ResolvedCloudStreamLink,
         val activeLinkIndex: Int,
         val usedRange: PlaybackQualityRange,
-        val fallbackNotice: String? = null
+        val fallbackNotice: String? = null,
+        val isBackgroundScanActive: Boolean = false
     ) : AutoSourceScanPhase
 
     data class Failed(
@@ -70,6 +71,11 @@ data class AutoScanRequestKey(
  * Coordinates automatic CloudStream provider discovery, confident candidate ranking,
  * sequential load/loadLinks verification, quality-range filtering, and Media3 error fallback
  * directly inside TvPlayerScreen without persisting transient stream URLs.
+ *
+ * Once [AUTO_SCAN_EARLY_START_THRESHOLD] confident matches are discovered (or when provider
+ * search completes if fewer total matches exist), playback resolution starts immediately while
+ * remaining provider searches continue silently in the background to populate Kaynaklar and
+ * the automatic fallback pool.
  */
 class TvPlayerAutoSourceController(
     private val mediaId: Int,
@@ -115,8 +121,14 @@ class TvPlayerAutoSourceController(
     val phase: StateFlow<AutoSourceScanPhase> = _phase.asStateFlow()
 
     private var activeJob: Job? = null
+    private var backgroundSearchJob: Job? = null
     private var lastStartedKey: AutoScanRequestKey? = null
     private var activeSessionId: String? = null
+
+    private val candidateLock = Any()
+    private val scanProgressVersion = MutableStateFlow(0L)
+    private var searchCompleted: Boolean = false
+    private var totalCompatibleProviders: Int = 0
 
     private var currentSeason: Int = 0
     private var currentEpisode: Int = 0
@@ -124,9 +136,11 @@ class TvPlayerAutoSourceController(
         PlaybackQualityFilter.DEFAULT_MIN_QUALITY,
         PlaybackQualityFilter.DEFAULT_MAX_QUALITY
     )
+    private val collectedCandidates = mutableListOf<ProviderSearchResult>()
     private var allFoundCandidates: List<ProviderSearchResult> = emptyList()
     private var rankedAutoCandidates: List<ProviderSearchResult> = emptyList()
-    private var currentCandidateIndex: Int = -1
+    private val attemptedCandidateKeys = LinkedHashSet<String>()
+    private var currentActiveCandidate: ProviderSearchResult? = null
     private var currentCandidateFilteredLinks: List<ResolvedCloudStreamLink> = emptyList()
     private var currentCandidateLinkIndex: Int = -1
     private var sawAnyLinksBeforeQualityFilter: Boolean = false
@@ -169,7 +183,7 @@ class TvPlayerAutoSourceController(
         season: Int,
         episode: Int
     ) {
-        activeJob?.cancel()
+        cancelAllJobs()
         resetSessionTracking(season = season, episode = episode)
 
         activeJob = scope.launch {
@@ -189,6 +203,10 @@ class TvPlayerAutoSourceController(
 
                 val compatibleProviders = compatibleProvidersSupplier()
                 if (compatibleProviders.isEmpty()) {
+                    synchronized(candidateLock) {
+                        searchCompleted = true
+                        scanProgressVersion.value += 1
+                    }
                     _phase.value = AutoSourceScanPhase.Failed(
                         message = "Etkin ve uyumlu CloudStream sağlayıcısı bulunamadı."
                     )
@@ -199,6 +217,7 @@ class TvPlayerAutoSourceController(
                 currentRange = qualityRange
                 val context = searchContextBuilder(season, episode)
                 val totalProviders = compatibleProviders.size
+                totalCompatibleProviders = totalProviders
 
                 _phase.value = AutoSourceScanPhase.Scanning(
                     totalProviders = totalProviders,
@@ -206,68 +225,100 @@ class TvPlayerAutoSourceController(
                     resolvingLinks = false
                 )
 
-                val collectedCandidates = mutableListOf<ProviderSearchResult>()
                 val searchId = UUID.randomUUID().toString()
-
-                searchCoordinator.searchProgressively(searchId, context).collect { event ->
-                    when (event) {
-                        is ProviderSearchEvent.ResultFound -> {
-                            collectedCandidates.add(event.result)
-                            val confidentCount = PlaybackQualityFilter.rankAutoPlayCandidates(collectedCandidates).size
-                            _phase.value = AutoSourceScanPhase.Scanning(
-                                totalProviders = totalProviders,
-                                matchedCount = confidentCount,
-                                resolvingLinks = false
-                            )
+                backgroundSearchJob = scope.launch {
+                    try {
+                        searchCoordinator.searchProgressively(searchId, context).collect { event ->
+                            when (event) {
+                                is ProviderSearchEvent.ResultFound -> {
+                                    onBackgroundCandidatesDiscovered(
+                                        newResults = listOf(event.result),
+                                        totalProviders = totalProviders
+                                    )
+                                }
+                                is ProviderSearchEvent.MultipleResults -> {
+                                    onBackgroundCandidatesDiscovered(
+                                        newResults = event.results,
+                                        totalProviders = totalProviders
+                                    )
+                                }
+                                is ProviderSearchEvent.Error -> {
+                                    Log.w(tag, "Provider search error (${event.providerName}): ${event.errorMessage}")
+                                }
+                                else -> Unit
+                            }
                         }
-                        is ProviderSearchEvent.MultipleResults -> {
-                            collectedCandidates.addAll(event.results)
-                            val confidentCount = PlaybackQualityFilter.rankAutoPlayCandidates(collectedCandidates).size
-                            _phase.value = AutoSourceScanPhase.Scanning(
-                                totalProviders = totalProviders,
-                                matchedCount = confidentCount,
-                                resolvingLinks = false
-                            )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Log.w(tag, "Background provider scan error: ${t.message}")
+                    } finally {
+                        synchronized(candidateLock) {
+                            searchCompleted = true
+                            scanProgressVersion.value += 1
+                            val currentPhase = _phase.value
+                            if (currentPhase is AutoSourceScanPhase.Ready) {
+                                val updatedSession = activeSessionId?.let { id ->
+                                    playbackSessionStore.updateSessionCandidates(id, allFoundCandidates)
+                                } ?: currentPhase.session.copy(providerCandidates = allFoundCandidates)
+                                _phase.value = currentPhase.copy(
+                                    session = updatedSession,
+                                    fallbackNotice = null,
+                                    isBackgroundScanActive = false
+                                )
+                            }
                         }
-                        is ProviderSearchEvent.Error -> {
-                            Log.w(tag, "Provider search error (${event.providerName}): ${event.errorMessage}")
-                        }
-                        else -> Unit
                     }
                 }
 
-                allFoundCandidates = collectedCandidates.distinctBy { it.stableKey }
-                val rankedCandidates = PlaybackQualityFilter.rankAutoPlayCandidates(allFoundCandidates)
-                rankedAutoCandidates = rankedCandidates
-
-                if (rankedCandidates.isEmpty()) {
-                    val ambiguousCount = allFoundCandidates.size
-                    val msg = if (ambiguousCount > 0) {
-                        "Otomatik oynatma için yeterince güvenilir eşleşme bulunamadı ($ambiguousCount belirsiz sonuç manuel seçimde görüntülenebilir)."
-                    } else {
-                        "Bu içerik için uygun CloudStream kaynağı bulunamadı."
+                // Wait until we hit the early-start threshold of confident matches OR search finishes.
+                while (true) {
+                    val (confidentCount, done, version) = synchronized(candidateLock) {
+                        Triple(rankedAutoCandidates.size, searchCompleted, scanProgressVersion.value)
                     }
-                    _phase.value = AutoSourceScanPhase.Failed(
-                        message = msg,
-                        usedRange = qualityRange
-                    )
-                    return@launch
+                    if (confidentCount >= AUTO_SCAN_EARLY_START_THRESHOLD || done) {
+                        break
+                    }
+                    awaitNextScanProgress(version)
                 }
 
-                // Resolve candidates sequentially to find the first working quality-matching link.
-                val found = resolveNextWorkingCandidate(
-                    startCandidateIndex = 0,
-                    totalProviders = totalProviders,
-                    matchedCount = rankedCandidates.size,
-                    qualityRange = qualityRange,
-                    fallbackNotice = null
-                )
-
-                if (!found) {
-                    emitExhaustedFailure(
+                // Resolve candidates sequentially; if early candidates fail while background search
+                // is still running, wait for newly discovered confident candidates before failing.
+                while (true) {
+                    val attemptVersion = synchronized(candidateLock) { scanProgressVersion.value }
+                    val found = resolveNextWorkingCandidate(
+                        totalProviders = totalProviders,
                         qualityRange = qualityRange,
-                        lastPlaybackError = null
+                        fallbackNotice = null
                     )
+                    if (found) {
+                        break
+                    }
+
+                    val done = synchronized(candidateLock) { searchCompleted }
+                    if (done) {
+                        val (anyConfident, totalFoundCount) = synchronized(candidateLock) {
+                            rankedAutoCandidates.isNotEmpty() to allFoundCandidates.size
+                        }
+                        if (!anyConfident) {
+                            val msg = if (totalFoundCount > 0) {
+                                "Otomatik oynatma için yeterince güvenilir eşleşme bulunamadı ($totalFoundCount belirsiz sonuç manuel seçimde görüntülenebilir)."
+                            } else {
+                                "Bu içerik için uygun CloudStream kaynağı bulunamadı."
+                            }
+                            _phase.value = AutoSourceScanPhase.Failed(
+                                message = msg,
+                                usedRange = qualityRange
+                            )
+                        } else {
+                            emitExhaustedFailure(
+                                qualityRange = qualityRange,
+                                lastPlaybackError = null
+                            )
+                        }
+                        break
+                    }
+                    awaitNextScanProgress(attemptVersion)
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -278,6 +329,46 @@ class TvPlayerAutoSourceController(
                     usedRange = currentRange
                 )
             }
+        }
+    }
+
+    private fun onBackgroundCandidatesDiscovered(
+        newResults: List<ProviderSearchResult>,
+        totalProviders: Int
+    ) {
+        if (newResults.isEmpty()) return
+        synchronized(candidateLock) {
+            collectedCandidates.addAll(newResults)
+            allFoundCandidates = collectedCandidates.distinctBy { it.stableKey }
+            rankedAutoCandidates = PlaybackQualityFilter.rankAutoPlayCandidates(allFoundCandidates)
+            val confidentCount = rankedAutoCandidates.size
+            scanProgressVersion.value += 1
+
+            when (val currentPhase = _phase.value) {
+                is AutoSourceScanPhase.Scanning -> {
+                    _phase.value = currentPhase.copy(
+                        totalProviders = totalProviders,
+                        matchedCount = confidentCount
+                    )
+                }
+                is AutoSourceScanPhase.Ready -> {
+                    val updatedSession = activeSessionId?.let { id ->
+                        playbackSessionStore.updateSessionCandidates(id, allFoundCandidates)
+                    } ?: currentPhase.session.copy(providerCandidates = allFoundCandidates)
+                    _phase.value = currentPhase.copy(
+                        session = updatedSession,
+                        fallbackNotice = null,
+                        isBackgroundScanActive = !searchCompleted
+                    )
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    private suspend fun awaitNextScanProgress(knownVersion: Long) {
+        scanProgressVersion.first { version ->
+            version > knownVersion || synchronized(candidateLock) { searchCompleted }
         }
     }
 
@@ -311,43 +402,57 @@ class TvPlayerAutoSourceController(
                     currentCandidateLinkIndex = nextIdx
                     triedLinkKeys.add(linkKey(nextLink))
 
-                    val sessionId = activeSessionId
-                    val updatedSession = if (!sessionId.isNullOrBlank()) {
-                        playbackSessionStore.updateActiveLinkIndex(sessionId, nextIdx)
-                    } else {
-                        null
+                    synchronized(candidateLock) {
+                        val sessionId = activeSessionId
+                        val updatedSession = if (!sessionId.isNullOrBlank()) {
+                            playbackSessionStore.updateSessionCandidates(sessionId, allFoundCandidates)
+                            playbackSessionStore.updateActiveLinkIndex(sessionId, nextIdx)
+                        } else {
+                            null
+                        }
+                        val currentCandidate = currentActiveCandidate
+                        val session = updatedSession ?: createOrReplaceSessionLocked(
+                            providerName = currentCandidate?.providerName ?: nextLink.providerName,
+                            loadedTitle = nextLink.label.ifBlank { currentCandidate?.title.orEmpty() },
+                            links = currentCandidateFilteredLinks,
+                            selectedIndex = nextIdx
+                        )
+                        _phase.value = AutoSourceScanPhase.Ready(
+                            session = session,
+                            activeLink = nextLink,
+                            activeLinkIndex = nextIdx,
+                            usedRange = currentRange,
+                            fallbackNotice = "${nextLink.providerName} · sıradaki ${nextLink.qualityLabel} bağlantı deneniyor",
+                            isBackgroundScanActive = !searchCompleted
+                        )
                     }
-                    val currentCandidate = rankedAutoCandidates.getOrNull(currentCandidateIndex)
-                    val session = updatedSession ?: createOrReplaceSession(
-                        providerName = currentCandidate?.providerName ?: nextLink.providerName,
-                        loadedTitle = nextLink.label.ifBlank { currentCandidate?.title.orEmpty() },
-                        links = currentCandidateFilteredLinks,
-                        selectedIndex = nextIdx
-                    )
-                    _phase.value = AutoSourceScanPhase.Ready(
-                        session = session,
-                        activeLink = nextLink,
-                        activeLinkIndex = nextIdx,
-                        usedRange = currentRange,
-                        fallbackNotice = "${nextLink.providerName} · sıradaki ${nextLink.qualityLabel} bağlantı deneniyor"
-                    )
                     return@launch
                 }
 
-                // 2. Move sequentially to the next ranked non-ambiguous provider candidate.
-                val totalCount = rankedAutoCandidates.size
-                val foundNextProvider = resolveNextWorkingCandidate(
-                    startCandidateIndex = currentCandidateIndex + 1,
-                    totalProviders = totalCount,
-                    matchedCount = totalCount,
-                    qualityRange = currentRange,
-                    fallbackNotice = "Önceki kaynak başarısız oldu, sıradaki sağlayıcıya geçildi"
-                )
-                if (!foundNextProvider) {
-                    emitExhaustedFailure(
+                // 2. Move sequentially to the next ranked non-ambiguous provider candidate,
+                // waiting if background provider scan is still discovering additional candidates.
+                while (true) {
+                    val attemptVersion = synchronized(candidateLock) { scanProgressVersion.value }
+                    val providerCount = synchronized(candidateLock) {
+                        totalCompatibleProviders.coerceAtLeast(rankedAutoCandidates.size)
+                    }
+                    val foundNextProvider = resolveNextWorkingCandidate(
+                        totalProviders = providerCount,
                         qualityRange = currentRange,
-                        lastPlaybackError = errorMessage
+                        fallbackNotice = "Önceki kaynak başarısız oldu, sıradaki sağlayıcıya geçildi"
                     )
+                    if (foundNextProvider) {
+                        break
+                    }
+                    val done = synchronized(candidateLock) { searchCompleted }
+                    if (done) {
+                        emitExhaustedFailure(
+                            qualityRange = currentRange,
+                            lastPlaybackError = errorMessage
+                        )
+                        break
+                    }
+                    awaitNextScanProgress(attemptVersion)
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -363,32 +468,46 @@ class TvPlayerAutoSourceController(
     }
 
     fun cancel() {
-        activeJob?.cancel()
-        activeJob = null
+        cancelAllJobs()
     }
 
     fun disableForManualOverride() {
-        cancel()
+        cancelAllJobs()
         _phase.value = AutoSourceScanPhase.Idle
     }
 
     fun cleanupSession() {
-        cancel()
+        cancelAllJobs()
         activeSessionId?.let { id ->
             playbackSessionStore.removeSession(id)
         }
         activeSessionId = null
     }
 
+    private fun cancelAllJobs() {
+        activeJob?.cancel()
+        activeJob = null
+        backgroundSearchJob?.cancel()
+        backgroundSearchJob = null
+    }
+
     private suspend fun resolveNextWorkingCandidate(
-        startCandidateIndex: Int,
         totalProviders: Int,
-        matchedCount: Int,
         qualityRange: PlaybackQualityRange,
         fallbackNotice: String?
     ): Boolean {
-        for (idx in startCandidateIndex until rankedAutoCandidates.size) {
-            val candidate = rankedAutoCandidates[idx]
+        while (true) {
+            val (candidate, matchedCount) = synchronized(candidateLock) {
+                val next = rankedAutoCandidates.firstOrNull { it.stableKey !in attemptedCandidateKeys }
+                if (next != null) {
+                    attemptedCandidateKeys.add(next.stableKey)
+                }
+                next to rankedAutoCandidates.size
+            }
+            if (candidate == null) {
+                return false
+            }
+
             _phase.value = AutoSourceScanPhase.Scanning(
                 totalProviders = totalProviders,
                 matchedCount = matchedCount,
@@ -433,35 +552,38 @@ class TvPlayerAutoSourceController(
             }
 
             val chosenLink = matchingLinks.first()
-            currentCandidateIndex = idx
+            currentActiveCandidate = candidate
             currentCandidateFilteredLinks = matchingLinks
             currentCandidateLinkIndex = 0
             triedLinkKeys.add(linkKey(chosenLink))
 
-            val session = createOrReplaceSession(
-                providerName = resolved.providerName,
-                loadedTitle = resolved.loadedTitle,
-                links = matchingLinks,
-                selectedIndex = 0
-            )
-            _phase.value = AutoSourceScanPhase.Ready(
-                session = session,
-                activeLink = chosenLink,
-                activeLinkIndex = 0,
-                usedRange = qualityRange,
-                fallbackNotice = fallbackNotice
-            )
+            synchronized(candidateLock) {
+                val session = createOrReplaceSessionLocked(
+                    providerName = resolved.providerName,
+                    loadedTitle = resolved.loadedTitle,
+                    links = matchingLinks,
+                    selectedIndex = 0
+                )
+                _phase.value = AutoSourceScanPhase.Ready(
+                    session = session,
+                    activeLink = chosenLink,
+                    activeLinkIndex = 0,
+                    usedRange = qualityRange,
+                    fallbackNotice = fallbackNotice,
+                    isBackgroundScanActive = !searchCompleted
+                )
+            }
             return true
         }
-        return false
     }
 
-    private fun createOrReplaceSession(
+    private fun createOrReplaceSessionLocked(
         providerName: String,
         loadedTitle: String,
         links: List<ResolvedCloudStreamLink>,
         selectedIndex: Int
     ): ResolvedPlaybackSession {
+        val candidatesSnapshot = allFoundCandidates.toList()
         val existingId = activeSessionId
         if (!existingId.isNullOrBlank()) {
             val updated = playbackSessionStore.updateSessionLinks(
@@ -469,7 +591,8 @@ class TvPlayerAutoSourceController(
                 providerName = providerName,
                 loadedTitle = loadedTitle,
                 links = links,
-                selectedIndex = selectedIndex
+                selectedIndex = selectedIndex,
+                providerCandidates = candidatesSnapshot
             )
             if (updated != null) return updated
         }
@@ -482,7 +605,7 @@ class TvPlayerAutoSourceController(
             loadedTitle = loadedTitle,
             links = links,
             selectedIndex = selectedIndex,
-            providerCandidates = allFoundCandidates
+            providerCandidates = candidatesSnapshot
         )
         activeSessionId = created.sessionId
         return created
@@ -511,9 +634,16 @@ class TvPlayerAutoSourceController(
     private fun resetSessionTracking(season: Int, episode: Int) {
         currentSeason = season
         currentEpisode = episode
-        allFoundCandidates = emptyList()
-        rankedAutoCandidates = emptyList()
-        currentCandidateIndex = -1
+        synchronized(candidateLock) {
+            searchCompleted = false
+            totalCompatibleProviders = 0
+            scanProgressVersion.value = 0L
+            collectedCandidates.clear()
+            allFoundCandidates = emptyList()
+            rankedAutoCandidates = emptyList()
+            attemptedCandidateKeys.clear()
+        }
+        currentActiveCandidate = null
         currentCandidateFilteredLinks = emptyList()
         currentCandidateLinkIndex = -1
         sawAnyLinksBeforeQualityFilter = false
@@ -526,5 +656,6 @@ class TvPlayerAutoSourceController(
 
     companion object {
         const val MAX_AUTO_FALLBACK_ATTEMPTS = 12
+        const val AUTO_SCAN_EARLY_START_THRESHOLD = 10
     }
 }

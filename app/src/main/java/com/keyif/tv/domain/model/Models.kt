@@ -131,7 +131,13 @@ data class UserPreferences(
     val subtitleBgOpacity: String = "SOFT",
     val minPlaybackQuality: Int = 360,
     val maxPlaybackQuality: Int = 2160,
-    val preferredAudioLanguage: String = ""
+    val preferredAudioLanguage: String = "",
+    val playerMode: String = "INTERNAL",
+    val preferredExternalPlayerPackage: String = "",
+    val preferredSubtitleLanguage: String = "",
+    val defaultPlaybackSpeed: Float = 1.0f,
+    val defaultResizeMode: String = "FIT",
+    val defaultSubtitleOffsetMs: Long = 0L
 )
 
 data class AffinityPersonScore(

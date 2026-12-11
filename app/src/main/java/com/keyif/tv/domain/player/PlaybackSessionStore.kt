@@ -87,7 +87,8 @@ class PlaybackSessionStore(
         providerName: String,
         loadedTitle: String,
         links: List<ResolvedCloudStreamLink>,
-        selectedIndex: Int = 0
+        selectedIndex: Int = 0,
+        providerCandidates: List<ProviderSearchResult>? = null
     ): ResolvedPlaybackSession? {
         val existing = sessions[sessionId] ?: return null
         if (links.isEmpty()) return existing
@@ -96,8 +97,22 @@ class PlaybackSessionStore(
             providerName = providerName,
             loadedTitle = loadedTitle,
             links = links.toList(),
-            activeLinkIndex = safeIdx
+            activeLinkIndex = safeIdx,
+            providerCandidates = providerCandidates?.distinctBy { it.stableKey } ?: existing.providerCandidates
         )
+        sessions[sessionId] = updated
+        return updated
+    }
+
+    @Synchronized
+    fun updateSessionCandidates(
+        sessionId: String,
+        providerCandidates: List<ProviderSearchResult>
+    ): ResolvedPlaybackSession? {
+        val existing = sessions[sessionId] ?: return null
+        val merged = providerCandidates.distinctBy { it.stableKey }
+        if (existing.providerCandidates == merged) return existing
+        val updated = existing.copy(providerCandidates = merged)
         sessions[sessionId] = updated
         return updated
     }

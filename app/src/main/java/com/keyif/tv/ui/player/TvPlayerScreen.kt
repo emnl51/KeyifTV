@@ -6,6 +6,9 @@
 package com.keyif.tv.ui.player
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.media.AudioManager
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
@@ -32,19 +35,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -65,7 +60,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -77,14 +71,12 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.SingletonImageLoader
@@ -92,18 +84,29 @@ import com.keyif.tv.cloudstream.CloudStreamLinkResolver
 import com.keyif.tv.cloudstream.CloudStreamPluginManager
 import com.keyif.tv.cloudstream.CloudStreamSearchCoordinator
 import com.keyif.tv.cloudstream.ProviderSearchResult
+import com.keyif.tv.cloudstream.ResolvedCloudStreamLink
 import com.keyif.tv.data.repository.KeyifTvEngineSnapshot
 import com.keyif.tv.data.repository.KeyifTvRepository
 import com.keyif.tv.domain.model.MediaFullDetail
 import com.keyif.tv.domain.model.MediaType
 import com.keyif.tv.domain.model.TvEpisodeItem
 import com.keyif.tv.domain.model.TvSeasonSummary
-import com.keyif.tv.domain.model.UserPreferences
 import com.keyif.tv.domain.model.formatWatchMinuteLabel
 import com.keyif.tv.domain.player.EmbedPlayerCatalog
+import com.keyif.tv.domain.player.ExternalCompatibilityResult
+import com.keyif.tv.domain.player.ExternalLaunchPreparation
+import com.keyif.tv.domain.player.ExternalPlaybackCompatibility
+import com.keyif.tv.domain.player.ExternalPlayerDescriptor
+import com.keyif.tv.domain.player.ExternalPlayerManager
+import com.keyif.tv.domain.player.ExternalPlayerResultParser
 import com.keyif.tv.domain.player.PlaybackQualityFilter
+import com.keyif.tv.domain.player.PlaybackRouteDecision
 import com.keyif.tv.domain.player.PlaybackSessionStore
+import com.keyif.tv.domain.player.PlaybackSpeedPreset
 import com.keyif.tv.domain.player.PlayerAutoHidePolicy
+import com.keyif.tv.domain.player.PlayerManager
+import com.keyif.tv.domain.player.PlayerMode
+import com.keyif.tv.domain.player.PlayerResizeMode
 import com.keyif.tv.domain.player.PlayerTrackState
 import com.keyif.tv.domain.player.ResolvedPlaybackSession
 import com.keyif.tv.domain.player.SeparateDubLinkInfo
@@ -121,6 +124,7 @@ import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -136,6 +140,22 @@ private data class PlaybackSourceBackup(
     val selectedSourceIndex: Int,
     val forceWebViewFallback: Boolean,
     val resumePositionMs: Long
+)
+
+private enum class ActivePlaybackRoute {
+    UNDECIDED,
+    INTERNAL,
+    CHOOSER,
+    EXTERNAL_LAUNCHING,
+    EXTERNAL_RETURNED,
+    EXTERNAL_BLOCKED
+}
+
+private data class ExternalStatusUi(
+    val title: String,
+    val message: String,
+    val isBlockedError: Boolean,
+    val canChooseAnotherPlayer: Boolean
 )
 
 private val ALLOWED_TOP_LEVEL_HOSTS = setOf(
@@ -235,6 +255,8 @@ fun TvPlayerScreen(
     var forceWebViewFallback by remember(initialSessionId) { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var controlsShownByPointer by remember { mutableStateOf(false) }
+    var isControlsLocked by remember { mutableStateOf(false) }
+    var lockBadgeVisible by remember { mutableStateOf(false) }
     var isPageLoading by remember { mutableStateOf(true) }
     var isMedia3Buffering by remember { mutableStateOf(false) }
     var playerErrorMessage by remember { mutableStateOf<String?>(null) }
@@ -243,7 +265,12 @@ fun TvPlayerScreen(
     var elapsedWatchSec by remember(activeSeason, activeEpisode, isTrailerMode) { mutableLongStateOf(0L) }
     var media3PositionMs by remember(activeSeason, activeEpisode, isTrailerMode) { mutableLongStateOf(0L) }
     var media3DurationMs by remember(activeSeason, activeEpisode, isTrailerMode) { mutableLongStateOf(0L) }
+    var media3BufferedMs by remember(activeSeason, activeEpisode, isTrailerMode) { mutableLongStateOf(0L) }
     var lastMedia3SaveAtMs by remember(activeSeason, activeEpisode, isTrailerMode) { mutableLongStateOf(0L) }
+    var isSeeking by remember(activeSeason, activeEpisode, isTrailerMode) { mutableStateOf(false) }
+    var seekPreviewPositionMs by remember(activeSeason, activeEpisode, isTrailerMode) { mutableLongStateOf(0L) }
+    var seekDeltaAccumulatedMs by remember(activeSeason, activeEpisode, isTrailerMode) { mutableLongStateOf(0L) }
+    var seekPreviewTriggerNonce by remember(activeSeason, activeEpisode, isTrailerMode) { mutableIntStateOf(0) }
     var switchResumePositionMs by remember(activeSeason, activeEpisode, isTrailerMode) {
         mutableStateOf<Long?>(null)
     }
@@ -254,19 +281,43 @@ fun TvPlayerScreen(
     var trackState by remember(activeSeason, activeEpisode, isTrailerMode) {
         mutableStateOf(PlayerTrackState())
     }
-    var preferredSubtitleDisabled by remember { mutableStateOf(false) }
-    var preferredSubtitleLanguage by remember { mutableStateOf<String?>(null) }
+
+    val userPrefs by repository.preferencesFlow.collectAsStateWithLifecycle(initialValue = snapshot.preferences)
+    val initialSubPrefRaw = userPrefs.preferredSubtitleLanguage.trim()
+    var hasSessionSubtitleOverride by remember(activeSeason, activeEpisode, isTrailerMode) { mutableStateOf(false) }
+    var preferredSubtitleDisabled by remember(activeSeason, activeEpisode, isTrailerMode) {
+        mutableStateOf(initialSubPrefRaw.equals("off", ignoreCase = true))
+    }
+    var preferredSubtitleLanguage by remember(activeSeason, activeEpisode, isTrailerMode) {
+        mutableStateOf(
+            if (initialSubPrefRaw.equals("off", ignoreCase = true) || initialSubPrefRaw.isBlank()) {
+                null
+            } else {
+                initialSubPrefRaw
+            }
+        )
+    }
+    LaunchedEffect(userPrefs.preferredSubtitleLanguage, hasSessionSubtitleOverride) {
+        if (!hasSessionSubtitleOverride) {
+            val clean = userPrefs.preferredSubtitleLanguage.trim()
+            preferredSubtitleDisabled = clean.equals("off", ignoreCase = true)
+            preferredSubtitleLanguage = if (clean.equals("off", ignoreCase = true) || clean.isBlank()) null else clean
+        }
+    }
+
     var subtitleSearchState by remember(activeSeason, activeEpisode, isTrailerMode) {
         mutableStateOf<SubtitleSearchUiState>(SubtitleSearchUiState.Idle)
     }
     var isDocumentPickerOpen by remember { mutableStateOf(false) }
-    var transientOsdText by remember { mutableStateOf<String?>(null) }
+    var osdEvent by remember { mutableStateOf<PlayerOsdEvent?>(null) }
+    val emitOsd: (PlayerOsdIconType, String, String) -> Unit = { iconType, title, detail ->
+        osdEvent = PlayerOsdEvent(iconType = iconType, title = title, detail = detail)
+    }
     var resolvingCandidateKey by remember { mutableStateOf<String?>(null) }
     var candidateResolutionError by remember { mutableStateOf<String?>(null) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var webViewGeneration by remember { mutableIntStateOf(0) }
 
-    val userPrefs by repository.preferencesFlow.collectAsStateWithLifecycle(initialValue = snapshot.preferences)
     val subtitleAppearance = remember(userPrefs.subtitleTextSize, userPrefs.subtitleStyle, userPrefs.subtitleBgOpacity) {
         SubtitleAppearanceSettings(
             textSize = SubtitleTextSizePreset.fromName(userPrefs.subtitleTextSize),
@@ -340,14 +391,20 @@ fun TvPlayerScreen(
     LaunchedEffect(autoScanPhase, hasManualSourceSelection) {
         val ready = autoScanPhase as? AutoSourceScanPhase.Ready ?: return@LaunchedEffect
         if (!hasManualSourceSelection) {
+            val previousActiveUrl = cloudSession?.activeLink?.url
+            val linkChanged = !usingCloudStreamLink ||
+                previousActiveUrl != ready.activeLink.url ||
+                selectedCloudLinkIndex != ready.activeLinkIndex
             cloudSession = ready.session
-            selectedCloudLinkIndex = ready.activeLinkIndex
-            usingCloudStreamLink = true
-            forceWebViewFallback = false
-            playerErrorMessage = null
-            isPageLoading = true
-            if (!ready.fallbackNotice.isNullOrBlank()) {
-                transientOsdText = ready.fallbackNotice
+            if (linkChanged) {
+                selectedCloudLinkIndex = ready.activeLinkIndex
+                usingCloudStreamLink = true
+                forceWebViewFallback = false
+                playerErrorMessage = null
+                isPageLoading = true
+                if (!ready.fallbackNotice.isNullOrBlank()) {
+                    emitOsd(PlayerOsdIconType.INFO, ready.fallbackNotice, "")
+                }
             }
         }
     }
@@ -581,15 +638,194 @@ fun TvPlayerScreen(
         }
     }
 
-    val exitButtonFocus = remember { FocusRequester() }
-    val topBarFocusRequester = remember { FocusRequester() }
-    val media3PlayerFocusRequester = remember { FocusRequester() }
-    val episodesButtonFocus = remember { FocusRequester() }
-    val subtitlesAudioButtonFocus = remember { FocusRequester() }
-    val sourcesButtonFocus = remember { FocusRequester() }
+    val focusTargets = remember { PlayerControlFocusTargets() }
     val errorRetryFocus = remember { FocusRequester() }
     val fullscreenContainer = remember { FrameLayout(context) }
     var activeCustomViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+
+    val externalPlayerManager = remember(context) { ExternalPlayerManager(context) }
+    val discoveredExternalPlayers = remember(context) {
+        externalPlayerManager.discoverKnownAndInstalledPlayers()
+    }
+    val installedExternalPlayers = remember(discoveredExternalPlayers) {
+        discoveredExternalPlayers.filter { it.isInstalled }
+    }
+    var activeRoute by remember(activeSeason, activeEpisode, isTrailerMode, reloadNonce) {
+        mutableStateOf(ActivePlaybackRoute.UNDECIDED)
+    }
+    var forceInternalForSession by remember(activeSeason, activeEpisode, isTrailerMode) {
+        mutableStateOf(false)
+    }
+    var chooserAskState by remember { mutableStateOf<PlaybackRouteDecision.AskPlayerChoice?>(null) }
+    var externalStatusUi by remember(activeSeason, activeEpisode, isTrailerMode, reloadNonce) {
+        mutableStateOf<ExternalStatusUi?>(null)
+    }
+    var activeExternalLaunchInfo by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    var lastEvaluatedRouteKey by remember(activeSeason, activeEpisode, isTrailerMode) {
+        mutableStateOf<String?>(null)
+    }
+
+    DisposableEffect(externalPlayerManager) {
+        onDispose {
+            externalPlayerManager.cleanupStagedSubtitles()
+        }
+    }
+
+    val externalPlayerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { activityResult ->
+        val parsed = ExternalPlayerResultParser.parse(activityResult.data)
+        val launchedPlayerName = activeExternalLaunchInfo?.first ?: "Harici Oynatıcı"
+        val fallbackDur = activeExternalLaunchInfo?.second ?: estimatedDurationMs
+        if (parsed.hasUsablePosition) {
+            val durToSave = parsed.durationMs ?: fallbackDur.takeIf { it > 0L } ?: 0L
+            val rawPos = if (parsed.completed && durToSave > 0L) durToSave else (parsed.positionMs ?: 0L)
+            val clampedPos = if (durToSave > 0L) rawPos.coerceIn(0L, durToSave) else rawPos.coerceAtLeast(0L)
+            if (!isTrailerMode && durToSave > 0L && (clampedPos >= 15_000L || parsed.completed)) {
+                scope.launch {
+                    repository.saveWatchProgress(
+                        mediaId = mediaId,
+                        mediaType = mediaType,
+                        positionMs = clampedPos,
+                        durationMs = durToSave,
+                        seasonNumber = activeSeason,
+                        episodeNumber = activeEpisode
+                    )
+                }
+            }
+            if (clampedPos > 0L) {
+                switchResumePositionMs = clampedPos
+            }
+        }
+        val returnMsg = if (parsed.positionMs != null && parsed.positionMs > 0L) {
+            "$launchedPlayerName oturumu kapandı · ${formatWatchMinuteLabel(parsed.positionMs)} konumunda."
+        } else {
+            "$launchedPlayerName oturumu kapandı."
+        }
+        activeRoute = ActivePlaybackRoute.EXTERNAL_RETURNED
+        externalStatusUi = ExternalStatusUi(
+            title = "Harici Oynatıcıdan Dönüldü",
+            message = returnMsg,
+            isBlockedError = false,
+            canChooseAnotherPlayer = installedExternalPlayers.size > 1
+        )
+    }
+
+    val launchExternalPlayer: (ExternalPlayerDescriptor, ResolvedCloudStreamLink) -> Unit = { descriptor, linkToLaunch ->
+        scope.launch {
+            activeRoute = ActivePlaybackRoute.EXTERNAL_LAUNCHING
+            chooserAskState = null
+            externalStatusUi = null
+            val livePos = if (isMedia3Active) {
+                media3Controller?.currentPositionMs()?.takeIf { it > 0L } ?: media3PositionMs
+            } else {
+                0L
+            }
+            val resumeStart = livePos.takeIf { it >= minimumSeekMs } ?: effectiveResumeMs
+            val epLabel = if (mediaType == MediaType.TV && activeSeason > 0) {
+                "S${activeSeason.toString().padStart(2, '0')}B${activeEpisode.toString().padStart(2, '0')}"
+            } else {
+                ""
+            }
+            val prep = externalPlayerManager.prepareLaunch(
+                descriptor = descriptor,
+                title = listOf(mediaTitle.ifBlank { "KeyifTV" }, epLabel)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" · "),
+                link = linkToLaunch,
+                startPositionMs = resumeStart,
+                activeSubtitlePayload = media3Controller?.activeValidatedSubtitlePayload(),
+                preferredSubtitleLanguage = preferredSubtitleLanguage
+            )
+            when (prep) {
+                is ExternalLaunchPreparation.Ready -> {
+                    activeExternalLaunchInfo = descriptor.displayName to estimatedDurationMs
+                    runCatching {
+                        externalPlayerLauncher.launch(prep.intent)
+                    }.onFailure { err ->
+                        activeRoute = ActivePlaybackRoute.EXTERNAL_BLOCKED
+                        externalStatusUi = ExternalStatusUi(
+                            title = "${descriptor.displayName} başlatılamadı",
+                            message = err.localizedMessage ?: "Harici oynatıcı başlatılırken sistem hatası oluştu.",
+                            isBlockedError = true,
+                            canChooseAnotherPlayer = installedExternalPlayers.size > 1
+                        )
+                    }
+                }
+                is ExternalLaunchPreparation.Blocked -> {
+                    activeRoute = ActivePlaybackRoute.EXTERNAL_BLOCKED
+                    externalStatusUi = ExternalStatusUi(
+                        title = prep.title,
+                        message = prep.reason,
+                        isBlockedError = true,
+                        canChooseAnotherPlayer = !prep.requiresInternalOnly && installedExternalPlayers.size > 1
+                    )
+                }
+            }
+        }
+    }
+
+    val routeEvaluationKey = "${activeUrl}_${usingCloudStreamLink}_${safeCloudLinkIndex}_${forceWebViewFallback}_${userPrefs.playerMode}_${userPrefs.preferredExternalPlayerPackage}_${isTrailerMode}"
+    LaunchedEffect(isAutoScanOverlayActive, forceInternalForSession, routeEvaluationKey) {
+        if (isAutoScanOverlayActive) {
+            return@LaunchedEffect
+        }
+        if (forceInternalForSession) {
+            activeRoute = ActivePlaybackRoute.INTERNAL
+            chooserAskState = null
+            externalStatusUi = null
+            return@LaunchedEffect
+        }
+        if (activeRoute != ActivePlaybackRoute.UNDECIDED && lastEvaluatedRouteKey == routeEvaluationKey) {
+            return@LaunchedEffect
+        }
+        lastEvaluatedRouteKey = routeEvaluationKey
+        when (
+            val decision = PlayerManager.decideRoute(
+                preferences = userPrefs,
+                activeLink = activeCloudLink,
+                isTrailerMode = isTrailerMode,
+                forceWebViewFallback = forceWebViewFallback,
+                installedExternalPlayers = installedExternalPlayers,
+                allKnownAndInstalledPlayers = discoveredExternalPlayers
+            )
+        ) {
+            PlaybackRouteDecision.UseInternal -> {
+                activeRoute = ActivePlaybackRoute.INTERNAL
+                chooserAskState = null
+                externalStatusUi = null
+            }
+            is PlaybackRouteDecision.AskPlayerChoice -> {
+                activeRoute = ActivePlaybackRoute.CHOOSER
+                chooserAskState = decision
+                externalStatusUi = null
+            }
+            is PlaybackRouteDecision.UseExternal -> {
+                val targetLink = activeCloudLink
+                if (targetLink != null) {
+                    launchExternalPlayer(decision.targetPlayer, targetLink)
+                } else {
+                    activeRoute = ActivePlaybackRoute.INTERNAL
+                }
+            }
+            is PlaybackRouteDecision.ExternalUnavailableFallbackToInternal -> {
+                activeRoute = ActivePlaybackRoute.EXTERNAL_BLOCKED
+                chooserAskState = null
+                externalStatusUi = ExternalStatusUi(
+                    title = if (decision.requiresInternalOnly) {
+                        "Harici Oynatıcı Desteklenmiyor"
+                    } else {
+                        "Harici Oynatıcı Kullanılamıyor"
+                    },
+                    message = decision.reason,
+                    isBlockedError = true,
+                    canChooseAnotherPlayer = !decision.requiresInternalOnly && installedExternalPlayers.isNotEmpty()
+                )
+            }
+        }
+    }
+
+    val isInternalHostActive = !isAutoScanOverlayActive && activeRoute == ActivePlaybackRoute.INTERNAL
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var rendererAutoRecoverCount by remember(activeUrl) { mutableIntStateOf(0) }
@@ -598,8 +834,8 @@ fun TvPlayerScreen(
     }
     var isPlayerPlaybackReady by remember(activeUrl, reloadNonce, isMedia3Active) { mutableStateOf(false) }
 
-    val webViewInitResult = remember(context, webViewGeneration, useSoftwareLayer, isMedia3Active, isAutoScanOverlayActive) {
-        if (isMedia3Active || isAutoScanOverlayActive) {
+    val webViewInitResult = remember(context, webViewGeneration, useSoftwareLayer, isMedia3Active, isInternalHostActive) {
+        if (isMedia3Active || !isInternalHostActive) {
             Result.success<WebView?>(null)
         } else {
             runCatching { SingletonImageLoader.get(context).memoryCache?.clear() }
@@ -640,8 +876,8 @@ fun TvPlayerScreen(
         }
     }
     val webView = webViewInitResult.getOrNull()
-    val webViewInitError = remember(webViewInitResult, isMedia3Active, isAutoScanOverlayActive) {
-        if (isMedia3Active || isAutoScanOverlayActive) {
+    val webViewInitError = remember(webViewInitResult, isMedia3Active, isInternalHostActive) {
+        if (isMedia3Active || !isInternalHostActive) {
             null
         } else {
             webViewInitResult.exceptionOrNull()?.let { err ->
@@ -653,8 +889,8 @@ fun TvPlayerScreen(
     val webViewDestroyed = remember(webView) { AtomicBoolean(webView == null) }
     var isWebViewAlive by remember(webView) { mutableStateOf(webView != null) }
 
-    LaunchedEffect(isMedia3Active, isAutoScanOverlayActive) {
-        if (!isMedia3Active && !isAutoScanOverlayActive) {
+    LaunchedEffect(isMedia3Active, isInternalHostActive) {
+        if (!isMedia3Active && isInternalHostActive) {
             runCatching { SingletonImageLoader.get(context).memoryCache?.clear() }
             repository.trimMemoryCaches(aggressive = true)
         }
@@ -867,8 +1103,8 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(activeUrl, reloadNonce, webView, webViewInitError, isMedia3Active, isAutoScanOverlayActive) {
-        if (isAutoScanOverlayActive) {
+    LaunchedEffect(activeUrl, reloadNonce, webView, webViewInitError, isMedia3Active, isInternalHostActive) {
+        if (!isInternalHostActive) {
             return@LaunchedEffect
         }
         if (isMedia3Active) {
@@ -921,7 +1157,7 @@ fun TvPlayerScreen(
 
     LaunchedEffect(
         isMedia3Active,
-        isAutoScanOverlayActive,
+        isInternalHostActive,
         isPageLoading,
         isPlayerPlaybackReady,
         activeUrl,
@@ -931,7 +1167,7 @@ fun TvPlayerScreen(
         playerErrorMessage
     ) {
         if (isMedia3Active ||
-            isAutoScanOverlayActive ||
+            !isInternalHostActive ||
             !isPageLoading ||
             isPlayerPlaybackReady ||
             webView == null ||
@@ -958,7 +1194,7 @@ fun TvPlayerScreen(
 
     LaunchedEffect(
         isMedia3Active,
-        isAutoScanOverlayActive,
+        isInternalHostActive,
         isPageLoading,
         isPlayerPlaybackReady,
         activeUrl,
@@ -967,7 +1203,7 @@ fun TvPlayerScreen(
         playerErrorMessage
     ) {
         if (isMedia3Active ||
-            isAutoScanOverlayActive ||
+            !isInternalHostActive ||
             !PlayerWebViewErrorMapper.shouldTriggerLoadTimeout(
                 isPageLoading = isPageLoading,
                 isPlaybackReady = isPlayerPlaybackReady,
@@ -977,7 +1213,7 @@ fun TvPlayerScreen(
             return@LaunchedEffect
         }
         delay(PlayerWebViewErrorMapper.PLAYER_LOAD_TIMEOUT_MS)
-        if (!isMedia3Active && !isAutoScanOverlayActive && PlayerWebViewErrorMapper.shouldTriggerLoadTimeout(
+        if (!isMedia3Active && isInternalHostActive && PlayerWebViewErrorMapper.shouldTriggerLoadTimeout(
                 isPageLoading = isPageLoading,
                 isPlaybackReady = isPlayerPlaybackReady,
                 hasError = playerErrorMessage != null
@@ -1010,13 +1246,13 @@ fun TvPlayerScreen(
         activeSeason,
         activeEpisode,
         isTrailerMode,
-        isAutoScanOverlayActive,
+        isInternalHostActive,
         isPageLoading,
         isPlayerPlaybackReady,
         webViewInitError,
         playerErrorMessage
     ) {
-        if (isAutoScanOverlayActive ||
+        if (!isInternalHostActive ||
             !PlayerWebViewErrorMapper.shouldAdvanceWatchTimer(
                 isPageLoading = isPageLoading,
                 isPlaybackReady = isPlayerPlaybackReady,
@@ -1117,10 +1353,54 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(transientOsdText) {
-        if (transientOsdText != null) {
+    LaunchedEffect(osdEvent?.id) {
+        if (osdEvent != null) {
             delay(1_500L)
-            transientOsdText = null
+            osdEvent = null
+        }
+    }
+
+    LaunchedEffect(isSeeking, seekPreviewTriggerNonce) {
+        if (isSeeking) {
+            delay(1_400L)
+            isSeeking = false
+            seekDeltaAccumulatedMs = 0L
+        }
+    }
+
+    LaunchedEffect(isControlsLocked, lockBadgeVisible, lastInteractionTick) {
+        if (isControlsLocked && lockBadgeVisible) {
+            delay(PlayerAutoHidePolicy.LOCK_BADGE_HIDE_DELAY_MS)
+            lockBadgeVisible = false
+        }
+    }
+
+    val seekPreviewCache = remember(activeUrl, reloadNonce) { PlayerSeekPreviewCache() }
+    var seekPreviewBitmap by remember(activeUrl, reloadNonce) { mutableStateOf<Bitmap?>(null) }
+    DisposableEffect(seekPreviewCache) {
+        onDispose { seekPreviewCache.clear() }
+    }
+    LaunchedEffect(
+        isSeeking,
+        seekPreviewPositionMs,
+        isMedia3Active,
+        isInternalHostActive,
+        trackState.canPreviewSeekFrames,
+        activeCloudLink?.url
+    ) {
+        val link = activeCloudLink
+        if (!isSeeking || !isMedia3Active || !isInternalHostActive || !trackState.canPreviewSeekFrames || link == null) {
+            if (!isSeeking) seekPreviewBitmap = null
+            return@LaunchedEffect
+        }
+        val headers = buildRequestHeadersMap(link.headers, link.referer, link.cookies)
+        val bmp = seekPreviewCache.extractFrame(
+            url = link.url,
+            headers = headers,
+            targetPositionMs = seekPreviewPositionMs
+        )
+        if (isSeeking) {
+            seekPreviewBitmap = bmp
         }
     }
 
@@ -1128,9 +1408,14 @@ fun TvPlayerScreen(
     val isCurrentlyPlaying = if (isMedia3Active) trackState.isPlaying else true
     val shouldAutoHide = PlayerAutoHidePolicy.shouldScheduleAutoHide(
         controlsVisible = controlsVisible,
-        activeMenuOpen = activeTopRightMenu != PlayerTopRightMenu.NONE || isDocumentPickerOpen,
+        activeMenuOpen = activeTopRightMenu != PlayerTopRightMenu.NONE ||
+            isDocumentPickerOpen ||
+            chooserAskState != null ||
+            externalStatusUi != null,
         hasError = activeErrorMessage != null,
-        isPlaying = isCurrentlyPlaying
+        isPlaying = isCurrentlyPlaying,
+        isSeeking = isSeeking,
+        isLocked = isControlsLocked
     )
 
     LaunchedEffect(shouldAutoHide, lastInteractionTick) {
@@ -1140,17 +1425,20 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(activeTopRightMenu, activeErrorMessage) {
+    LaunchedEffect(activeTopRightMenu, activeErrorMessage, isControlsLocked) {
         if (activeTopRightMenu != PlayerTopRightMenu.NONE) {
             lastOpenedMenu = activeTopRightMenu
-        } else if (activeErrorMessage == null && controlsVisible && lastOpenedMenu != PlayerTopRightMenu.NONE) {
+        } else if (!isControlsLocked && activeErrorMessage == null && controlsVisible && lastOpenedMenu != PlayerTopRightMenu.NONE) {
             val targetFocus = lastOpenedMenuOrigin ?: when (lastOpenedMenu) {
-                PlayerTopRightMenu.SOURCES -> sourcesButtonFocus
-                PlayerTopRightMenu.EPISODES -> episodesButtonFocus
-                PlayerTopRightMenu.SUBTITLES -> subtitlesAudioButtonFocus
-                PlayerTopRightMenu.AUDIO -> subtitlesAudioButtonFocus
-                PlayerTopRightMenu.SYNC -> subtitlesAudioButtonFocus
-                PlayerTopRightMenu.NONE -> exitButtonFocus
+                PlayerTopRightMenu.SOURCES ->
+                    if (isMedia3Active) focusTargets.sourceButtonFocus else focusTargets.topSourcesButtonFocus
+                PlayerTopRightMenu.EPISODES -> focusTargets.episodesButtonFocus
+                PlayerTopRightMenu.SUBTITLES -> focusTargets.subtitleButtonFocus
+                PlayerTopRightMenu.AUDIO -> focusTargets.tracksButtonFocus
+                PlayerTopRightMenu.SPEED -> focusTargets.speedButtonFocus
+                PlayerTopRightMenu.RESIZE -> focusTargets.resizeButtonFocus
+                PlayerTopRightMenu.SYNC -> focusTargets.subtitleButtonFocus
+                PlayerTopRightMenu.NONE -> focusTargets.exitButtonFocus
             }
             lastOpenedMenu = PlayerTopRightMenu.NONE
             lastOpenedMenuOrigin = null
@@ -1158,22 +1446,23 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(controlsVisible, activeErrorMessage, isMedia3Active, media3Controller) {
-        if (activeTopRightMenu != PlayerTopRightMenu.NONE) return@LaunchedEffect
+    LaunchedEffect(controlsVisible, isControlsLocked, lockBadgeVisible, activeErrorMessage, isMedia3Active, isInternalHostActive) {
+        if (!isInternalHostActive || activeTopRightMenu != PlayerTopRightMenu.NONE) return@LaunchedEffect
         if (activeErrorMessage != null) {
             runCatching { errorRetryFocus.requestFocus() }
+        } else if (isControlsLocked) {
+            if (lockBadgeVisible) {
+                runCatching { focusTargets.unlockButtonFocus.requestFocus() }
+            }
         } else if (!controlsVisible) {
             controlsShownByPointer = false
-        } else if (lastOpenedMenu == PlayerTopRightMenu.NONE) {
-            if (isMedia3Active) {
-                media3Controller?.syncControllerVisibility(
-                    visible = true,
-                    focusTimelineOnShow = true
-                )
-            } else if (!controlsShownByPointer) {
-                val initialFocus = if (!isTrailerMode) sourcesButtonFocus else exitButtonFocus
-                runCatching { initialFocus.requestFocus() }
+        } else if (lastOpenedMenu == PlayerTopRightMenu.NONE && !controlsShownByPointer) {
+            val initialFocus = when {
+                isMedia3Active -> focusTargets.playPauseButtonFocus
+                !isTrailerMode -> focusTargets.topSourcesButtonFocus
+                else -> focusTargets.exitButtonFocus
             }
+            runCatching { initialFocus.requestFocus() }
         }
     }
 
@@ -1330,17 +1619,81 @@ fun TvPlayerScreen(
         }
     }
 
+    val handleSeekBy: (Long) -> Unit = { deltaMs ->
+        if (isMedia3Active && trackState.isSeekable) {
+            val basePos = if (isSeeking) {
+                seekPreviewPositionMs
+            } else {
+                media3Controller?.currentPositionMs() ?: media3PositionMs
+            }
+            val dur = media3DurationMs.takeIf { it > 0L } ?: media3Controller?.durationMs() ?: 0L
+            val target = if (dur > 0L) {
+                (basePos + deltaMs).coerceIn(0L, dur)
+            } else {
+                (basePos + deltaMs).coerceAtLeast(0L)
+            }
+            seekPreviewPositionMs = target
+            seekDeltaAccumulatedMs += deltaMs
+            isSeeking = true
+            seekPreviewTriggerNonce += 1
+            media3Controller?.seekTo(target)
+            media3PositionMs = target
+            val deltaSec = deltaMs / 1_000L
+            emitOsd(
+                PlayerOsdIconType.SEEK,
+                if (deltaSec >= 0L) "+${deltaSec} sn" else "${deltaSec} sn",
+                formatPlaybackTimestamp(target)
+            )
+        }
+    }
+
+    val handleScrubTo: (Long, Boolean) -> Unit = { targetMs, commit ->
+        if (isMedia3Active && trackState.isSeekable) {
+            val dur = media3DurationMs.takeIf { it > 0L } ?: media3Controller?.durationMs() ?: 0L
+            val clamped = if (dur > 0L) targetMs.coerceIn(0L, dur) else targetMs.coerceAtLeast(0L)
+            seekPreviewPositionMs = clamped
+            isSeeking = true
+            seekPreviewTriggerNonce += 1
+            if (commit) {
+                media3Controller?.seekTo(clamped)
+                media3PositionMs = clamped
+                emitOsd(PlayerOsdIconType.SEEK, formatPlaybackTimestamp(clamped), "")
+            }
+        }
+    }
+
+    val handleTogglePlayPause: () -> Unit = {
+        if (isMedia3Active) {
+            val willPlay = !trackState.isPlaying
+            media3Controller?.togglePlayPause()
+            emitOsd(
+                PlayerOsdIconType.PLAY_PAUSE,
+                if (willPlay) "Oynatılıyor" else "Duraklatıldı",
+                ""
+            )
+            if (!willPlay) {
+                controlsShownByPointer = false
+                controlsVisible = true
+            }
+        }
+    }
+
     val goToPreviousEpisode: () -> Unit = {
         if (mediaType == MediaType.TV && !isTrailerMode && activeEpisode > 1) {
             saveCurrentEpisodeIfStarted()
             hasManualSourceSelection = false
+            forceInternalForSession = false
             usingCloudStreamLink = false
             cloudSession = null
             activeEpisode -= 1
             drawerSeasonNumber = activeSeason.coerceAtLeast(1)
             activeTopRightMenu = PlayerTopRightMenu.NONE
             lastInteractionTick = System.currentTimeMillis()
-            transientOsdText = "S${activeSeason.toString().padStart(2, '0')} B${activeEpisode.toString().padStart(2, '0')}"
+            emitOsd(
+                PlayerOsdIconType.INFO,
+                "Önceki Bölüm",
+                "S${activeSeason.toString().padStart(2, '0')} B${activeEpisode.toString().padStart(2, '0')}"
+            )
         }
     }
 
@@ -1356,17 +1709,23 @@ fun TvPlayerScreen(
                 )
             }
             hasManualSourceSelection = false
+            forceInternalForSession = false
             usingCloudStreamLink = false
             cloudSession = null
             activeEpisode += 1
             drawerSeasonNumber = activeSeason.coerceAtLeast(1)
             activeTopRightMenu = PlayerTopRightMenu.NONE
-            transientOsdText = "S${activeSeason.toString().padStart(2, '0')} B${activeEpisode.toString().padStart(2, '0')}"
+            emitOsd(
+                PlayerOsdIconType.INFO,
+                "Sonraki Bölüm",
+                "S${activeSeason.toString().padStart(2, '0')} B${activeEpisode.toString().padStart(2, '0')}"
+            )
         }
     }
 
     val exitAndSave: () -> Unit = {
         autoSourceController?.cleanupSession()
+        externalPlayerManager.cleanupStagedSubtitles()
         scope.launch {
             if (!isTrailerMode && elapsedWatchSec >= 5L) {
                 val (finalPos, finalDur) = currentPlaybackPosAndDurMs()
@@ -1389,6 +1748,10 @@ fun TvPlayerScreen(
         if (isAutoScanOverlayActive) {
             autoSourceController?.cleanupSession()
             onBack()
+        } else if (chooserAskState != null || externalStatusUi != null) {
+            chooserAskState = null
+            externalStatusUi = null
+            exitAndSave()
         } else if (activeTopRightMenu != PlayerTopRightMenu.NONE) {
             activeTopRightMenu = PlayerTopRightMenu.NONE
             lastInteractionTick = System.currentTimeMillis()
@@ -1397,6 +1760,11 @@ fun TvPlayerScreen(
             runCatching { fullscreenContainer.removeAllViews() }
             customFullscreenView = null
             activeCustomViewCallback = null
+        } else if (isControlsLocked) {
+            lastInteractionTick = System.currentTimeMillis()
+            lockBadgeVisible = true
+            runCatching { focusTargets.unlockButtonFocus.requestFocus() }
+            emitOsd(PlayerOsdIconType.LOCK, "Kontroller Kilitli", "Açmak için Kilidi Aç butonuna basın")
         } else if (!controlsVisible) {
             controlsShownByPointer = false
             controlsVisible = true
@@ -1416,7 +1784,9 @@ fun TvPlayerScreen(
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         if (event.type == PointerEventType.Move || event.type == PointerEventType.Press) {
                             lastInteractionTick = System.currentTimeMillis()
-                            if (!controlsVisible) {
+                            if (isControlsLocked) {
+                                lockBadgeVisible = true
+                            } else if (!controlsVisible) {
                                 controlsShownByPointer = true
                                 controlsVisible = true
                             }
@@ -1428,13 +1798,45 @@ fun TvPlayerScreen(
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 lastInteractionTick = System.currentTimeMillis()
 
-                // Never steal D-pad / Enter / Back events from open drawer menus, document picker, auto-scan overlay, or error card
+                // Emit non-blocking Audio Volume OSD while allowing Android TV system/CEC to apply hardware change
+                if (event.key == Key.VolumeUp || event.key == Key.VolumeDown) {
+                    val audioManager = runCatching {
+                        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    }.getOrNull()
+                    if (audioManager != null) {
+                        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                        val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        val nextEst = if (event.key == Key.VolumeUp) {
+                            (curVol + 1).coerceAtMost(maxVol)
+                        } else {
+                            (curVol - 1).coerceAtLeast(0)
+                        }
+                        val pct = ((nextEst.toFloat() / maxVol.toFloat()) * 100f).roundToInt()
+                        emitOsd(PlayerOsdIconType.VOLUME, "Ses", "%$pct")
+                    }
+                    return@onPreviewKeyEvent false
+                }
+
+                // Never steal D-pad / Enter / Back events from open drawer menus, dialogs, auto-scan overlay, or error card
                 if (isAutoScanOverlayActive ||
+                    chooserAskState != null ||
+                    externalStatusUi != null ||
                     activeTopRightMenu != PlayerTopRightMenu.NONE ||
                     isDocumentPickerOpen ||
                     activeErrorMessage != null
                 ) {
                     return@onPreviewKeyEvent false
+                }
+
+                if (isControlsLocked) {
+                    return@onPreviewKeyEvent when (event.key) {
+                        Key.Back, Key.Escape -> false
+                        else -> {
+                            lockBadgeVisible = true
+                            runCatching { focusTargets.unlockButtonFocus.requestFocus() }
+                            true
+                        }
+                    }
                 }
 
                 when (event.key) {
@@ -1467,13 +1869,7 @@ fun TvPlayerScreen(
                     Key.MediaPlayPause,
                     Key.Spacebar -> {
                         if (isMedia3Active) {
-                            val willPlay = !trackState.isPlaying
-                            media3Controller?.togglePlayPause()
-                            transientOsdText = if (willPlay) "Oynatılıyor" else "Duraklatıldı"
-                            if (!willPlay) {
-                                controlsShownByPointer = false
-                                controlsVisible = true
-                            }
+                            handleTogglePlayPause()
                             true
                         } else {
                             false
@@ -1481,8 +1877,7 @@ fun TvPlayerScreen(
                     }
                     Key.MediaFastForward -> {
                         if (isMedia3Active) {
-                            media3Controller?.seekBy(10_000L)
-                            transientOsdText = "+10 sn"
+                            handleSeekBy(10_000L)
                             true
                         } else {
                             false
@@ -1490,8 +1885,7 @@ fun TvPlayerScreen(
                     }
                     Key.MediaRewind -> {
                         if (isMedia3Active) {
-                            media3Controller?.seekBy(-10_000L)
-                            transientOsdText = "-10 sn"
+                            handleSeekBy(-10_000L)
                             true
                         } else {
                             false
@@ -1499,8 +1893,7 @@ fun TvPlayerScreen(
                     }
                     Key.DirectionRight -> {
                         if (!controlsVisible && isMedia3Active) {
-                            media3Controller?.seekBy(10_000L)
-                            transientOsdText = "+10 sn"
+                            handleSeekBy(10_000L)
                             true
                         } else {
                             false
@@ -1508,8 +1901,7 @@ fun TvPlayerScreen(
                     }
                     Key.DirectionLeft -> {
                         if (!controlsVisible && isMedia3Active) {
-                            media3Controller?.seekBy(-10_000L)
-                            transientOsdText = "-10 sn"
+                            handleSeekBy(-10_000L)
                             true
                         } else {
                             false
@@ -1535,7 +1927,7 @@ fun TvPlayerScreen(
                 }
             }
     ) {
-        val directCloudLink = activeCloudLink?.takeIf { isMedia3Active && !isAutoScanOverlayActive }
+        val directCloudLink = activeCloudLink?.takeIf { isMedia3Active && isInternalHostActive }
         if (directCloudLink != null) {
             Media3DirectPlayerHost(
                 link = directCloudLink,
@@ -1546,23 +1938,16 @@ fun TvPlayerScreen(
                 subtitleAppearance = subtitleAppearance,
                 preferredSubtitleDisabled = preferredSubtitleDisabled,
                 preferredSubtitleLanguage = preferredSubtitleLanguage,
-                preferredAudioLanguage = snapshot.preferences.preferredAudioLanguage,
+                preferredAudioLanguage = userPrefs.preferredAudioLanguage,
+                initialPlaybackSpeed = PlaybackSpeedPreset.normalizeSpeed(userPrefs.defaultPlaybackSpeed),
+                initialResizeMode = PlayerResizeMode.fromName(userPrefs.defaultResizeMode),
+                initialSubtitleOffsetMs = userPrefs.defaultSubtitleOffsetMs,
                 onAudioLanguagePreferred = { chosenLangCode ->
                     scope.launch {
                         repository.updatePreferences { prefs ->
                             prefs.copy(preferredAudioLanguage = chosenLangCode)
                         }
                     }
-                },
-                controlsVisible = controlsVisible,
-                controlsFocusAllowed = activeTopRightMenu == PlayerTopRightMenu.NONE && activeErrorMessage == null,
-                playerFocusRequester = media3PlayerFocusRequester,
-                onFocusTopBar = {
-                    lastInteractionTick = System.currentTimeMillis()
-                    runCatching { topBarFocusRequester.requestFocus() }
-                },
-                onUserInteraction = {
-                    lastInteractionTick = System.currentTimeMillis()
                 },
                 onBufferingChanged = { buffering ->
                     isMedia3Buffering = buffering
@@ -1574,9 +1959,10 @@ fun TvPlayerScreen(
                     pendingSwitchBackup = null
                     playerErrorMessage = null
                 },
-                onProgressSample = { posMs, durMs ->
+                onProgressSample = { posMs, durMs, bufMs ->
                     media3PositionMs = posMs
                     media3DurationMs = durMs
+                    media3BufferedMs = bufMs
                     val now = System.currentTimeMillis()
                     if (posMs >= 15_000L && now - lastMedia3SaveAtMs >= 15_000L) {
                         lastMedia3SaveAtMs = now
@@ -1629,7 +2015,7 @@ fun TvPlayerScreen(
                 },
                 modifier = Modifier.fillMaxSize()
             )
-        } else if (!isAutoScanOverlayActive && webView != null && isWebViewAlive && !webViewDestroyed.get()) {
+        } else if (isInternalHostActive && webView != null && isWebViewAlive && !webViewDestroyed.get()) {
             key(webViewGeneration, webView) {
                 AndroidView(
                     factory = {
@@ -1723,6 +2109,79 @@ fun TvPlayerScreen(
                     )
                 }
             }
+        } else if (chooserAskState != null) {
+            val askDecision = chooserAskState!!
+            ExternalPlayerChooserOverlay(
+                mediaTitle = mediaTitle.ifBlank { "Keyif TV Oynatıcı" },
+                episodeLabel = autoEpisodeBadge,
+                sourceTitle = activeSourceTitle,
+                installedPlayers = askDecision.installedPlayers,
+                compatibilityWarnings = askDecision.linkCompatibilityWarnings,
+                onSelectInternalPlayer = {
+                    forceInternalForSession = true
+                    chooserAskState = null
+                    externalStatusUi = null
+                    activeRoute = ActivePlaybackRoute.INTERNAL
+                    controlsVisible = true
+                    lastInteractionTick = System.currentTimeMillis()
+                },
+                onSelectExternalPlayer = { selectedPlayer ->
+                    val linkToLaunch = activeCloudLink
+                    if (linkToLaunch != null) {
+                        launchExternalPlayer(selectedPlayer, linkToLaunch)
+                    }
+                },
+                onCancel = {
+                    chooserAskState = null
+                    exitAndSave()
+                }
+            )
+        } else if (externalStatusUi != null) {
+            val statusUi = externalStatusUi!!
+            ExternalPlayerStatusOverlay(
+                title = statusUi.title,
+                message = statusUi.message,
+                isBlockedError = statusUi.isBlockedError,
+                onContinueInternal = {
+                    forceInternalForSession = true
+                    externalStatusUi = null
+                    chooserAskState = null
+                    activeRoute = ActivePlaybackRoute.INTERNAL
+                    controlsVisible = true
+                    lastInteractionTick = System.currentTimeMillis()
+                },
+                onChooseAnotherPlayer = if (statusUi.canChooseAnotherPlayer && activeCloudLink != null) {
+                    {
+                        val link = activeCloudLink!!
+                        val reqPreview = com.keyif.tv.domain.player.ExternalPlayerRequest(
+                            title = link.label,
+                            streamUrl = link.url,
+                            mimeType = ExternalPlaybackCompatibility.resolveVideoMimeType(link),
+                            headers = link.headers,
+                            referer = link.referer,
+                            cookies = link.cookies,
+                            hasDrm = link.drmConfig != null,
+                            isDirectStream = link.isDirectStream
+                        )
+                        val warnings = linkedMapOf<String, String>()
+                        installedExternalPlayers.forEach { p ->
+                            val compat = ExternalPlaybackCompatibility.evaluate(reqPreview, p.capabilities, p.displayName)
+                            if (compat is ExternalCompatibilityResult.Blocked) {
+                                warnings[p.packageName] = compat.reason
+                            }
+                        }
+                        externalStatusUi = null
+                        activeRoute = ActivePlaybackRoute.CHOOSER
+                        chooserAskState = PlaybackRouteDecision.AskPlayerChoice(
+                            installedPlayers = installedExternalPlayers,
+                            linkCompatibilityWarnings = warnings
+                        )
+                    }
+                } else {
+                    null
+                },
+                onBack = exitAndSave
+            )
         } else if (activeErrorMessage != null) {
             Column(
                 modifier = Modifier
@@ -1818,17 +2277,10 @@ fun TvPlayerScreen(
                     }
                 }
             }
-        } else if (isPageLoading || (isMedia3Active && isMedia3Buffering)) {
+        } else if (isInternalHostActive && (isPageLoading || (isMedia3Active && isMedia3Buffering && !controlsVisible))) {
             Box(
                 modifier = Modifier
-                    .align(if (controlsVisible && isMedia3Active) Alignment.TopCenter else Alignment.Center)
-                    .then(
-                        if (controlsVisible && isMedia3Active) {
-                            Modifier.padding(top = TvOverscan.Vertical + 74.dp)
-                        } else {
-                            Modifier
-                        }
-                    )
+                    .align(Alignment.Center)
                     .background(KeyifTvColors.Background.copy(alpha = 0.85f), RoundedCornerShape(14.dp))
                     .padding(horizontal = 24.dp, vertical = 14.dp)
             ) {
@@ -1845,255 +2297,92 @@ fun TvPlayerScreen(
             }
         }
 
-        AnimatedVisibility(
-            visible = !isAutoScanOverlayActive &&
-                transientOsdText != null &&
-                !controlsVisible &&
-                activeTopRightMenu == PlayerTopRightMenu.NONE &&
-                activeErrorMessage == null,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = TvOverscan.Vertical)
-        ) {
-            Text(
-                text = transientOsdText.orEmpty(),
-                style = MaterialTheme.typography.titleMedium,
-                color = KeyifTvColors.PrimaryAmber,
-                modifier = Modifier
-                    .background(KeyifTvColors.Background.copy(alpha = 0.88f), RoundedCornerShape(999.dp))
-                    .border(1.dp, KeyifTvColors.PrimaryAmber.copy(alpha = 0.65f), RoundedCornerShape(999.dp))
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
-                    .testTag("player_transient_osd")
-            )
-        }
-
-        AnimatedVisibility(
-            visible = !isAutoScanOverlayActive && controlsVisible,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to KeyifTvColors.Background.copy(alpha = 0.90f),
-                            0.72f to KeyifTvColors.Background.copy(alpha = 0.62f),
-                            1.0f to Color.Transparent
-                        )
-                    )
-                    .padding(
-                        start = TvOverscan.Horizontal,
-                        top = TvOverscan.Vertical,
-                        end = TvOverscan.Horizontal,
-                        bottom = 24.dp
-                    ),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                // Top Overlay Bar: Geri butonu, İçerik adı, Bölüm bilgisi, Sağ üst kaynak/bölüm butonları
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(topBarFocusRequester)
-                        .focusProperties {
-                            canFocus = activeTopRightMenu == PlayerTopRightMenu.NONE
-                        }
-                        .focusRestorer {
-                            when {
-                                !isTrailerMode && isMedia3Active -> subtitlesAudioButtonFocus
-                                !isTrailerMode -> sourcesButtonFocus
-                                else -> exitButtonFocus
-                            }
-                        }
-                        .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown &&
-                                event.key == Key.DirectionDown &&
-                                activeTopRightMenu == PlayerTopRightMenu.NONE &&
-                                activeErrorMessage == null
-                            ) {
-                                lastInteractionTick = System.currentTimeMillis()
-                                if (isMedia3Active) {
-                                    media3Controller?.focusNativeControllerFromTop()
-                                } else {
-                                    runCatching { webView?.requestFocus() }
-                                }
-                                true
-                            } else {
-                                false
-                            }
-                        },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        KeyifTvOutlinedButton(
-                            onClick = exitAndSave,
-                            borderColor = KeyifTvColors.HairlineBorder,
-                            focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .focusRequester(exitButtonFocus)
-                                .testTag("player_exit_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Geri",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text("Geri", modifier = Modifier.padding(start = 6.dp))
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            val titlePrefix = mediaTitle.ifBlank { "Keyif TV Oynatıcı" }
-                            val episodeLabel = when {
-                                mediaType == MediaType.TV && !isTrailerMode && activeSeason > 0 ->
-                                    "S${activeSeason.toString().padStart(2, '0')} B${activeEpisode.toString().padStart(2, '0')}"
-                                isTrailerMode -> "Resmi Fragman"
-                                else -> ""
-                            }
-                            val qualityBadge = when {
-                                isTrailerMode -> "YouTube"
-                                isMedia3Active -> trackState.videoQualityLabel.ifBlank {
-                                    activeCloudLink?.qualityLabel.orEmpty()
-                                }
-                                else -> "Web"
-                            }
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = titlePrefix,
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = KeyifTvColors.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .weight(1f, fill = false)
-                                        .testTag("player_title_label")
-                                )
-                                if (episodeLabel.isNotBlank()) {
-                                    Text(
-                                        text = episodeLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = Color(0xFF0B0E14),
-                                        modifier = Modifier
-                                            .background(KeyifTvColors.PrimaryAmber, RoundedCornerShape(6.dp))
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                                            .testTag("player_episode_badge")
-                                    )
-                                }
-                                if (qualityBadge.isNotBlank()) {
-                                    Text(
-                                        text = qualityBadge,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = KeyifTvColors.PrimaryAmber,
-                                        modifier = Modifier
-                                            .background(KeyifTvColors.Surface.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
-                                            .border(1.dp, KeyifTvColors.PrimaryAmber.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                                            .testTag("player_quality_badge")
-                                    )
-                                }
-                            }
-
-                            val (livePosMs, _) = currentPlaybackPosAndDurMs()
-                            val resumeInfo = when {
-                                effectiveResumeMs >= 15_000L && elapsedWatchSec < 10L ->
-                                    " · ${formatWatchMinuteLabel(effectiveResumeMs)}'dan devam"
-                                livePosMs >= 15_000L ->
-                                    " · ${formatWatchMinuteLabel(livePosMs)}"
-                                else -> ""
-                            }
-                            val sourceSummary = if (isTrailerMode) {
-                                "YouTube Resmi Oynatıcı"
-                            } else {
-                                "$activeSourceTitle$resumeInfo · İzlenen: ${formatElapsedSeconds(elapsedWatchSec)}"
-                            }
-                            Text(
-                                text = sourceSummary,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = KeyifTvColors.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (isMedia3Active) {
-                                PlayerMedia3TrackSummaryLine(
-                                    trackState = trackState,
-                                    activeSourceTitle = activeSourceTitle
-                                )
-                            }
-                        }
-                    }
-
-                    if (!isTrailerMode) {
-                        PlayerTopRightActionButtons(
-                            mediaType = mediaType,
-                            isMedia3Active = isMedia3Active,
-                            trackState = trackState,
-                            activeTopRightMenu = activeTopRightMenu,
-                            subtitlesAudioButtonFocus = subtitlesAudioButtonFocus,
-                            sourcesButtonFocus = sourcesButtonFocus,
-                            episodesButtonFocus = episodesButtonFocus,
-                            onToggleSubtitlesAudio = {
-                                lastInteractionTick = System.currentTimeMillis()
-                                lastOpenedMenuOrigin = subtitlesAudioButtonFocus
-                                activeTopRightMenu = if (activeTopRightMenu == PlayerTopRightMenu.SUBTITLES) {
-                                    PlayerTopRightMenu.NONE
-                                } else {
-                                    PlayerTopRightMenu.SUBTITLES
-                                }
-                            },
-                            onToggleSources = {
-                                lastInteractionTick = System.currentTimeMillis()
-                                lastOpenedMenuOrigin = sourcesButtonFocus
-                                activeTopRightMenu = if (activeTopRightMenu == PlayerTopRightMenu.SOURCES) {
-                                    PlayerTopRightMenu.NONE
-                                } else {
-                                    PlayerTopRightMenu.SOURCES
-                                }
-                            },
-                            onToggleEpisodes = {
-                                lastInteractionTick = System.currentTimeMillis()
-                                lastOpenedMenuOrigin = episodesButtonFocus
-                                drawerSeasonNumber = activeSeason.coerceAtLeast(1)
-                                activeTopRightMenu = if (activeTopRightMenu == PlayerTopRightMenu.EPISODES) {
-                                    PlayerTopRightMenu.NONE
-                                } else {
-                                    PlayerTopRightMenu.EPISODES
-                                }
-                            }
-                        )
-                    }
-                }
-
-                rollbackNoticeMessage?.let { notice ->
-                    Text(
-                        text = notice,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = KeyifTvColors.TextPrimary,
-                        modifier = Modifier
-                            .background(KeyifTvColors.CrimsonAlert.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                            .testTag("player_rollback_notice")
-                    )
-                }
+        if (isInternalHostActive && activeErrorMessage == null) {
+            val episodeBadge = when {
+                mediaType == MediaType.TV && !isTrailerMode && activeSeason > 0 ->
+                    "S${activeSeason.toString().padStart(2, '0')} B${activeEpisode.toString().padStart(2, '0')}"
+                isTrailerMode -> "Resmi Fragman"
+                else -> ""
             }
+            val qualityBadge = when {
+                isTrailerMode -> "YouTube"
+                isMedia3Active -> trackState.videoQualityLabel.ifBlank {
+                    activeCloudLink?.qualityLabel.orEmpty()
+                }
+                else -> "Web"
+            }
+            val (livePosMs, liveDurMs) = currentPlaybackPosAndDurMs()
+            val resumeInfo = when {
+                effectiveResumeMs >= 15_000L && elapsedWatchSec < 10L ->
+                    " · ${formatWatchMinuteLabel(effectiveResumeMs)}'dan devam"
+                livePosMs >= 15_000L ->
+                    " · ${formatWatchMinuteLabel(livePosMs)}"
+                else -> ""
+            }
+            val statusSubtitleText = if (isTrailerMode) {
+                "YouTube Resmi Oynatıcı"
+            } else {
+                "$activeSourceTitle$resumeInfo · İzlenen: ${formatElapsedSeconds(elapsedWatchSec)}"
+            }
+
+            CloudStreamInternalPlayerOverlay(
+                mediaTitle = mediaTitle.ifBlank { "Keyif TV Oynatıcı" },
+                mediaType = mediaType,
+                episodeLabel = episodeBadge,
+                qualityBadge = qualityBadge,
+                activeSourceTitle = activeSourceTitle,
+                statusSubtitleText = statusSubtitleText,
+                isTrailerMode = isTrailerMode,
+                isMedia3Active = isMedia3Active,
+                isBuffering = isMedia3Buffering,
+                controlsVisible = controlsVisible,
+                isControlsLocked = isControlsLocked,
+                lockBadgeVisible = lockBadgeVisible,
+                controlsFocusAllowed = activeTopRightMenu == PlayerTopRightMenu.NONE,
+                activeMenu = activeTopRightMenu,
+                trackState = trackState,
+                positionMs = livePosMs,
+                durationMs = liveDurMs,
+                bufferedPositionMs = media3BufferedMs,
+                isSeeking = isSeeking,
+                seekPreviewPositionMs = seekPreviewPositionMs,
+                seekDeltaAccumulatedMs = seekDeltaAccumulatedMs,
+                seekPreviewBitmap = seekPreviewBitmap,
+                rollbackNoticeMessage = rollbackNoticeMessage,
+                osdEvent = osdEvent,
+                focusTargets = focusTargets,
+                onExit = exitAndSave,
+                onUnlockControls = {
+                    isControlsLocked = false
+                    lockBadgeVisible = false
+                    controlsShownByPointer = false
+                    controlsVisible = true
+                    lastInteractionTick = System.currentTimeMillis()
+                    emitOsd(PlayerOsdIconType.LOCK, "Kilit Açıldı", "")
+                },
+                onToggleLockControls = {
+                    isControlsLocked = true
+                    lockBadgeVisible = true
+                    activeTopRightMenu = PlayerTopRightMenu.NONE
+                    lastInteractionTick = System.currentTimeMillis()
+                    emitOsd(PlayerOsdIconType.LOCK, "Kontroller Kilitlendi", "")
+                },
+                onTogglePlayPause = handleTogglePlayPause,
+                onSeekBy = handleSeekBy,
+                onScrubStep = handleSeekBy,
+                onScrubTo = handleScrubTo,
+                onOpenMenu = { targetMenu, originRequester ->
+                    lastInteractionTick = System.currentTimeMillis()
+                    if (targetMenu == PlayerTopRightMenu.EPISODES) {
+                        drawerSeasonNumber = activeSeason.coerceAtLeast(1)
+                    }
+                    lastOpenedMenuOrigin = originRequester
+                    activeTopRightMenu = targetMenu
+                },
+                onUserInteraction = {
+                    lastInteractionTick = System.currentTimeMillis()
+                }
+            )
         }
 
         var lastVisibleDrawerMenu by remember { mutableStateOf(PlayerTopRightMenu.SOURCES) }
@@ -2105,7 +2394,7 @@ fun TvPlayerScreen(
 
         // Cloudstream-style Compact Right-Edge Slide-In Drawer
         AnimatedVisibility(
-            visible = !isAutoScanOverlayActive && !isTrailerMode && activeTopRightMenu != PlayerTopRightMenu.NONE,
+            visible = isInternalHostActive && !isTrailerMode && activeTopRightMenu != PlayerTopRightMenu.NONE,
             enter = slideInHorizontally(initialOffsetX = { it / 2 }) + fadeIn(),
             exit = slideOutHorizontally(targetOffsetX = { it / 2 }) + fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -2131,6 +2420,19 @@ fun TvPlayerScreen(
                 }
             }
 
+            val externalLinkCompat = ExternalPlaybackCompatibility.evaluateLinkDirectness(
+                link = activeCloudLink,
+                isTrailerMode = isTrailerMode,
+                forceWebViewFallback = forceWebViewFallback
+            )
+            val canOpenExternal = externalLinkCompat is ExternalCompatibilityResult.Compatible &&
+                installedExternalPlayers.isNotEmpty()
+            val externalReason = when {
+                externalLinkCompat is ExternalCompatibilityResult.Blocked -> externalLinkCompat.reason
+                installedExternalPlayers.isEmpty() -> "Cihazda VLC, MPV, Just Player veya Kodi yüklü değil."
+                else -> null
+            }
+
             PlayerTopRightMenuHost(
                 activeMenu = drawerMenu,
                 sources = embedSources,
@@ -2149,34 +2451,116 @@ fun TvPlayerScreen(
                 onSelectVideoQualityTrack = { quality ->
                     lastInteractionTick = System.currentTimeMillis()
                     media3Controller?.selectVideoQualityTrack(quality)
-                    transientOsdText = quality.label
+                    emitOsd(PlayerOsdIconType.INFO, "Kalite", quality.label)
                 },
                 onSelectAutoVideoQuality = {
                     lastInteractionTick = System.currentTimeMillis()
                     media3Controller?.selectAutoVideoQuality()
-                    transientOsdText = "Kalite: Otomatik"
+                    emitOsd(PlayerOsdIconType.INFO, "Kalite", "Otomatik")
                 },
                 onSelectAudioTrack = { audioTrack ->
                     lastInteractionTick = System.currentTimeMillis()
                     media3Controller?.selectAudioTrack(audioTrack)
+                    emitOsd(PlayerOsdIconType.AUDIO, "Ses", audioTrack.displayName)
                 },
                 onSelectAutoAudioTrack = {
                     lastInteractionTick = System.currentTimeMillis()
                     media3Controller?.selectAutoAudio()
+                    emitOsd(PlayerOsdIconType.AUDIO, "Ses", "Otomatik")
                 },
                 onOpenSourcesFromAudio = {
                     lastInteractionTick = System.currentTimeMillis()
-                    lastOpenedMenuOrigin = sourcesButtonFocus
+                    lastOpenedMenuOrigin = if (isMedia3Active) focusTargets.sourceButtonFocus else focusTargets.topSourcesButtonFocus
                     activeTopRightMenu = PlayerTopRightMenu.SOURCES
+                },
+                onSelectPlaybackSpeed = { speed ->
+                    lastInteractionTick = System.currentTimeMillis()
+                    val ok = media3Controller?.setPlaybackSpeed(speed) == true
+                    if (ok) {
+                        emitOsd(
+                            PlayerOsdIconType.SPEED,
+                            "Oynatma Hızı",
+                            PlaybackSpeedPreset.formatLabel(speed)
+                        )
+                    } else {
+                        emitOsd(
+                            PlayerOsdIconType.SPEED,
+                            "Hız Uygulanamadı",
+                            "Bu akış hız değişimini desteklemiyor"
+                        )
+                    }
+                },
+                onSaveDefaultPlaybackSpeed = { speed ->
+                    lastInteractionTick = System.currentTimeMillis()
+                    val norm = PlaybackSpeedPreset.normalizeSpeed(speed)
+                    scope.launch {
+                        repository.updatePreferences { prefs ->
+                            prefs.copy(defaultPlaybackSpeed = norm)
+                        }
+                    }
+                    emitOsd(
+                        PlayerOsdIconType.SPEED,
+                        "Varsayılan Hız Kaydedildi",
+                        PlaybackSpeedPreset.formatLabel(norm)
+                    )
+                },
+                onSelectResizeMode = { mode ->
+                    lastInteractionTick = System.currentTimeMillis()
+                    media3Controller?.setResizeMode(mode)
+                    emitOsd(PlayerOsdIconType.RESIZE, "Ekran Boyutu", mode.label)
+                },
+                onSaveDefaultResizeMode = { mode ->
+                    lastInteractionTick = System.currentTimeMillis()
+                    scope.launch {
+                        repository.updatePreferences { prefs ->
+                            prefs.copy(defaultResizeMode = mode.name)
+                        }
+                    }
+                    emitOsd(PlayerOsdIconType.RESIZE, "Varsayılan Boyut Kaydedildi", mode.shortLabel)
+                },
+                canOpenExternalPlayer = canOpenExternal,
+                externalPlayerUnavailableReason = externalReason,
+                onOpenExternalPlayer = {
+                    val link = activeCloudLink
+                    if (link != null && installedExternalPlayers.isNotEmpty()) {
+                        activeTopRightMenu = PlayerTopRightMenu.NONE
+                        val reqPreview = com.keyif.tv.domain.player.ExternalPlayerRequest(
+                            title = link.label,
+                            streamUrl = link.url,
+                            mimeType = ExternalPlaybackCompatibility.resolveVideoMimeType(link),
+                            headers = link.headers,
+                            referer = link.referer,
+                            cookies = link.cookies,
+                            hasDrm = link.drmConfig != null,
+                            isDirectStream = link.isDirectStream
+                        )
+                        val warnings = linkedMapOf<String, String>()
+                        installedExternalPlayers.forEach { player ->
+                            val compat = ExternalPlaybackCompatibility.evaluate(reqPreview, player.capabilities, player.displayName)
+                            if (compat is ExternalCompatibilityResult.Blocked) {
+                                warnings[player.packageName] = compat.reason
+                            }
+                        }
+                        chooserAskState = PlaybackRouteDecision.AskPlayerChoice(
+                            installedPlayers = installedExternalPlayers,
+                            linkCompatibilityWarnings = warnings
+                        )
+                        activeRoute = ActivePlaybackRoute.CHOOSER
+                    }
                 },
                 onSelectSubtitleTrack = { subtitleTrack ->
                     lastInteractionTick = System.currentTimeMillis()
+                    hasSessionSubtitleOverride = true
+                    preferredSubtitleDisabled = false
                     media3Controller?.selectSubtitleTrack(subtitleTrack)
+                    emitOsd(PlayerOsdIconType.SUBTITLE, "Altyazı", subtitleTrack.displayName)
                 },
                 onDisableSubtitles = {
                     lastInteractionTick = System.currentTimeMillis()
+                    hasSessionSubtitleOverride = true
                     preferredSubtitleDisabled = true
                     media3Controller?.disableSubtitles()
+                    emitOsd(PlayerOsdIconType.SUBTITLE, "Altyazı", "Kapalı")
                 },
                 onAdjustSubtitleOffset = { deltaMs ->
                     lastInteractionTick = System.currentTimeMillis()
@@ -2213,6 +2597,8 @@ fun TvPlayerScreen(
                 },
                 onSelectSearchedSubtitle = { result ->
                     lastInteractionTick = System.currentTimeMillis()
+                    hasSessionSubtitleOverride = true
+                    preferredSubtitleDisabled = false
                     media3Controller?.attachSearchResultSubtitle(result)
                 },
                 onUpdateSubtitleAppearance = { nextAppearance ->
@@ -2229,6 +2615,7 @@ fun TvPlayerScreen(
                 },
                 onPickLocalSubtitleFile = {
                     lastInteractionTick = System.currentTimeMillis()
+                    hasSessionSubtitleOverride = true
                     isDocumentPickerOpen = true
                     runCatching {
                         openSubtitleDocumentLauncher.launch(
@@ -2261,6 +2648,7 @@ fun TvPlayerScreen(
                 onSelectEpisode = { seasonNum, episodeNum ->
                     saveCurrentEpisodeIfStarted()
                     hasManualSourceSelection = false
+                    forceInternalForSession = false
                     usingCloudStreamLink = false
                     cloudSession = null
                     activeSeason = seasonNum
@@ -2275,113 +2663,6 @@ fun TvPlayerScreen(
                     activeTopRightMenu = PlayerTopRightMenu.NONE
                 }
             )
-        }
-    }
-}
-
-@Composable
-internal fun PlayerTopRightActionButtons(
-    mediaType: MediaType,
-    isMedia3Active: Boolean,
-    trackState: PlayerTrackState,
-    activeTopRightMenu: PlayerTopRightMenu,
-    subtitlesAudioButtonFocus: FocusRequester,
-    sourcesButtonFocus: FocusRequester,
-    episodesButtonFocus: FocusRequester,
-    onToggleSubtitlesAudio: () -> Unit,
-    onToggleSources: () -> Unit,
-    onToggleEpisodes: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier.focusRestorer(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (isMedia3Active) {
-            val subtitlesAudioOpen = activeTopRightMenu == PlayerTopRightMenu.SUBTITLES
-            val hasActiveSubOrMultiAudio = trackState.selectedSubtitleTrack != null ||
-                trackState.subtitleOffsetMs != 0L ||
-                trackState.hasMultipleAudioTracks
-            KeyifTvOutlinedButton(
-                onClick = onToggleSubtitlesAudio,
-                containerColor = if (subtitlesAudioOpen) KeyifTvColors.PrimaryAmber else Color.Transparent,
-                contentColor = if (subtitlesAudioOpen) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
-                borderColor = if (subtitlesAudioOpen || hasActiveSubOrMultiAudio) {
-                    KeyifTvColors.PrimaryAmber
-                } else {
-                    KeyifTvColors.HairlineBorder
-                },
-                focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                modifier = Modifier
-                    .focusRequester(subtitlesAudioButtonFocus)
-                    .testTag("player_subtitles_audio_menu_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Subtitles,
-                    contentDescription = null,
-                    tint = if (subtitlesAudioOpen) Color(0xFF0B0E14) else KeyifTvColors.PrimaryAmber,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = "Altyazı / Ses",
-                    maxLines = 1,
-                    modifier = Modifier.padding(start = 6.dp)
-                )
-            }
-        }
-
-        val sourcesOpen = activeTopRightMenu == PlayerTopRightMenu.SOURCES
-        KeyifTvOutlinedButton(
-            onClick = onToggleSources,
-            containerColor = if (sourcesOpen) KeyifTvColors.PrimaryAmber else Color.Transparent,
-            contentColor = if (sourcesOpen) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
-            borderColor = KeyifTvColors.PrimaryAmber,
-            focusedBorderColor = KeyifTvColors.PrimaryAmber,
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-            modifier = Modifier
-                .focusRequester(sourcesButtonFocus)
-                .testTag("player_sources_menu_button")
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Tune,
-                contentDescription = null,
-                tint = if (sourcesOpen) Color(0xFF0B0E14) else KeyifTvColors.PrimaryAmber,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = "Kaynaklar",
-                maxLines = 1,
-                modifier = Modifier.padding(start = 6.dp)
-            )
-        }
-
-        if (mediaType == MediaType.TV) {
-            val episodesOpen = activeTopRightMenu == PlayerTopRightMenu.EPISODES
-            KeyifTvOutlinedButton(
-                onClick = onToggleEpisodes,
-                containerColor = if (episodesOpen) KeyifTvColors.PrimaryAmber else Color.Transparent,
-                contentColor = if (episodesOpen) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
-                borderColor = KeyifTvColors.PrimaryAmber,
-                focusedBorderColor = KeyifTvColors.PrimaryAmber,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                modifier = Modifier
-                    .focusRequester(episodesButtonFocus)
-                    .testTag("player_episodes_menu_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.List,
-                    contentDescription = null,
-                    tint = if (episodesOpen) Color(0xFF0B0E14) else KeyifTvColors.PrimaryAmber,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = "Sezon & Bölümler",
-                    maxLines = 1,
-                    modifier = Modifier.padding(start = 6.dp)
-                )
-            }
         }
     }
 }

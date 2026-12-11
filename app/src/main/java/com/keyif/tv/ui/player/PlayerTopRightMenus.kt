@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,11 +33,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,7 +69,9 @@ import com.keyif.tv.domain.model.EpisodeWatchHistory
 import com.keyif.tv.domain.model.TvEpisodeItem
 import com.keyif.tv.domain.model.TvSeasonSummary
 import com.keyif.tv.domain.model.formatWatchMinuteLabel
+import com.keyif.tv.domain.player.PlaybackSpeedPreset
 import com.keyif.tv.domain.player.PlayerAudioTrack
+import com.keyif.tv.domain.player.PlayerResizeMode
 import com.keyif.tv.domain.player.PlayerSubtitleTrack
 import com.keyif.tv.domain.player.PlayerTrackState
 import com.keyif.tv.domain.player.PlayerVideoQualityTrack
@@ -79,6 +85,7 @@ import com.keyif.tv.ui.components.KeyifTvOutlinedButton
 import com.keyif.tv.ui.components.tmdbImageUrl
 import com.keyif.tv.ui.theme.KeyifTvColors
 import com.keyif.tv.ui.theme.TvOverscan
+import kotlin.math.abs
 
 enum class PlayerTopRightMenu {
     NONE,
@@ -86,6 +93,8 @@ enum class PlayerTopRightMenu {
     EPISODES,
     SUBTITLES,
     AUDIO,
+    SPEED,
+    RESIZE,
     SYNC
 }
 
@@ -110,6 +119,13 @@ fun PlayerTopRightMenuHost(
     onSelectAudioTrack: (PlayerAudioTrack) -> Unit = {},
     onSelectAutoAudioTrack: () -> Unit = {},
     onOpenSourcesFromAudio: () -> Unit = {},
+    onSelectPlaybackSpeed: (Float) -> Unit = {},
+    onSaveDefaultPlaybackSpeed: (Float) -> Unit = {},
+    onSelectResizeMode: (PlayerResizeMode) -> Unit = {},
+    onSaveDefaultResizeMode: (PlayerResizeMode) -> Unit = {},
+    canOpenExternalPlayer: Boolean = false,
+    externalPlayerUnavailableReason: String? = null,
+    onOpenExternalPlayer: () -> Unit = {},
     onSelectSubtitleTrack: (PlayerSubtitleTrack) -> Unit = {},
     onDisableSubtitles: () -> Unit = {},
     onAdjustSubtitleOffset: (Long) -> Unit = {},
@@ -205,6 +221,9 @@ fun PlayerTopRightMenuHost(
                         trackState = trackState,
                         onSelectVideoQualityTrack = onSelectVideoQualityTrack,
                         onSelectAutoVideoQuality = onSelectAutoVideoQuality,
+                        canOpenExternalPlayer = canOpenExternalPlayer,
+                        externalPlayerUnavailableReason = externalPlayerUnavailableReason,
+                        onOpenExternalPlayer = onOpenExternalPlayer,
                         closeFocusRequester = closeFocusRequester,
                         primaryContentFocusRequester = contentFocusRequester,
                         onSelectSource = onSelectSource,
@@ -265,6 +284,38 @@ fun PlayerTopRightMenuHost(
                         onDismiss = onDismiss
                     )
                 }
+                PlayerTopRightMenu.SPEED -> {
+                    SpeedFloatingCardContent(
+                        currentSpeed = trackState.playbackSpeed,
+                        closeFocusRequester = closeFocusRequester,
+                        primaryContentFocusRequester = contentFocusRequester,
+                        onSelectSpeed = { speed ->
+                            onMenuInteraction()
+                            onSelectPlaybackSpeed(speed)
+                        },
+                        onSaveDefaultSpeed = { speed ->
+                            onMenuInteraction()
+                            onSaveDefaultPlaybackSpeed(speed)
+                        },
+                        onDismiss = onDismiss
+                    )
+                }
+                PlayerTopRightMenu.RESIZE -> {
+                    ResizeFloatingCardContent(
+                        currentResizeMode = trackState.resizeMode,
+                        closeFocusRequester = closeFocusRequester,
+                        primaryContentFocusRequester = contentFocusRequester,
+                        onSelectResizeMode = { mode ->
+                            onMenuInteraction()
+                            onSelectResizeMode(mode)
+                        },
+                        onSaveDefaultResizeMode = { mode ->
+                            onMenuInteraction()
+                            onSaveDefaultResizeMode(mode)
+                        },
+                        onDismiss = onDismiss
+                    )
+                }
                 PlayerTopRightMenu.SYNC -> {
                     SyncFloatingCardContent(
                         trackState = trackState,
@@ -298,6 +349,9 @@ private fun SourcesFloatingCardContent(
     trackState: PlayerTrackState,
     onSelectVideoQualityTrack: (PlayerVideoQualityTrack) -> Unit,
     onSelectAutoVideoQuality: () -> Unit,
+    canOpenExternalPlayer: Boolean,
+    externalPlayerUnavailableReason: String?,
+    onOpenExternalPlayer: () -> Unit,
     closeFocusRequester: FocusRequester,
     primaryContentFocusRequester: FocusRequester,
     onSelectSource: (Int) -> Unit,
@@ -383,6 +437,48 @@ private fun SourcesFloatingCardContent(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
+        if (canOpenExternalPlayer || !externalPlayerUnavailableReason.isNullOrBlank()) {
+            item(key = "external_player_bridge_action") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(KeyifTvColors.Surface.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+                        .border(1.dp, KeyifTvColors.HairlineBorder, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    KeyifTvOutlinedButton(
+                        onClick = onOpenExternalPlayer,
+                        enabled = canOpenExternalPlayer,
+                        borderColor = if (canOpenExternalPlayer) KeyifTvColors.PrimaryAmber else KeyifTvColors.HairlineBorder,
+                        focusedBorderColor = KeyifTvColors.PrimaryAmber,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("player_open_external_from_sources")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Harici Oynatıcıda Aç",
+                            modifier = Modifier.padding(start = 8.dp)
+                        )
+                    }
+                    if (!canOpenExternalPlayer && !externalPlayerUnavailableReason.isNullOrBlank()) {
+                        Text(
+                            text = externalPlayerUnavailableReason,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = KeyifTvColors.TextSecondary,
+                            modifier = Modifier.testTag("player_external_unavailable_reason")
+                        )
+                    }
+                }
+            }
+        }
+
         if (trackState.hasMultipleVideoQualities) {
             item(key = "video_quality_section") {
                 Column(
@@ -961,3 +1057,251 @@ private fun EpisodeThumbnailPlaceholder() {
         )
     }
 }
+
+@Composable
+private fun ColumnScope.SpeedFloatingCardContent(
+    currentSpeed: Float,
+    closeFocusRequester: FocusRequester,
+    primaryContentFocusRequester: FocusRequester,
+    onSelectSpeed: (Float) -> Unit,
+    onSaveDefaultSpeed: (Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val normCurrent = PlaybackSpeedPreset.normalizeSpeed(currentSpeed)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Speed,
+                contentDescription = null,
+                tint = KeyifTvColors.PrimaryAmber,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = "Oynatma Hızı",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = KeyifTvColors.TextPrimary
+                )
+                Text(
+                    text = "Aktif: ${PlaybackSpeedPreset.formatLabel(normCurrent)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = KeyifTvColors.PrimaryAmber
+                )
+            }
+        }
+        KeyifTvOutlinedButton(
+            onClick = onDismiss,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier
+                .focusRequester(closeFocusRequester)
+                .testTag("player_close_menu_button")
+        ) {
+            Icon(Icons.Filled.Close, contentDescription = "Kapat", modifier = Modifier.size(16.dp))
+            Text("Kapat", modifier = Modifier.padding(start = 4.dp))
+        }
+    }
+
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .weight(1f, fill = false)
+            .fillMaxWidth()
+            .testTag("player_speed_menu_list")
+    ) {
+        itemsIndexed(PlaybackSpeedPreset.SUPPORTED_SPEEDS, key = { _, s -> "speed_$s" }) { idx, speed ->
+            val selected = abs(normCurrent - speed) < 0.02f
+            val label = buildString {
+                append(PlaybackSpeedPreset.formatLabel(speed))
+                if (abs(speed - 1.0f) < 0.01f) append(" (Normal)")
+            }
+            KeyifTvButton(
+                onClick = { onSelectSpeed(speed) },
+                containerColor = if (selected) KeyifTvColors.PrimaryAmber else KeyifTvColors.Surface,
+                contentColor = if (selected) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
+                focusedContainerColor = Color(0xFFFBBF24),
+                focusedContentColor = Color(0xFF0B0E14),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if ((selected) || (idx == 0 && PlaybackSpeedPreset.SUPPORTED_SPEEDS.none { abs(normCurrent - it) < 0.02f })) {
+                            Modifier.focusRequester(primaryContentFocusRequester)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .testTag("player_speed_option_${PlaybackSpeedPreset.formatLabel(speed)}")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    if (selected) {
+                        Text(
+                            text = "Aktif",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    KeyifTvOutlinedButton(
+        onClick = { onSaveDefaultSpeed(normCurrent) },
+        borderColor = KeyifTvColors.PrimaryAmber,
+        focusedBorderColor = KeyifTvColors.PrimaryAmber,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("player_speed_save_default_button")
+    ) {
+        Text("Varsayılan Hız Olarak Kaydet (${PlaybackSpeedPreset.formatLabel(normCurrent)})")
+    }
+}
+
+@Composable
+private fun ColumnScope.ResizeFloatingCardContent(
+    currentResizeMode: PlayerResizeMode,
+    closeFocusRequester: FocusRequester,
+    primaryContentFocusRequester: FocusRequester,
+    onSelectResizeMode: (PlayerResizeMode) -> Unit,
+    onSaveDefaultResizeMode: (PlayerResizeMode) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Filled.AspectRatio,
+                contentDescription = null,
+                tint = KeyifTvColors.PrimaryAmber,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = "Ekran Boyutu / Oran",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = KeyifTvColors.TextPrimary
+                )
+                Text(
+                    text = "Aktif: ${currentResizeMode.label}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = KeyifTvColors.PrimaryAmber
+                )
+            }
+        }
+        KeyifTvOutlinedButton(
+            onClick = onDismiss,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier
+                .focusRequester(closeFocusRequester)
+                .testTag("player_close_menu_button")
+        ) {
+            Icon(Icons.Filled.Close, contentDescription = "Kapat", modifier = Modifier.size(16.dp))
+            Text("Kapat", modifier = Modifier.padding(start = 4.dp))
+        }
+    }
+
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .weight(1f, fill = false)
+            .fillMaxWidth()
+            .testTag("player_resize_menu_list")
+    ) {
+        itemsIndexed(PlayerResizeMode.entries, key = { _, m -> m.name }) { _, mode ->
+            val selected = mode == currentResizeMode
+            val description = when (mode) {
+                PlayerResizeMode.FIT -> "Video oranını koruyarak ekrana sığdırır"
+                PlayerResizeMode.FILL -> "Görüntüyü ekran sınırlarına doldurur"
+                PlayerResizeMode.ZOOM -> "Kenar boşluklarını ortadan kaldırmak için yakınlaştırır"
+                PlayerResizeMode.ORIGINAL -> "Akışın doğal en-boy oranını korur"
+                PlayerResizeMode.RATIO_16_9 -> "Görüntüyü sabit 16:9 çerçeveye hizalar"
+            }
+            KeyifTvButton(
+                onClick = { onSelectResizeMode(mode) },
+                containerColor = if (selected) KeyifTvColors.PrimaryAmber else KeyifTvColors.Surface,
+                contentColor = if (selected) Color(0xFF0B0E14) else KeyifTvColors.TextPrimary,
+                focusedContainerColor = Color(0xFFFBBF24),
+                focusedContentColor = Color(0xFF0B0E14),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (selected) {
+                            Modifier.focusRequester(primaryContentFocusRequester)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .testTag("player_resize_option_${mode.name.lowercase()}")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = mode.label,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = description,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) Color(0xFF0B0E14).copy(alpha = 0.78f) else KeyifTvColors.TextSecondary,
+                            maxLines = 2
+                        )
+                    }
+                    if (selected) {
+                        Text(
+                            text = "Aktif",
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(start = 8.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    KeyifTvOutlinedButton(
+        onClick = { onSaveDefaultResizeMode(currentResizeMode) },
+        borderColor = KeyifTvColors.PrimaryAmber,
+        focusedBorderColor = KeyifTvColors.PrimaryAmber,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("player_resize_save_default_button")
+    ) {
+        Text("Varsayılan Boyut Olarak Kaydet (${currentResizeMode.shortLabel})")
+    }
+}
+

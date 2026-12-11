@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.keyif.tv.cloudstream.CloudStreamPluginPreferencesSnapshot
@@ -18,6 +19,9 @@ import com.keyif.tv.domain.model.TmdbAccountSession
 import com.keyif.tv.domain.model.UserPreferences
 import com.keyif.tv.domain.player.AudioMetadataResolver
 import com.keyif.tv.domain.player.PlaybackQualityFilter
+import com.keyif.tv.domain.player.PlaybackSpeedPreset
+import com.keyif.tv.domain.player.PlayerMode
+import com.keyif.tv.domain.player.PlayerResizeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -62,6 +66,12 @@ class UserPreferencesRepository(private val context: Context) : CloudStreamPrefe
         val MIN_PLAYBACK_QUALITY = intPreferencesKey("min_playback_quality")
         val MAX_PLAYBACK_QUALITY = intPreferencesKey("max_playback_quality")
         val PREFERRED_AUDIO_LANGUAGE = stringPreferencesKey("preferred_audio_language")
+        val PLAYER_MODE = stringPreferencesKey("player_mode")
+        val PREFERRED_EXTERNAL_PLAYER_PACKAGE = stringPreferencesKey("preferred_external_player_package")
+        val PREFERRED_SUBTITLE_LANGUAGE = stringPreferencesKey("preferred_subtitle_language")
+        val DEFAULT_PLAYBACK_SPEED = floatPreferencesKey("default_playback_speed")
+        val DEFAULT_RESIZE_MODE = stringPreferencesKey("default_resize_mode")
+        val DEFAULT_SUBTITLE_OFFSET_MS = longPreferencesKey("default_subtitle_offset_ms")
     }
 
     private fun decodePreferences(prefs: Preferences): UserPreferences {
@@ -107,8 +117,20 @@ class UserPreferencesRepository(private val context: Context) : CloudStreamPrefe
             subtitleBgOpacity = prefs[Keys.SUBTITLE_BG_OPACITY] ?: "SOFT",
             minPlaybackQuality = qualityRange.minQuality,
             maxPlaybackQuality = qualityRange.maxQuality,
-            preferredAudioLanguage = AudioMetadataResolver.normalizeLanguageCode(prefs[Keys.PREFERRED_AUDIO_LANGUAGE])
+            preferredAudioLanguage = AudioMetadataResolver.normalizeLanguageCode(prefs[Keys.PREFERRED_AUDIO_LANGUAGE]),
+            playerMode = PlayerMode.fromName(prefs[Keys.PLAYER_MODE]).name,
+            preferredExternalPlayerPackage = prefs[Keys.PREFERRED_EXTERNAL_PLAYER_PACKAGE]?.trim().orEmpty(),
+            preferredSubtitleLanguage = decodePreferredSubtitleLanguage(prefs[Keys.PREFERRED_SUBTITLE_LANGUAGE]),
+            defaultPlaybackSpeed = PlaybackSpeedPreset.normalizeSpeed(prefs[Keys.DEFAULT_PLAYBACK_SPEED] ?: 1.0f),
+            defaultResizeMode = PlayerResizeMode.fromName(prefs[Keys.DEFAULT_RESIZE_MODE]).name,
+            defaultSubtitleOffsetMs = (prefs[Keys.DEFAULT_SUBTITLE_OFFSET_MS] ?: 0L).coerceIn(-30_000L, 30_000L)
         )
+    }
+
+    private fun decodePreferredSubtitleLanguage(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.equals("off", ignoreCase = true)) return "off"
+        return AudioMetadataResolver.normalizeLanguageCode(trimmed)
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.userPrefsDataStore.data.map(::decodePreferences)
@@ -185,6 +207,22 @@ class UserPreferencesRepository(private val context: Context) : CloudStreamPrefe
             } else {
                 prefs[Keys.PREFERRED_AUDIO_LANGUAGE] = normalizedAudioLang
             }
+            prefs[Keys.PLAYER_MODE] = PlayerMode.fromName(updated.playerMode).name
+            val cleanExtPkg = updated.preferredExternalPlayerPackage.trim()
+            if (cleanExtPkg.isBlank()) {
+                prefs.remove(Keys.PREFERRED_EXTERNAL_PLAYER_PACKAGE)
+            } else {
+                prefs[Keys.PREFERRED_EXTERNAL_PLAYER_PACKAGE] = cleanExtPkg
+            }
+            val cleanSubPref = decodePreferredSubtitleLanguage(updated.preferredSubtitleLanguage)
+            if (cleanSubPref.isBlank()) {
+                prefs.remove(Keys.PREFERRED_SUBTITLE_LANGUAGE)
+            } else {
+                prefs[Keys.PREFERRED_SUBTITLE_LANGUAGE] = cleanSubPref
+            }
+            prefs[Keys.DEFAULT_PLAYBACK_SPEED] = PlaybackSpeedPreset.normalizeSpeed(updated.defaultPlaybackSpeed)
+            prefs[Keys.DEFAULT_RESIZE_MODE] = PlayerResizeMode.fromName(updated.defaultResizeMode).name
+            prefs[Keys.DEFAULT_SUBTITLE_OFFSET_MS] = updated.defaultSubtitleOffsetMs.coerceIn(-30_000L, 30_000L)
         }
     }
 }

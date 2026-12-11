@@ -91,7 +91,7 @@ class AppContainer(application: Application) {
                     description = ProjectApiConfig.DEFAULT_CLOUDSTREAM_REPO_DESCRIPTION,
                     shortCode = ProjectApiConfig.DEFAULT_CLOUDSTREAM_REPO_SHORT_CODE,
                     autoGrantConsent = true,
-                    autoEnableCompatiblePlugins = true
+                    autoEnableCompatiblePlugins = false
                 )
             )
         )

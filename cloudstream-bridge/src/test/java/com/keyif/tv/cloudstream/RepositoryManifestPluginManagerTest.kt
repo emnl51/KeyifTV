@@ -508,6 +508,93 @@ class RepositoryManifestPluginManagerTest {
     }
 
     @Test
+    fun `built-in BigBull repo with autoEnableCompatiblePlugins false syncs catalog with consent without auto-installing plugins`() = runTest {
+        val bigBullUrl = "https://repo.bigbullapp.com/repo.json"
+        val fakeClient = buildFakeClient(
+            mapOf(
+                bigBullUrl to MockPayload.Json(
+                    """
+                    {
+                      "name": "BigBull App",
+                      "description": "Varsayılan Depo",
+                      "manifestVersion": 1,
+                      "pluginLists": ["https://repo.bigbullapp.com/plugins.json"]
+                    }
+                    """.trimIndent()
+                ),
+                "https://repo.bigbullapp.com/plugins.json" to MockPayload.Json(
+                    """
+                    [
+                      {
+                        "name": "BigBullManualOne",
+                        "internalName": "BigBullManualOne",
+                        "url": "https://repo.bigbullapp.com/manual1.cs3",
+                        "version": 1,
+                        "apiVersion": 1,
+                        "status": 1,
+                        "sha256": "$cs3Sha256"
+                      },
+                      {
+                        "name": "BigBullManualTwo",
+                        "internalName": "BigBullManualTwo",
+                        "url": "https://repo.bigbullapp.com/manual2.cs3",
+                        "version": 1,
+                        "apiVersion": 1,
+                        "status": 1,
+                        "sha256": "$cs3Sha256"
+                      }
+                    ]
+                    """.trimIndent()
+                ),
+                "https://repo.bigbullapp.com/manual1.cs3" to MockPayload.Binary(cs3Bytes)
+            )
+        )
+        val spec = BuiltInCloudStreamRepoSpec(
+            url = bigBullUrl,
+            name = "BigBull App",
+            description = "Varsayılan depo",
+            shortCode = "bigbull",
+            autoGrantConsent = true,
+            autoEnableCompatiblePlugins = false
+        )
+        val store = InMemoryPrefsStore()
+        val loader = CloudStreamPluginLoader(
+            context = context,
+            classLoaderFactory = { _, parent ->
+                URLClassLoader(arrayOf(jvmJarFile.toURI().toURL()), parent).also { openedLoaders += it }
+            }
+        )
+        val manager = CloudStreamPluginManager(
+            manifestClient = RepositoryManifestClient(fakeClient),
+            downloadManager = PluginDownloadManager(context, fakeClient, loader, testRootDir),
+            pluginLoader = loader,
+            preferencesStore = store,
+            defaultBuiltInRepos = listOf(spec)
+        )
+
+        manager.initializeFromStorage()
+        manager.syncAndActivateBuiltInRepositoriesIfNeeded()
+
+        val syncedRepo = manager.state.value.repositories.single()
+        assertEquals(bigBullUrl, syncedRepo.url)
+        assertTrue(syncedRepo.isBuiltIn)
+        assertTrue(syncedRepo.consentGranted)
+        assertTrue(syncedRepo.enabled)
+
+        // Plugins are listed in the catalog, but none are auto-installed or auto-enabled
+        assertEquals(2, manager.state.value.plugins.size)
+        assertTrue(manager.state.value.plugins.none { it.enabled })
+        assertTrue(manager.state.value.loadedPluginIds.isEmpty())
+        assertTrue(CloudStreamProviderRegistry.allApis().isEmpty())
+
+        // User can manually install and enable any listed plugin with 1 click (no consent blocker)
+        val outcome = manager.enablePlugin("BigBullManualOne")
+        assertTrue(outcome is PluginLoadOutcome.Success)
+        assertEquals(setOf("BigBullManualOne"), manager.state.value.loadedPluginIds)
+        assertNotNull(CloudStreamProviderRegistry.getApiByName("SampleProvider"))
+    }
+
+    @Test
     fun `short code resolution handles preset dictionary, cutt_ly HTTPS redirects, security blocks, and duplicates`() = runTest {
         val fakeClient = buildFakeClient(
             mapOf(

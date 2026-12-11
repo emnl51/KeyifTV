@@ -50,17 +50,17 @@ class PlayerControlsAndMenusRobolectricTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `Original top-right buttons, Media3 track summary, and WebView bottom status bar work together`() {
+    fun `Unified CloudStreamInternalPlayerOverlay renders top bar, center controls, seekbar, and 6-button bottom strip`() {
         var isMedia3 by mutableStateOf(true)
         var mediaType by mutableStateOf(MediaType.MOVIE)
-        var subtitlesAudioClicks = 0
-        var sourcesClicks = 0
-        var episodesClicks = 0
+        var openedMenu by mutableStateOf<PlayerTopRightMenu?>(null)
         val trackState by mutableStateOf(
             PlayerTrackState(
                 isPlaying = true,
                 videoQualityLabel = "1080p",
                 isAutoVideoQualitySelected = true,
+                playbackSpeed = 1.25f,
+                resizeMode = com.keyif.tv.domain.player.PlayerResizeMode.FIT,
                 audioTracks = listOf(
                     PlayerAudioTrack("a0", 0, 0, "tr", "Türkçe", "Stereo", "AAC", isSupported = true, isSelected = true),
                     PlayerAudioTrack("a1", 0, 1, "en", "İngilizce", "5.1", "E-AC-3", isSupported = true, isSelected = false)
@@ -73,101 +73,108 @@ class PlayerControlsAndMenusRobolectricTest {
 
         composeRule.setContent {
             KeyifTvTheme {
-                val subtitlesAudioFocus = remember { FocusRequester() }
-                val sourcesFocus = remember { FocusRequester() }
-                val episodesFocus = remember { FocusRequester() }
-                androidx.compose.foundation.layout.Column {
-                    PlayerTopRightActionButtons(
-                        mediaType = mediaType,
-                        isMedia3Active = isMedia3,
-                        trackState = trackState,
-                        activeTopRightMenu = PlayerTopRightMenu.NONE,
-                        subtitlesAudioButtonFocus = subtitlesAudioFocus,
-                        sourcesButtonFocus = sourcesFocus,
-                        episodesButtonFocus = episodesFocus,
-                        onToggleSubtitlesAudio = { subtitlesAudioClicks++ },
-                        onToggleSources = { sourcesClicks++ },
-                        onToggleEpisodes = { episodesClicks++ }
-                    )
-                    if (isMedia3) {
-                        PlayerMedia3TrackSummaryLine(
-                            trackState = trackState,
-                            activeSourceTitle = "Test Kaynak"
-                        )
-                    } else {
-                        PlayerBottomControlBar(
-                            isMedia3Active = false,
-                            isTrailerMode = false,
-                            activeSourceTitle = "Test Kaynak",
-                            trackState = trackState
-                        )
-                    }
-                }
+                val focusTargets = remember { PlayerControlFocusTargets() }
+                CloudStreamInternalPlayerOverlay(
+                    mediaTitle = "Test Yapım",
+                    mediaType = mediaType,
+                    episodeLabel = if (mediaType == MediaType.TV) "S01 B02" else "",
+                    qualityBadge = "1080p",
+                    activeSourceTitle = "Test Kaynak",
+                    statusSubtitleText = "Test Kaynak · İzlenen: 01:00",
+                    isTrailerMode = false,
+                    isMedia3Active = isMedia3,
+                    isBuffering = false,
+                    controlsVisible = true,
+                    isControlsLocked = false,
+                    lockBadgeVisible = false,
+                    controlsFocusAllowed = true,
+                    activeMenu = PlayerTopRightMenu.NONE,
+                    trackState = trackState,
+                    positionMs = 60_000L,
+                    durationMs = 180_000L,
+                    bufferedPositionMs = 90_000L,
+                    isSeeking = false,
+                    seekPreviewPositionMs = 60_000L,
+                    seekDeltaAccumulatedMs = 0L,
+                    seekPreviewBitmap = null,
+                    rollbackNoticeMessage = null,
+                    osdEvent = null,
+                    focusTargets = focusTargets,
+                    onExit = {},
+                    onUnlockControls = {},
+                    onToggleLockControls = {},
+                    onTogglePlayPause = {},
+                    onSeekBy = {},
+                    onScrubStep = {},
+                    onScrubTo = { _, _ -> },
+                    onOpenMenu = { menu, _ -> openedMenu = menu },
+                    onUserInteraction = {}
+                )
             }
         }
 
-        // Movie Media3 mode shows Altyazı / Ses + Kaynaklar + track summary line (no center seekbar pills)
-        composeRule.onNodeWithTag("player_subtitles_audio_menu_button").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("player_sources_menu_button").assertIsDisplayed().performClick()
+        // Movie Media3 mode shows center controls, timeline, 6-button strip, and track summary
+        composeRule.onNodeWithTag("player_center_controls").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_seek_back_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_play_pause_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_seek_forward_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_seek_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_bottom_control_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_bottom_lock_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_bottom_resize_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_bottom_speed_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_bottom_subtitle_button").assertIsDisplayed().performClick()
+        assertEquals(PlayerTopRightMenu.SUBTITLES, openedMenu)
+        composeRule.onNodeWithTag("player_bottom_source_button").assertIsDisplayed().performClick()
+        assertEquals(PlayerTopRightMenu.SOURCES, openedMenu)
+        composeRule.onNodeWithTag("player_bottom_tracks_button").assertIsDisplayed().performClick()
+        assertEquals(PlayerTopRightMenu.AUDIO, openedMenu)
         composeRule.onNodeWithTag("player_episodes_menu_button").assertDoesNotExist()
-        assertEquals(1, subtitlesAudioClicks)
-        assertEquals(1, sourcesClicks)
-
         composeRule.onNodeWithTag("player_media3_hint_label").assertIsDisplayed()
-        composeRule.onNodeWithText("Oto · 1080p  ·  Ses: Türkçe  ·  Altyazı: Türkçe").assertIsDisplayed()
-        composeRule.onNodeWithTag("player_center_controls").assertDoesNotExist()
-        composeRule.onNodeWithTag("player_seek_back_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("player_play_pause_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("player_seek_forward_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("player_seek_bar").assertDoesNotExist()
 
-        // TV Media3 mode also shows Sezon & Bölümler
+        // TV Media3 mode shows Bölümler button in Top Bar
         composeRule.runOnIdle {
             mediaType = MediaType.TV
         }
         composeRule.onNodeWithTag("player_episodes_menu_button").assertIsDisplayed().performClick()
-        assertEquals(1, episodesClicks)
+        assertEquals(PlayerTopRightMenu.EPISODES, openedMenu)
 
-        // WebView mode hides Altyazı / Ses and shows clean WebView bottom status bar
+        // WebView mode hides Media3 center/seekbar/audio-subtitle controls honestly
         composeRule.runOnIdle {
             isMedia3 = false
         }
-        composeRule.onNodeWithTag("player_subtitles_audio_menu_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("player_center_controls").assertDoesNotExist()
+        composeRule.onNodeWithTag("player_seek_bar").assertDoesNotExist()
         composeRule.onNodeWithTag("player_webview_mode_label").assertIsDisplayed()
         composeRule.onNodeWithText("Web Oynatıcı · Test Kaynak").assertIsDisplayed()
     }
 
     @Test
-    fun `Media3 native PlayerView configures built-in controller and starts focus on timeline bar`() {
+    fun `Media3 PlayerView enforces single Compose control layer and applies resize modes`() {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        val playerView = androidx.media3.ui.PlayerView(context).apply {
-            useController = true
-            controllerAutoShow = false
-            controllerHideOnTouch = false
-            controllerShowTimeoutMs = 0
-            setShowPreviousButton(false)
-            setShowNextButton(false)
-            setShowSubtitleButton(false)
-            setShowShuffleButton(false)
-            setShowVrButton(false)
-            setShowRewindButton(true)
-            setShowFastForwardButton(true)
-            setFullscreenButtonClickListener(null)
-            descendantFocusability = android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS
-        }
-        configureNativeMedia3ControllerViews(playerView)
-        playerView.showController()
+        val playerView = androidx.media3.ui.PlayerView(context)
+        configureComposeControlledPlayerView(
+            playerView,
+            com.keyif.tv.domain.player.PlayerResizeMode.ZOOM
+        )
 
-        val timeBar = playerView.findViewById<android.view.View>(androidx.media3.ui.R.id.exo_progress)
-        val settingsBtn = playerView.findViewById<android.view.View>(androidx.media3.ui.R.id.exo_settings)
-        val fullscreenBtn = playerView.findViewById<android.view.View>(androidx.media3.ui.R.id.exo_fullscreen)
-        val overflowBtn = playerView.findViewById<android.view.View>(androidx.media3.ui.R.id.exo_overflow_show)
+        assertTrue(!playerView.useController)
+        assertTrue(!playerView.controllerAutoShow)
+        assertTrue(!playerView.isFocusable)
+        assertEquals(android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS, playerView.descendantFocusability)
+        assertEquals(
+            androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+            playerView.resizeMode
+        )
 
-        assertTrue(playerView.useController)
-        assertTrue(timeBar != null && timeBar.isFocusable)
-        assertEquals(android.view.View.GONE, settingsBtn?.visibility)
-        assertEquals(android.view.View.GONE, fullscreenBtn?.visibility)
-        assertEquals(android.view.View.GONE, overflowBtn?.visibility)
+        configureComposeControlledPlayerView(
+            playerView,
+            com.keyif.tv.domain.player.PlayerResizeMode.FILL
+        )
+        assertEquals(
+            androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL,
+            playerView.resizeMode
+        )
     }
 
     @Test
@@ -626,31 +633,56 @@ class PlayerControlsAndMenusRobolectricTest {
     }
 
     @Test
-    fun `WebView playback keeps top-right clean without custom audio button or bottom bar overlay`() {
+    fun `WebView playback keeps overlay honest without Media3 subtitle-speed-resize controls`() {
         composeRule.setContent {
             KeyifTvTheme {
-                val subtitlesAudioFocus = remember { FocusRequester() }
-                val sourcesFocus = remember { FocusRequester() }
-                val episodesFocus = remember { FocusRequester() }
-                PlayerTopRightActionButtons(
+                val focusTargets = remember { PlayerControlFocusTargets() }
+                CloudStreamInternalPlayerOverlay(
+                    mediaTitle = "Web Dizi",
                     mediaType = MediaType.TV,
+                    episodeLabel = "S01 B01",
+                    qualityBadge = "Web",
+                    activeSourceTitle = "VidLink",
+                    statusSubtitleText = "VidLink · İzlenen: 00:10",
+                    isTrailerMode = false,
                     isMedia3Active = false,
+                    isBuffering = false,
+                    controlsVisible = true,
+                    isControlsLocked = false,
+                    lockBadgeVisible = false,
+                    controlsFocusAllowed = true,
+                    activeMenu = PlayerTopRightMenu.NONE,
                     trackState = PlayerTrackState(),
-                    activeTopRightMenu = PlayerTopRightMenu.NONE,
-                    subtitlesAudioButtonFocus = subtitlesAudioFocus,
-                    sourcesButtonFocus = sourcesFocus,
-                    episodesButtonFocus = episodesFocus,
-                    onToggleSubtitlesAudio = {},
-                    onToggleSources = {},
-                    onToggleEpisodes = {}
+                    positionMs = 0L,
+                    durationMs = 0L,
+                    bufferedPositionMs = 0L,
+                    isSeeking = false,
+                    seekPreviewPositionMs = 0L,
+                    seekDeltaAccumulatedMs = 0L,
+                    seekPreviewBitmap = null,
+                    rollbackNoticeMessage = null,
+                    osdEvent = null,
+                    focusTargets = focusTargets,
+                    onExit = {},
+                    onUnlockControls = {},
+                    onToggleLockControls = {},
+                    onTogglePlayPause = {},
+                    onSeekBy = {},
+                    onScrubStep = {},
+                    onScrubTo = { _, _ -> },
+                    onOpenMenu = { _, _ -> },
+                    onUserInteraction = {}
                 )
             }
         }
 
-        composeRule.onNodeWithTag("player_subtitles_audio_menu_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("player_bottom_speed_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("player_bottom_resize_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("player_bottom_subtitle_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("player_bottom_tracks_button").assertDoesNotExist()
         composeRule.onNodeWithTag("player_sources_menu_button").assertIsDisplayed()
         composeRule.onNodeWithTag("player_episodes_menu_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("player_bottom_control_bar").assertDoesNotExist()
+        composeRule.onNodeWithTag("player_webview_mode_label").assertIsDisplayed()
     }
 
     @Test

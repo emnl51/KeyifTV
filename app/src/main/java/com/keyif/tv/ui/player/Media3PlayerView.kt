@@ -5,10 +5,11 @@ package com.keyif.tv.ui.player
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.util.Log
-import android.view.KeyEvent as AndroidKeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -19,15 +20,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
@@ -39,6 +33,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.ParserException
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
@@ -50,10 +45,9 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
-import androidx.media3.ui.DefaultTimeBar
 import androidx.media3.ui.PlayerView
-import androidx.media3.ui.R as Media3UiR
 import com.keyif.tv.cloudstream.ResolvedCloudStreamLink
 import com.keyif.tv.cloudstream.ResolvedSubtitleTrack
 import com.keyif.tv.data.remote.NetworkClientProvider
@@ -68,7 +62,9 @@ import com.keyif.tv.domain.player.ExternalSubtitleProcessor
 import com.keyif.tv.domain.player.InMemorySubtitleDataSource
 import com.keyif.tv.domain.player.InMemorySubtitleStore
 import com.keyif.tv.domain.player.Media3TrackInspector
+import com.keyif.tv.domain.player.PlaybackSpeedPreset
 import com.keyif.tv.domain.player.PlayerAudioTrack
+import com.keyif.tv.domain.player.PlayerResizeMode
 import com.keyif.tv.domain.player.PlayerSubtitleTrack
 import com.keyif.tv.domain.player.PlayerTrackState
 import com.keyif.tv.domain.player.PlayerVideoQualityTrack
@@ -99,8 +95,12 @@ class Media3PlayerController internal constructor(
     initialSubtitlesDisabled: Boolean = false,
     private val preferredSubtitleLanguage: String? = null,
     private val preferredAudioLanguage: String? = null,
+    initialPlaybackSpeed: Float = 1.0f,
+    initialResizeMode: PlayerResizeMode = PlayerResizeMode.FIT,
+    initialSubtitleOffsetMs: Long = 0L,
     private val playbackSessionKey: String = link.id,
     private val onAudioLanguagePreferenceSelected: (String) -> Unit = {},
+    private val onResizeModeApplied: (PlayerResizeMode) -> Unit = {},
     private val audioDiagnostics: AudioDiagnosticsTracker = AudioDiagnosticsTracker(),
     private val onBeforeSubtitleReload: () -> Unit,
     private val onTrackStateChanged: (PlayerTrackState) -> Unit
@@ -130,74 +130,17 @@ class Media3PlayerController internal constructor(
     private var activeAudioError: String? = null
     private var pendingAudioSelection: PendingAudioSelection? = null
     private var hasVideoOverride: Boolean = false
-    private var subtitleOffsetMs: Long = 0L
+    private var subtitleOffsetMs: Long = initialSubtitleOffsetMs.coerceIn(-30_000L, 30_000L)
+    private var currentPlaybackSpeed: Float = PlaybackSpeedPreset.normalizeSpeed(initialPlaybackSpeed)
+    private var currentResizeMode: PlayerResizeMode = initialResizeMode
     private var autoAppliedPreferredExternal: Boolean = false
     private var disposed: Boolean = false
 
     internal fun attachPlayerView(view: PlayerView?) {
         playerViewRef = view
-    }
-
-    internal fun syncControllerVisibility(
-        visible: Boolean,
-        focusTimelineOnShow: Boolean = false
-    ) {
-        val playerView = playerViewRef ?: return
-        if (visible) {
-            playerView.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
-            playerView.showController()
-            if (focusTimelineOnShow) {
-                focusTimelineBar()
-            }
-        } else {
-            if (playerView.hasFocus()) {
-                playerView.clearFocus()
-            }
-            playerView.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-            playerView.hideController()
+        if (view != null) {
+            configureComposeControlledPlayerView(view, currentResizeMode)
         }
-    }
-
-    internal fun focusTimelineBar(): Boolean {
-        val playerView = playerViewRef ?: return false
-        playerView.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
-        if (!playerView.isControllerFullyVisible) {
-            playerView.showController()
-        }
-        val immediate = requestFocusOnTimeBarOrPlayPause(playerView)
-        if (!immediate) {
-            playerView.post {
-                if (!disposed) {
-                    requestFocusOnTimeBarOrPlayPause(playerView)
-                }
-            }
-        }
-        return immediate
-    }
-
-    internal fun focusNativeControllerFromTop(): Boolean {
-        val playerView = playerViewRef ?: return false
-        playerView.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
-        if (!playerView.isControllerFullyVisible) {
-            playerView.showController()
-        }
-        val playPause = playerView.findViewById<View>(Media3UiR.id.exo_play_pause)
-        if (playPause != null && playPause.isShown && playPause.isFocusable && playPause.requestFocus()) {
-            return true
-        }
-        return focusTimelineBar()
-    }
-
-    private fun requestFocusOnTimeBarOrPlayPause(playerView: PlayerView): Boolean {
-        val timeBar = playerView.findViewById<View>(Media3UiR.id.exo_progress)
-        if (timeBar != null && timeBar.isShown && timeBar.isFocusable && timeBar.requestFocus()) {
-            return true
-        }
-        val playPause = playerView.findViewById<View>(Media3UiR.id.exo_play_pause)
-        if (playPause != null && playPause.isShown && playPause.isFocusable && playPause.requestFocus()) {
-            return true
-        }
-        return false
     }
 
     internal fun attachTextRenderer(renderer: SyncAwareTextRenderer) {
@@ -415,7 +358,7 @@ class Media3PlayerController internal constructor(
     internal fun publishTrackState(tracks: Tracks = exoPlayer.currentTracks) {
         val activeVideoOverride = hasVideoOverride ||
             exoPlayer.trackSelectionParameters.overrides.values.any { it.type == C.TRACK_TYPE_VIDEO }
-        val state = Media3TrackInspector.buildTrackState(
+        val baseState = Media3TrackInspector.buildTrackState(
             tracks = tracks,
             subtitlesDisabledByUser = subtitlesDisabledByUser,
             supportedExternalSubtitles = dynamicSupportedSubtitles.toList(),
@@ -431,6 +374,15 @@ class Media3PlayerController internal constructor(
             separateDubLinks = separateDubLinks,
             activeAudioError = activeAudioError,
             preferredAudioAutoSelected = preferredAudioAutoSelected
+        )
+        val seekable = isCurrentMediaItemSeekable()
+        val canPreviewFrames = seekable && PlayerSeekPreviewSupport.isFramePreviewSupported(link)
+        val state = baseState.copy(
+            playbackSpeed = currentPlaybackSpeed,
+            resizeMode = currentResizeMode,
+            bufferedPositionMs = bufferedPositionMs(),
+            isSeekable = seekable,
+            canPreviewSeekFrames = canPreviewFrames
         )
         onTrackStateChanged(state)
     }
@@ -450,19 +402,75 @@ class Media3PlayerController internal constructor(
     }
 
     fun seekBy(deltaMs: Long) {
+        if (!isCurrentMediaItemSeekable()) return
         val dur = exoPlayer.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
         val target = (exoPlayer.currentPosition + deltaMs).coerceIn(0L, dur)
         exoPlayer.seekTo(target)
     }
 
     fun seekTo(positionMs: Long) {
+        if (!isCurrentMediaItemSeekable()) return
         val dur = exoPlayer.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
         exoPlayer.seekTo(positionMs.coerceIn(0L, dur))
     }
 
+    fun setPlaybackSpeed(speed: Float): Boolean {
+        val targetSpeed = PlaybackSpeedPreset.normalizeSpeed(speed)
+        return runCatching {
+            exoPlayer.playbackParameters = PlaybackParameters(targetSpeed)
+            currentPlaybackSpeed = targetSpeed
+            publishTrackState()
+            true
+        }.getOrElse { err ->
+            Log.w("Media3Speed", "Playback speed update failed (${err.message})")
+            false
+        }
+    }
+
+    fun playbackSpeed(): Float = currentPlaybackSpeed
+
+    fun setResizeMode(mode: PlayerResizeMode) {
+        currentResizeMode = mode
+        playerViewRef?.let { configureComposeControlledPlayerView(it, mode) }
+        onResizeModeApplied(mode)
+        publishTrackState()
+    }
+
+    fun cycleResizeMode(): PlayerResizeMode {
+        val next = currentResizeMode.next()
+        setResizeMode(next)
+        return next
+    }
+
+    fun resizeMode(): PlayerResizeMode = currentResizeMode
+
     fun currentPositionMs(): Long = exoPlayer.currentPosition.coerceAtLeast(0L)
 
+    fun bufferedPositionMs(): Long = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+
     fun durationMs(): Long = exoPlayer.duration.takeIf { it > 0L } ?: 0L
+
+    fun isCurrentMediaItemSeekable(): Boolean {
+        return exoPlayer.duration == C.TIME_UNSET ||
+            exoPlayer.duration > 0L && exoPlayer.isCurrentMediaItemSeekable
+    }
+
+    fun activeValidatedSubtitlePayload(): ValidatedSubtitlePayload? {
+        if (subtitlesDisabledByUser) return null
+        val selectedGroup = exoPlayer.currentTracks.groups.firstOrNull { grp ->
+            grp.type == C.TRACK_TYPE_TEXT && (0 until grp.length).any { grp.isTrackSelected(it) }
+        } ?: return attachedExternalSubtitles.values.lastOrNull()
+        for (i in 0 until selectedGroup.length) {
+            if (!selectedGroup.isTrackSelected(i)) continue
+            val fmtId = selectedGroup.getTrackFormat(i).id.orEmpty()
+            val match = Regex("cs_ext_(\\d+)").find(fmtId)
+            val extIdx = match?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (extIdx != null) {
+                attachedExternalSubtitles[extIdx]?.let { return it }
+            }
+        }
+        return null
+    }
 
     fun selectAudioTrack(track: PlayerAudioTrack) {
         val currentTracks = exoPlayer.currentTracks
@@ -773,15 +781,13 @@ fun Media3DirectPlayerHost(
     preferredSubtitleDisabled: Boolean = false,
     preferredSubtitleLanguage: String? = null,
     preferredAudioLanguage: String? = null,
+    initialPlaybackSpeed: Float = 1.0f,
+    initialResizeMode: PlayerResizeMode = PlayerResizeMode.FIT,
+    initialSubtitleOffsetMs: Long = 0L,
     onAudioLanguagePreferred: (String) -> Unit = {},
-    controlsVisible: Boolean = true,
-    controlsFocusAllowed: Boolean = true,
-    playerFocusRequester: FocusRequester = remember { FocusRequester() },
-    onFocusTopBar: () -> Unit = {},
-    onUserInteraction: () -> Unit = {},
     onBufferingChanged: (Boolean) -> Unit,
     onPlaybackReady: () -> Unit,
-    onProgressSample: (positionMs: Long, durationMs: Long) -> Unit,
+    onProgressSample: (positionMs: Long, durationMs: Long, bufferedMs: Long) -> Unit,
     onTrackStateChanged: (PlayerTrackState) -> Unit,
     onControllerReady: (Media3PlayerController?) -> Unit,
     onPlaybackError: (String) -> Unit,
@@ -797,8 +803,6 @@ fun Media3DirectPlayerHost(
     val currentOnTrackState by rememberUpdatedState(onTrackStateChanged)
     val currentOnControllerReady by rememberUpdatedState(onControllerReady)
     val currentOnError by rememberUpdatedState(onPlaybackError)
-    val currentOnFocusTopBar by rememberUpdatedState(onFocusTopBar)
-    val currentOnUserInteraction by rememberUpdatedState(onUserInteraction)
     val currentOnAudioLanguagePreferred by rememberUpdatedState(onAudioLanguagePreferred)
 
     val supportedExternalSubtitles = remember(link) {
@@ -817,6 +821,10 @@ fun Media3DirectPlayerHost(
         InMemorySubtitleStore()
     }
 
+    var activeResizeMode by remember(link.id, link.url, reloadNonce, initialResizeMode) {
+        mutableStateOf(initialResizeMode)
+    }
+
     var controllerRef by remember(link.id, link.url, reloadNonce) {
         mutableStateOf<Media3PlayerController?>(null)
     }
@@ -833,7 +841,7 @@ fun Media3DirectPlayerHost(
 
         val renderersFactory = SyncAwareRenderersFactory(
             context = context,
-            initialOffsetMsProvider = { 0L },
+            initialOffsetMsProvider = { initialSubtitleOffsetMs.coerceIn(-30_000L, 30_000L) },
             onTextRendererCreated = { renderer ->
                 controllerRef?.attachTextRenderer(renderer)
             },
@@ -847,6 +855,9 @@ fun Media3DirectPlayerHost(
             .build()
             .apply {
                 volume = 1f
+                runCatching {
+                    playbackParameters = PlaybackParameters(PlaybackSpeedPreset.normalizeSpeed(initialPlaybackSpeed))
+                }
             }
     }
 
@@ -864,8 +875,12 @@ fun Media3DirectPlayerHost(
             initialSubtitlesDisabled = preferredSubtitleDisabled,
             preferredSubtitleLanguage = preferredSubtitleLanguage,
             preferredAudioLanguage = preferredAudioLanguage,
+            initialPlaybackSpeed = initialPlaybackSpeed,
+            initialResizeMode = initialResizeMode,
+            initialSubtitleOffsetMs = initialSubtitleOffsetMs,
             playbackSessionKey = "${link.providerId}_${link.id}_$reloadNonce",
             onAudioLanguagePreferenceSelected = { lang -> currentOnAudioLanguagePreferred(lang) },
+            onResizeModeApplied = { mode -> activeResizeMode = mode },
             onBeforeSubtitleReload = { seekApplied = true },
             onTrackStateChanged = { state -> currentOnTrackState(state) }
         ).also {
@@ -895,7 +910,11 @@ fun Media3DirectPlayerHost(
                         }
                         val dur = exoPlayer.duration.takeIf { it > 0L } ?: 0L
                         if (dur > 0L) {
-                            currentOnProgress(exoPlayer.currentPosition.coerceAtLeast(0L), dur)
+                            currentOnProgress(
+                                exoPlayer.currentPosition.coerceAtLeast(0L),
+                                dur,
+                                exoPlayer.bufferedPosition.coerceAtLeast(0L)
+                            )
                         }
                         controller.publishTrackState()
                         currentOnReady()
@@ -904,7 +923,7 @@ fun Media3DirectPlayerHost(
                         currentOnBuffering(false)
                         controller.publishTrackState()
                         val dur = exoPlayer.duration.takeIf { it > 0L } ?: return
-                        currentOnProgress(dur, dur)
+                        currentOnProgress(dur, dur, dur)
                     }
                     Player.STATE_IDLE -> Unit
                 }
@@ -1030,180 +1049,85 @@ fun Media3DirectPlayerHost(
 
     LaunchedEffect(exoPlayer) {
         while (true) {
-            delay(500L)
+            delay(350L)
             val dur = exoPlayer.duration
             val pos = exoPlayer.currentPosition
+            val buf = exoPlayer.bufferedPosition
             if (dur > 0L && pos >= 0L) {
-                currentOnProgress(pos, dur)
+                currentOnProgress(pos, dur, buf.coerceAtLeast(0L))
             }
         }
     }
 
-    val shouldShowNativeController = controlsVisible && controlsFocusAllowed
-    var attachedPlayerView by remember { mutableStateOf<PlayerView?>(null) }
-
-    AndroidView(
-        factory = { viewContext ->
-            PlayerView(viewContext).apply {
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                useController = true
-                controllerAutoShow = false
-                controllerHideOnTouch = false
-                controllerShowTimeoutMs = 0
-                setShowPreviousButton(false)
-                setShowNextButton(false)
-                setShowSubtitleButton(false)
-                setShowShuffleButton(false)
-                setShowVrButton(false)
-                setShowRewindButton(true)
-                setShowFastForwardButton(true)
-                setFullscreenButtonClickListener(null)
-                keepScreenOn = true
-                isFocusable = false
-                isFocusableInTouchMode = false
-                descendantFocusability = if (shouldShowNativeController) {
-                    ViewGroup.FOCUS_AFTER_DESCENDANTS
-                } else {
-                    ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                }
-                player = exoPlayer
-                configureNativeMedia3ControllerViews(
-                    playerView = this,
-                    exoPlayer = exoPlayer,
-                    onUserInteraction = { currentOnUserInteraction() }
-                )
-                applySubtitleAppearance(this, subtitleAppearance)
-                controller.attachPlayerView(this)
-                attachedPlayerView = this
-                if (shouldShowNativeController) {
-                    showController()
-                } else {
-                    hideController()
-                }
-            }
-        },
-        update = { playerView ->
-            playerView.useController = true
-            playerView.controllerAutoShow = false
-            playerView.controllerHideOnTouch = false
-            playerView.controllerShowTimeoutMs = 0
-            playerView.setShowPreviousButton(false)
-            playerView.setShowNextButton(false)
-            playerView.setShowSubtitleButton(false)
-            playerView.setShowShuffleButton(false)
-            playerView.setShowVrButton(false)
-            playerView.setShowRewindButton(true)
-            playerView.setShowFastForwardButton(true)
-            playerView.setFullscreenButtonClickListener(null)
-            playerView.isFocusable = false
-            playerView.isFocusableInTouchMode = false
-            playerView.descendantFocusability = if (shouldShowNativeController) {
-                ViewGroup.FOCUS_AFTER_DESCENDANTS
-            } else {
-                ViewGroup.FOCUS_BLOCK_DESCENDANTS
-            }
-            if (playerView.player !== exoPlayer) {
-                playerView.player = exoPlayer
-            }
-            configureNativeMedia3ControllerViews(
-                playerView = playerView,
-                exoPlayer = exoPlayer,
-                onUserInteraction = { currentOnUserInteraction() }
-            )
-            applySubtitleAppearance(playerView, subtitleAppearance)
-            controller.attachPlayerView(playerView)
-            attachedPlayerView = playerView
-            if (shouldShowNativeController) {
-                if (!playerView.isControllerFullyVisible) {
-                    playerView.showController()
-                }
-            } else {
-                if (playerView.hasFocus()) {
-                    playerView.clearFocus()
-                }
-                playerView.hideController()
-            }
-        },
-        onRelease = { playerView ->
-            attachedPlayerView = null
-            controller.attachPlayerView(null)
-            playerView.player = null
-        },
-        modifier = modifier
+    val containerModifier = if (activeResizeMode == PlayerResizeMode.RATIO_16_9) {
+        modifier
             .fillMaxSize()
-            .focusRequester(playerFocusRequester)
-            .focusProperties {
-                canFocus = shouldShowNativeController
-            }
-            .onPreviewKeyEvent { event ->
-                if (!shouldShowNativeController) return@onPreviewKeyEvent false
-                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
-                    val hostView = attachedPlayerView ?: return@onPreviewKeyEvent false
-                    val focused = hostView.findFocus()
-                    val nextUp = focused?.focusSearch(View.FOCUS_UP)
-                    val staysInsidePlayer = nextUp != null && isViewDescendantOf(nextUp, hostView)
-                    if (!staysInsidePlayer) {
-                        currentOnUserInteraction()
-                        currentOnFocusTopBar()
-                        return@onPreviewKeyEvent true
-                    }
-                }
-                false
-            }
-            .testTag("media3_player_view")
-    )
-}
+    } else {
+        modifier.fillMaxSize()
+    }
 
-internal fun configureNativeMedia3ControllerViews(
-    playerView: PlayerView,
-    exoPlayer: ExoPlayer? = null,
-    onUserInteraction: () -> Unit = {}
-) {
-    playerView.findViewById<View>(Media3UiR.id.exo_settings)?.visibility = View.GONE
-    playerView.findViewById<View>(Media3UiR.id.exo_fullscreen)?.visibility = View.GONE
-    playerView.findViewById<View>(Media3UiR.id.exo_overflow_show)?.visibility = View.GONE
-
-    val timeBar = playerView.findViewById<DefaultTimeBar>(Media3UiR.id.exo_progress)
-    if (timeBar != null) {
-        timeBar.isFocusable = true
-        timeBar.isFocusableInTouchMode = true
-        timeBar.setPlayedColor(0xFFF59E0B.toInt())
-        timeBar.setScrubberColor(0xFFFBBF24.toInt())
-        timeBar.setBufferedColor(0x66F59E0B)
-        timeBar.setUnplayedColor(0x40FFFFFF)
-        timeBar.setKeyTimeIncrement(10_000L)
-        if (exoPlayer != null) {
-            timeBar.setOnKeyListener { _, keyCode, event ->
-                if (event.action == AndroidKeyEvent.ACTION_DOWN) {
-                    onUserInteraction()
-                    if (keyCode == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
-                        keyCode == AndroidKeyEvent.KEYCODE_ENTER ||
-                        keyCode == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER
-                    ) {
-                        if (exoPlayer.isPlaying) {
-                            exoPlayer.pause()
-                        } else {
-                            exoPlayer.play()
-                        }
-                        return@setOnKeyListener true
-                    }
-                }
-                false
-            }
+    Box(
+        modifier = containerModifier,
+        contentAlignment = Alignment.Center
+    ) {
+        val videoSurfaceModifier = if (activeResizeMode == PlayerResizeMode.RATIO_16_9) {
+            Modifier
+                .aspectRatio(16f / 9f)
+                .fillMaxSize()
+        } else {
+            Modifier.fillMaxSize()
         }
+
+        AndroidView(
+            factory = { viewContext ->
+                PlayerView(viewContext).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    keepScreenOn = true
+                    player = exoPlayer
+                    configureComposeControlledPlayerView(this, activeResizeMode)
+                    applySubtitleAppearance(this, subtitleAppearance)
+                    controller.attachPlayerView(this)
+                }
+            },
+            update = { playerView ->
+                if (playerView.player !== exoPlayer) {
+                    playerView.player = exoPlayer
+                }
+                configureComposeControlledPlayerView(playerView, activeResizeMode)
+                applySubtitleAppearance(playerView, subtitleAppearance)
+                controller.attachPlayerView(playerView)
+            },
+            onRelease = { playerView ->
+                controller.attachPlayerView(null)
+                playerView.player = null
+            },
+            modifier = videoSurfaceModifier.testTag("media3_player_view")
+        )
     }
 }
 
-private fun isViewDescendantOf(candidate: View, ancestor: ViewGroup): Boolean {
-    var current: View? = candidate
-    while (current != null) {
-        if (current === ancestor) return true
-        current = current.parent as? View
+internal fun configureComposeControlledPlayerView(
+    playerView: PlayerView,
+    resizeMode: PlayerResizeMode = PlayerResizeMode.FIT
+) {
+    // Single control-layer invariant: Media3 XML PlayerControlView stays disabled so Compose
+    // owns 100% of player HUD, timeline scrubbing, menus, and TV D-pad focus.
+    playerView.useController = false
+    playerView.controllerAutoShow = false
+    playerView.hideController()
+    playerView.isFocusable = false
+    playerView.isFocusableInTouchMode = false
+    playerView.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+    playerView.resizeMode = when (resizeMode) {
+        PlayerResizeMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        PlayerResizeMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        PlayerResizeMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        PlayerResizeMode.ORIGINAL -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        PlayerResizeMode.RATIO_16_9 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
     }
-    return false
 }
 
 private fun applySubtitleAppearance(
